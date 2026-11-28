@@ -59,6 +59,7 @@ import {
 } from '../lib/bionda-core.js';
 import {
   CCTV_CACHE_TTL_SECONDS,
+  CCTV_STALE_MAX_SECONDS,
   buildCctvPayload,
   isCctvConfigured
 } from '../lib/cctv-its.js';
@@ -1429,7 +1430,9 @@ export default {
         requestUrl.searchParams.get('refresh') === 'true' ||
         requestUrl.searchParams.get('hard') === '1';
       const cctvCacheKey = 'its-cctv-corridor';
+      const cctvLastGoodKey = 'its-cctv-corridor-last-good';
       const cctvEdgeReq = edgeCacheRequest(new URL(requestUrl.origin + '/api/cctv'), false);
+      const cctvLastGoodEdgeReq = new Request('https://bionda-edge-cache.internal/__last_good/cctv');
       const edgeCache = globalThis.caches?.default || null;
 
       if (!refresh) {
@@ -1446,6 +1449,7 @@ export default {
             if (cached) {
               const payload = await cached.json();
               setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
+              setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
               return jsonResponse(request, env, 200, { ...payload, cache: 'HIT' }, {
                 'X-Cache': 'HIT',
                 'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
@@ -1463,6 +1467,22 @@ export default {
       } catch (err) {
         const code = (err && err.code) || 'UNKNOWN_ERROR';
         const status = code === 'ITS_API_KEY_MISSING' ? 500 : 502;
+        if (code !== 'ITS_API_KEY_MISSING') {
+          let stalePayload = getCached(cctvLastGoodKey);
+          if (!stalePayload && edgeCache) {
+            try {
+              const staleHit = await edgeCache.match(cctvLastGoodEdgeReq);
+              if (staleHit) stalePayload = await staleHit.json();
+            } catch {}
+          }
+          const ageMs = stalePayload?.fetchedAt ? Date.now() - Date.parse(stalePayload.fetchedAt) : Infinity;
+          if (stalePayload?.ok && stalePayload.cctvs?.length && ageMs >= 0 && ageMs < CCTV_STALE_MAX_SECONDS * 1000) {
+            return jsonResponse(request, env, 200, { ...stalePayload, cache: 'STALE' }, {
+              'X-Cache': 'STALE',
+              'Cache-Control': 'no-store'
+            });
+          }
+        }
         return jsonResponse(
           request,
           env,
@@ -1483,15 +1503,23 @@ export default {
       }
 
       setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
+      setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
       if (edgeCache) {
-        const storable = new Response(JSON.stringify(payload), {
+        const bodyStr = JSON.stringify(payload);
+        putEdgeCache(ctx, cctvEdgeReq, new Response(bodyStr, {
           status: 200,
           headers: {
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
           }
-        });
-        putEdgeCache(ctx, cctvEdgeReq, storable);
+        }));
+        putEdgeCache(ctx, cctvLastGoodEdgeReq, new Response(bodyStr, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': `public, max-age=${CCTV_STALE_MAX_SECONDS}`
+          }
+        }));
       }
 
       const mode = refresh ? 'REFRESH' : 'MISS';

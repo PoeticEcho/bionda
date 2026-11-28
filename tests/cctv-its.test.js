@@ -220,3 +220,74 @@ test('Pages retries a failed binding using its configured CCTV source on the fir
   assert.equal(res.status, 200);
   assert.equal((await res.json()).cctvs[0].name, '야로대교1');
 });
+
+test('CCTV 핫픽스: 18초 상류 타임아웃, Worker 30분 STALE 백업, UPSTREAM_TIMEOUT 시 Pages 중복 대기 차단을 검증한다', async t => {
+  const { CCTV_UPSTREAM_TIMEOUT_MS, CCTV_STALE_MAX_SECONDS } = require('../lib/cctv-its');
+  assert.equal(CCTV_UPSTREAM_TIMEOUT_MS, 18000);
+  assert.equal(CCTV_STALE_MAX_SECONDS, 1800);
+
+  const { default: worker, __resetWorkerCaches } = await import('../cloudflare/worker.js');
+  const { onRequest } = await import('../functions/api/[[path]].js');
+  __resetWorkerCaches();
+  t.after(__resetWorkerCaches);
+
+  let now = Date.parse('2026-11-28T15:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+
+  // 1) Worker /api/cctv: 정상 수신 후 16분 경과(15분 fresh 만료) 시 상류 타임아웃 발생 -> 30분 내 Last-Good STALE 즉시 복구!
+  let failUpstream = false;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    if (failUpstream) {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    return Response.json({
+      response: {
+        data: [
+          { cctvname: '야로대교1', cctvurl: 'https://cctvsec.ktict.co.kr/live/yaro1.m3u8', cctvformat: 'HLS', coordx: 128.17, coordy: 35.70 }
+        ]
+      }
+    });
+  };
+  try {
+    const env = { ITS_API_KEY: 'test-key' };
+    const r1 = await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'), env);
+    assert.equal(r1.status, 200);
+    assert.equal(r1.headers.get('X-Cache'), 'MISS');
+
+    // 16분 경과 + 상류 타임아웃 -> 30분 내 STALE 복구
+    now += 16 * 60 * 1000;
+    failUpstream = true;
+    const r2 = await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'), env);
+    assert.equal(r2.status, 200);
+    assert.equal(r2.headers.get('X-Cache'), 'STALE');
+    const j2 = await r2.json();
+    assert.equal(j2.cache, 'STALE');
+    assert.equal(j2.count, 1);
+
+    // 31분 경과 시 ITS 스트림 토큰 만료 보호를 위해 STALE 거부(502)
+    now += 16 * 60 * 1000;
+    const r3 = await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'), env);
+    assert.equal(r3.status, 502);
+
+    // 2) Pages servePagesCctv: bound가 UPSTREAM_TIMEOUT 반환 & CCTV_SOURCE_URL 미설정 시 local() 중복 호출 생략
+    let localFetchCount = 0;
+    globalThis.fetch = async () => {
+      localFetchCount++;
+      return Response.json({});
+    };
+    const pRes = await onRequest({
+      request: new Request('https://bionda.pages.dev/api/cctv'),
+      env: {
+        ITS_API_KEY: 'same-key',
+        API_WORKER: { fetch: async () => Response.json({ ok: false, error: 'UPSTREAM_TIMEOUT' }, { status: 502 }) }
+      }
+    });
+    assert.equal(pRes.status, 502);
+    assert.equal(localFetchCount, 0, 'bound가 이미 UPSTREAM_TIMEOUT일 때 동일 ITS로 local 중복 대기하면 안 됨');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

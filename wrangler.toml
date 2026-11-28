@@ -2,6 +2,11 @@ name = "bionda"
 main = "cloudflare/worker.js"
 compatibility_date = "2026-11-01"
 
+# 모든 상류 API(기상청 APIHub·RWIS·국토부 ITS CCTV)가 한국에 위치하므로
+# 해외 GitHub Actions 러너·외부 호출 시에도 한국 인접 PoP에서 실행되도록 Smart Placement 활성화
+[placement]
+mode = "smart"
+
 [observability]
 enabled = true
 
