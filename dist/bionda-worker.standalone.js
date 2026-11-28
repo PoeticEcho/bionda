@@ -1827,8 +1827,10 @@ function attachHardRefreshMeta(payload, {
 
 /**
  * 기상청 API허브 10분 간격 초단기예보 격자(nph-dfs_vsrt_grd) 최신 발표시각(tmfc) 및 대상 발효시각(tmef) 계산
+ * - KMA 10분 격자 파일은 발표시각 기준 약 12~15분 뒤 생성되므로 기본 15분 안전 지연 적용(미생성 시 직전 10분 슬롯 prevTmfc 보완)
+ * - 발효시각(tmef)은 발표시각(tmfc) 이후 최초 정시(+1h, +2h)를 사용해야 KMA dfs_file_read 오류(-1)를 회피함
  */
-function computeLatestVsrt10MinTmfc(nowMs = Date.now(), lagMinutes = 5) {
+function computeLatestVsrt10MinTmfc(nowMs = Date.now(), lagMinutes = 15) {
   const lagged = kst(nowMs - lagMinutes * 60000);
   const flooredMin = Math.floor(lagged.getUTCMinutes() / 10) * 10;
   const tmfcDate = new Date(Date.UTC(
@@ -1839,14 +1841,25 @@ function computeLatestVsrt10MinTmfc(nowMs = Date.now(), lagMinutes = 5) {
     flooredMin,
     0
   ));
+  const prevDate = new Date(tmfcDate.getTime() - 10 * 60000);
   const tmfc = datePart(tmfcDate) + pad(tmfcDate.getUTCHours()) + pad(tmfcDate.getUTCMinutes());
+  const prevTmfc = datePart(prevDate) + pad(prevDate.getUTCHours()) + pad(prevDate.getUTCMinutes());
   const tmfcIso = isoKst(tmfcDate);
-  const startK = forecastWindowStart(nowMs);
+  const prevTmfcIso = isoKst(prevDate);
+  // 발표시각 이후 최초 정시 (+1h ~ +2h)
+  const firstValidHour = new Date(Date.UTC(
+    tmfcDate.getUTCFullYear(),
+    tmfcDate.getUTCMonth(),
+    tmfcDate.getUTCDate(),
+    tmfcDate.getUTCHours() + 1,
+    0,
+    0
+  ));
   const targetHours = [0, 1].map(offsetH => {
-    const d = new Date(startK.getTime() + offsetH * 3600000);
+    const d = new Date(firstValidHour.getTime() + offsetH * 3600000);
     return datePart(d) + pad(d.getUTCHours());
   });
-  return { tmfc, tmfcIso, targetHours };
+  return { tmfc, tmfcIso, prevTmfc, prevTmfcIso, targetHours };
 }
 
 /**
@@ -3983,8 +3996,8 @@ function storeWorkerHardMeta(ctx, meta) {
 }
 
 /**
- * 강제 업데이트(hard=1) 시 기상청 API허브 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1, PTY, SKY) 보강 시도
- * - Cloudflare Workers 메모리·CPU 한계를 고려해 12개 고유 격자 인덱스까지만 단일 패스 추출 (2.5초 타임아웃)
+ * 강제 업데이트(hard=1) 시 기상청 API허브 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1) 보강 시도
+ * - Cloudflare Workers 메모리·CPU 한계 및 KMA CGI 동시요청 제한을 고려해 12개 고유 격자 인덱스까지만 단일 패스 추출 (2.8초 타임아웃)
  * - 실패·지연·결측 시 null 반환 → 상위 호출부가 typ02 최신 강제조회본을 무손실 유지
  */
 async function tryFetchVsrt10MinOverlay(env, basePayload, nowMs = Date.now()) {
@@ -4004,40 +4017,49 @@ async function tryFetchVsrt10MinOverlay(env, basePayload, nowMs = Date.now()) {
     }
   }
 
-  const { tmfc, tmfcIso, targetHours } = computeLatestVsrt10MinTmfc(nowMs);
+  const { tmfc, tmfcIso, prevTmfc, prevTmfcIso, targetHours } = computeLatestVsrt10MinTmfc(nowMs);
   const tmef = targetHours[0];
   if (!tmef) return null;
 
-  const coreVars = ['T1H', 'RN1', 'PTY', 'SKY'];
-  const settled = await Promise.allSettled(
-    coreVars.map(async v => {
-      const u = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-dfs_vsrt_grd');
-      u.searchParams.set('tmfc', tmfc);
-      u.searchParams.set('tmef', tmef);
-      u.searchParams.set('vars', v);
-      u.searchParams.set('disp', '0');
-      u.searchParams.set('authKey', key);
-      const r = await fetchWithTimeout(u.toString(), {}, 2500);
-      if (!r.ok) return null;
-      const text = await r.text();
-      if (!text || text.length > 1500000) return null;
-      const map = parseVsrtGridValuesAtPoints(text, uniquePts);
-      return map ? [v, map] : null;
-    })
-  );
-
-  const byVar = {};
-  for (const item of settled) {
-    if (item.status === 'fulfilled' && item.value) {
-      byVar[item.value[0]] = item.value[1];
+  const fetchOneVar = async (useTmfc, v) => {
+    const u = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-dfs_vsrt_grd');
+    u.searchParams.set('tmfc', useTmfc);
+    u.searchParams.set('tmef', tmef);
+    u.searchParams.set('vars', v);
+    u.searchParams.set('disp', '0');
+    u.searchParams.set('authKey', key);
+    const r = await fetchWithTimeout(u.toString(), {}, 2800);
+    if (!r.ok) return { map: null, fileMissing: false };
+    const text = await r.text();
+    if (!text || text.length > 1500000) return { map: null, fileMissing: false };
+    if (/dfs_file_read\s+error/i.test(text.slice(0, 120))) {
+      return { map: null, fileMissing: true };
     }
+    return { map: parseVsrtGridValuesAtPoints(text, uniquePts), fileMissing: false };
+  };
+
+  let activeTmfc = tmfc;
+  let activeTmfcIso = tmfcIso;
+  const byVar = {};
+
+  // 핵심 변수 2종(T1H, RN1) 조회 — KMA CGI 동시연결 제한 회피를 위해 T1H 우선 확인 후 RN1 보강
+  let t1hRes = await fetchOneVar(activeTmfc, 'T1H').catch(() => ({ map: null, fileMissing: false }));
+  if (t1hRes.fileMissing && prevTmfc) {
+    activeTmfc = prevTmfc;
+    activeTmfcIso = prevTmfcIso;
+    t1hRes = await fetchOneVar(activeTmfc, 'T1H').catch(() => ({ map: null, fileMissing: false }));
   }
+  if (t1hRes.map) byVar.T1H = t1hRes.map;
+
+  const rn1Res = await fetchOneVar(activeTmfc, 'RN1').catch(() => ({ map: null, fileMissing: false }));
+  if (rn1Res.map) byVar.RN1 = rn1Res.map;
+
   if (!byVar.T1H && !byVar.RN1) return null;
 
   const overlayByTmef = new Map([[tmef, byVar]]);
-  const overlaid = applyVsrt10MinOverlay(basePayload, overlayByTmef, { tmfcIso, nowMs });
+  const overlaid = applyVsrt10MinOverlay(basePayload, overlayByTmef, { tmfcIso: activeTmfcIso, nowMs });
   if (!overlaid) return null;
-  return { payload: overlaid, tmfcIso };
+  return { payload: overlaid, tmfcIso: activeTmfcIso };
 }
 
 async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache = false, ctx = null) {

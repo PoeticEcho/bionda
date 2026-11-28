@@ -317,10 +317,11 @@ test('Item 7: hard=1 10분 쿨타임(caches.default 메타 키·Isolate 재시�
   assert.equal(parsedMap.get('74,82'), -0.4);
   assert.equal(core.parseVsrtGridValuesAtPoints('<html>NO DATA</html>', targetPts), null);
 
-  const baseNow = Date.parse('2026-11-28T20:25:00+09:00');
+  const baseNow = Date.parse('2026-11-28T20:35:00+09:00');
   const basePayload = makeSyntheticShort13Payload(baseNow);
   const { tmfcIso, targetHours } = core.computeLatestVsrt10MinTmfc(baseNow);
   assert.equal(tmfcIso, '2026-11-28T20:20:00+09:00');
+  assert.equal(targetHours[0], '2026112821');
   const overlaid = core.applyVsrt10MinOverlay(
     basePayload,
     new Map([[targetHours[0], { T1H: parsedMap, RN1: new Map([['74,82', 1.2]]), PTY: new Map([['74,82', 3]]) }]]),
@@ -328,10 +329,11 @@ test('Item 7: hard=1 10분 쿨타임(caches.default 메타 키·Isolate 재시�
   );
   assert.ok(overlaid);
   const hamyang = overlaid.regions.find(r => r.id === 'hamyang');
-  assert.equal(hamyang.hours[0].temp, -0.4);
-  assert.equal(hamyang.hours[0].rainMm, 1.2);
-  assert.equal(hamyang.hours[0].wet, true);
-  assert.equal(hamyang.hours[0].source, 'vsrt-10m');
+  const h21 = hamyang.hours.find(h => h.time.startsWith('2026-11-28T21:00'));
+  assert.equal(h21.temp, -0.4);
+  assert.equal(h21.rainMm, 1.2);
+  assert.equal(h21.wet, true);
+  assert.equal(h21.source, 'vsrt-10m');
   assert.equal(overlaid.sources.vsrt10mBase, '2026-11-28T20:20:00+09:00');
 
   // 2) Pages servePagesShortTerm12: caches.default 전용 메타 키 기반 10분 쿨타임 + Isolate 재시작 내성 검증
