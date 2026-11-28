@@ -35,7 +35,7 @@
 
 ## 2. 공간 범위 및 데이터 무결성 7대 불변식 (Invariants)
 
-유지보수나 기능 수정 후에도 아래 **7가지 불변식**은 절대 깨져서는 안 됩니다 (`npm test` 103개 단위 테스트로 상시 검증).
+유지보수나 기능 수정 후에도 아래 **7가지 불변식**은 절대 깨져서는 안 됩니다 (`npm test` 106개 단위 테스트로 상시 검증).
 
 1. **3단계 공간 스코프 분리 (`lib/bionda-core.js` → `buildRoadRiskPayload`)**
    - `allRouteSummary`: `무안IC~옥포JC(012선 전구간)` (`0.0k ~ 176.0k`)
@@ -68,7 +68,7 @@
 | `/api/road-risk?roadNum=012` | 5분 | 메모리 `4m`, Edge `max-age=120, s-maxage=210` | `FRG`/`FOG` 개별 시각 추출 · 3종 공간 요약 |
 | `/api/rwis/api/rwis` | 5분 | Edge `120s` · 콘존 마스터 `6h` | 5.6MB 위험표 `ReadableStream` 추출 (`FR`/`VR` 분리) |
 | `/api/cctv` | 15분 | Pages/Worker Edge `15m` + Stale 백업 | ITS Open API 19개 거점 + 본선 62지점 |
-| `/api/short-term-12?roster=13` | 단기 3h / 초단기 1h (강제 시 10m 격자 보강) | **Fresh `≤4m`(:00/:35) + 공유 `Last-Good 12h` SWR + `hard=1` 10분 쿨타임 메타(`short-term-12-hard-meta`)** | 콜드 `<0.1s` 즉시 반환 + 정적 스냅샷 3시간 주기 자동 갱신(`refresh-short-term-snapshot.yml`) |
+| `/api/short-term-12?roster=13` | 단기 3h / 초단기 10m (`nph-dfs_vsrt_grd` + `typ02`) | **Fresh `≤4m`(:05/:15/:25/:35/:45/:55 경계) + 공유 `Last-Good 12h` SWR + `hard=1` 10분 쿨타임 메타(`short-term-12-hard-meta`)** | 날씨누리 10분 초단기(+1h~+6h) 자동 정합 + 콜드 `<0.1s` 즉시 반환 + 정적 스냅샷 3시간 주기 갱신(`refresh-short-term-snapshot.yml`) |
 | `/api/road-obs-trend?line=14&hours=6` | 30분 슬롯 | 메모리 `5m`, Edge `10m` (과거 불변 슬롯 `6h`) | 8개 구간 카드 `6h 실측 + 2h 예측` 스파크라인용 |
 | `/api/road-obs-history` | 수동 호출 | 과거 불변 슬롯 메모리·Edge `6h` | 72h 제설근무 매칭·CSV 전용 (1회 ≤37슬롯 제한) |
 | `/api/data-health` | 진단 호출 | Edge `45s` (`?force=1` 시 `no-store`) | 파이프라인별 개별 데드라인(`6~11.5s`) 적용 |
@@ -109,12 +109,16 @@
   - `lib/cctv-its.js`: 해외 PoP/냉시동 TLS 구간에서 10초 직후 끊기던 `CCTV_UPSTREAM_TIMEOUT_MS`를 `10s → 18s`로 상향하고 `CCTV_STALE_MAX_SECONDS(30분)` 상수화.
   - `cloudflare/worker.js` + `lib/cctv-pages.mjs`: Worker `/api/cctv`에 30분 Last-Good `STALE` 백업 추가, `API_WORKER`가 이미 `UPSTREAM_TIMEOUT`인 경우 별도 `CCTV_SOURCE_URL`이 없을 때 Pages의 중복 18초 `local()` 재대기 차단.
   - `wrangler.toml`: `[placement] mode = "smart"` 활성화로 해외 GitHub Actions 러너·외부 호출 시에도 한국 상류(기상청·국토부 ITS) 인접 실행 최적화.
+- **기상청 날씨누리 10분 초단기 정합화 및 지역별 딥링크 수정 (`2026-11-29`)**:
+  - **10분 초단기예보 자동 정합 (`lib/bionda-core.js`, `cloudflare/worker.js`, `server.js`, `lib/hourly-roster.mjs`)**: 매시 `:30` 1회만 발표되는 `typ02 getUltraSrtFcst`와 매 10분 발표되는 날씨누리(`nph-dfs_vsrt_grd`) 간 시차로 발생하던 취소 강수 오표출(예: `23:30` 남상면 눈날림·옥포읍 빗방울눈날림이 `23:40`에서 해제됐음에도 잔존)을 해소하기 위해 `reconcileShortTerm12WithVsrt10Min()`을 일반/강제 조회 모두에 적용. +1h~+6h `PTY` 순차 조회(1연결·15분 불변 캐시) 후 변동·강수 시간대만 `RN1`·`POP`·`SKY`와 근접 `T1H`를 정밀 보강하고, Edge 캐시 경계도 10분 발표 시각(`:05/:15/:25/:35/:45/:55`)에 정렬.
+  - **`1mm 미만`·미량 강수(`PTY=5·6·7`) 정직 표기 (`public/hourly.js`, `public/rwis.js`, `public/share.js`, `public/diagnostics.js`)**: `1mm 미만`을 가짜 `0.1mm`로 오표기하던 로직을 `formatPrecipLabel()`로 교정(일반 강수 `<1mm` / `1mm 미만`, 미량 `빗방울`·`눈날림` / `0.1mm 미만`), 상단·상세·브리핑·진단 시각 표시에 최신 10분 `vsrt10mBase` 우선 반영.
+  - **기상청 날씨누리 읍·면·동 직행 딥링크 (`lib/bionda-core.js`, `public/hourly.js`)**: 13개 전 지역에 날씨누리 공식 10자리 행정동 코드(`dongCode`, `fullAdmin`)를 매핑하고 `buildKmaShortTermUrl(region)`으로 `#dong/{dongCode}/{lat}/{lon}/{시도 시군구 읍면동}/SEL/{읍면동}` 해시 링크를 동적 생성해, 지역 상세 모달의 `기상청 날씨누리 (...) ↗` 클릭 시 해당 읍·면·동 예보 화면으로 바로 연계(구 캐시·스냅샷 폴백 지원).
 
 ---
 
 ## 5. 일상 유지보수 및 장애 대응 명령어
 
-### 5.1 빌드 및 전체 단위 테스트 (`103개`)
+### 5.1 빌드 및 전체 단위 테스트 (`106개`)
 ```powershell
 # 1. lib/bionda-core.js 또는 cloudflare/worker.js 수정 시 단독 번들 동기화 (필수)
 npm run build:worker

@@ -1255,8 +1255,17 @@ function renderShort6Tab(enriched = null) {
       const tempTxt = h.temp != null ? `${Math.round(h.temp)}°` : '—';
       let subTxt = '·';
       let subCls = 'is-quiet';
+      const ptyStr = String(h.pty ?? '0');
+      const isUnder1 = /미만/.test(String(h.amount || ''));
+      const isTracePty = ptyStr === '5' || ptyStr === '6' || ptyStr === '7';
       if (h.snowCm > 0) {
         subTxt = `${h.snowCm}cm`;
+        subCls = 'has-amt';
+      } else if (isTracePty && (isUnder1 || !(Number(h.rainMm) >= 0.2))) {
+        subTxt = ptyStr === '5' ? '빗방울' : (ptyStr === '7' ? '눈날림' : '비·눈');
+        subCls = 'has-amt';
+      } else if (isUnder1) {
+        subTxt = '<1mm';
         subCls = 'has-amt';
       } else if (h.rainMm > 0) {
         subTxt = `${h.rainMm.toFixed(1)}mm`;

@@ -149,8 +149,9 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
     status,
     shortBase: s12.sources?.shortBase || null,
     ultraBase: s12.sources?.ultraBase || null,
+    vsrt10mBase: s12.sources?.vsrt10mBase || null,
     shortAgeMinutes: ageMinFrom(s12.sources?.shortBase, nowMs),
-    ultraAgeMinutes: ageMinFrom(s12.sources?.ultraBase, nowMs),
+    ultraAgeMinutes: ageMinFrom(s12.sources?.vsrt10mBase || s12.sources?.ultraBase, nowMs),
     completeRegions,
     expectedRegions: 13,
     mixedGeneration,
@@ -291,6 +292,7 @@ if (typeof document !== 'undefined') {
           <div class="ops-kv-list">
             ${kvRow('단기예보 발표 (shortBase)', s13.status === 'checking' ? '조회 중…' : fmtTime(s13.shortBase))}
             ${kvRow('초단기 발표 (ultraBase)', fmtTime(s13.ultraBase))}
+            ${s13.vsrt10mBase ? kvRow('10분 초단기 (vsrt10m)', fmtTime(s13.vsrt10mBase)) : ''}
             ${kvRow('수신 완비 지역', s13.completeRegions != null ? `${s13.completeRegions} / ${s13.expectedRegions}곳` : (s13.error || '—'))}
             ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : '✓ 단일 최신 세대')))}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}

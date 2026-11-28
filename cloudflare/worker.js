@@ -48,6 +48,7 @@ import {
   computeLatestVsrt10MinTmfc,
   parseVsrtGridValuesAtPoints,
   applyVsrt10MinOverlay,
+  reconcileShortTerm12WithVsrt10Min,
   parseOverviewPlacesParam,
   canonicalOverviewPlacesKey,
   buildRoadTrendSlots,
@@ -92,14 +93,15 @@ function rewriteRwisRequest(request, url, prefix) {
 const SHARED_CACHE = new Map();
 const INFLIGHT = new Map();
 const REQUESTS = new Map();
-const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v2/last-good/r13';
+const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v3/last-good/r13';
 let workerHourlyRevalidateUntil = 0;
 
 function shortTerm12FreshCacheKey(nowMs = Date.now()) {
   const sBase = baseShort(nowMs);
   const uBase = baseUltra(nowMs);
   const curHour = timePart(kst(nowMs)).slice(0, 2);
-  return `short12|${datePart(sBase)}|${timePart(sBase)}|${timePart(uBase)}|h${curHour}`;
+  const vSlot = computeLatestVsrt10MinTmfc(nowMs).tmfc;
+  return `short12|${datePart(sBase)}|${timePart(sBase)}|${timePart(uBase)}|v${vSlot}|h${curHour}`;
 }
 
 function getCached(key) {
@@ -329,7 +331,7 @@ async function forecast(env, lat, lon, bypassCache = false) {
   return buildForecastResult(grid, now, requests);
 }
 
-async function fetchShortTerm12(env, optionsOrForce = false) {
+async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
   const apiKey = getServiceKey(env);
   if (!apiKey) throw new Error('KMA_SERVICE_KEY 미설정');
   const opts = typeof optionsOrForce === 'object' && optionsOrForce !== null
@@ -380,8 +382,10 @@ async function fetchShortTerm12(env, optionsOrForce = false) {
     const lastVerified = getCached(verifiedKey);
     const curShortMs = Date.parse(payload.sources?.shortBase || '');
     const prevShortMs = Date.parse(lastVerified?.sources?.shortBase || '');
+    let preservedStale = false;
     // 회차 역행 원천 차단: 이미 검증 게시된 최신 발표회차보다 오래된 회차로 후퇴하려 할 경우 직전 검증 배치를 유지
     if (!opts.hard && lastVerified && Number.isFinite(prevShortMs) && (!Number.isFinite(curShortMs) || curShortMs < prevShortMs)) {
+      preservedStale = true;
       payload = {
         ...lastVerified,
         sources: {
@@ -394,6 +398,20 @@ async function fetchShortTerm12(env, optionsOrForce = false) {
     }
 
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
+    // 기상청 날씨누리(short-term.do)와 동일한 10분 간격 초단기예보(nph-dfs_vsrt_grd)로 +1h~+6h 정합화
+    // - typ02(:30 1회/시간) 대비 최신 10분 슬롯(:40/:50/:00/:10/:20)이 발표된 경우 일반/강제 조회 모두 자동 반영
+    if (!preservedStale && completeRegions >= 13) {
+      try {
+        const overlaid = await tryFetchVsrt10MinOverlay(env, payload, now, {
+          forceOverlay: Boolean(opts.hard),
+          ctx
+        });
+        if (overlaid?.payload) {
+          payload = overlaid.payload;
+        }
+      } catch {}
+    }
+
     const isMixed = Boolean(payload.sources?.mixedGeneration);
     if (completeRegions >= 13 && payload.sources?.shortBase) {
       if (!isMixed) {
@@ -444,11 +462,12 @@ function storeWorkerHardMeta(ctx, meta) {
 }
 
 /**
- * 강제 업데이트(hard=1) 시 기상청 API허브 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1) 보강 시도
- * - Cloudflare Workers 메모리·CPU 한계 및 KMA CGI 동시요청 제한을 고려해 12개 고유 격자 인덱스까지만 단일 패스 추출 (2.8초 타임아웃)
- * - 실패·지연·결측 시 null 반환 → 상위 호출부가 typ02 최신 강제조회본을 무손실 유지
+ * 기상청 API허브 10분 간격 초단기 격자(nph-dfs_vsrt_grd) +1h~+6h 정합화 (일반 조회·강제 갱신 공용)
+ * - KMA CGI 동시연결 제한 회피를 위해 순차 1연결로 호출하며, 발행된 불변 (tmfc, tmef, var) 12격자 값은
+ *   메모리(SHARED_CACHE) + Edge Cache(caches.default)에 15분 캐싱해 중복 호출과 지연을 차단
+ * - 실패·지연·결측 시 null 반환 → 상위 호출부가 typ02 최신 조회본을 무손실 유지
  */
-async function tryFetchVsrt10MinOverlay(env, basePayload, nowMs = Date.now()) {
+async function tryFetchVsrt10MinOverlay(env, basePayload, nowMs = Date.now(), { forceOverlay = false, ctx = null } = {}) {
   const rawKey = getServiceKey(env) || getRoadKey(env);
   if (!rawKey) return null;
   const key = deEncodedKey(rawKey);
@@ -465,49 +484,66 @@ async function tryFetchVsrt10MinOverlay(env, basePayload, nowMs = Date.now()) {
     }
   }
 
-  const { tmfc, tmfcIso, prevTmfc, prevTmfcIso, targetHours } = computeLatestVsrt10MinTmfc(nowMs);
-  const tmef = targetHours[0];
-  if (!tmef) return null;
+  const edgeCache = globalThis.caches?.default || null;
+  const fetchVsrtVar = async (useTmfc, tmef, v) => {
+    const memKey = `vsrt10m|${useTmfc}|${tmef}|${v}`;
+    const memHit = getCached(memKey);
+    if (memHit instanceof Map) return { map: memHit, fileMissing: false };
 
-  const fetchOneVar = async (useTmfc, v) => {
+    const edgeReq = new Request(`https://bionda-edge-cache.internal/__vsrt10m/${useTmfc}/${tmef}/${v}`);
+    if (edgeCache) {
+      try {
+        const edgeHit = await edgeCache.match(edgeReq);
+        if (edgeHit) {
+          const obj = await edgeHit.json();
+          if (obj && typeof obj === 'object') {
+            const restored = new Map(Object.entries(obj).map(([k, val]) => [k, Number(val)]));
+            if (restored.size > 0) {
+              setCached(memKey, restored, 15 * 60000);
+              return { map: restored, fileMissing: false };
+            }
+          }
+        }
+      } catch {}
+    }
+
     const u = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-dfs_vsrt_grd');
     u.searchParams.set('tmfc', useTmfc);
     u.searchParams.set('tmef', tmef);
     u.searchParams.set('vars', v);
     u.searchParams.set('disp', '0');
     u.searchParams.set('authKey', key);
-    const r = await fetchWithTimeout(u.toString(), {}, 2800);
+    const r = await fetchWithTimeout(u.toString(), {}, 2200);
     if (!r.ok) return { map: null, fileMissing: false };
     const text = await r.text();
     if (!text || text.length > 1500000) return { map: null, fileMissing: false };
     if (/dfs_file_read\s+error/i.test(text.slice(0, 120))) {
       return { map: null, fileMissing: true };
     }
-    return { map: parseVsrtGridValuesAtPoints(text, uniquePts), fileMissing: false };
+    const map = parseVsrtGridValuesAtPoints(text, uniquePts);
+    if (map && map.size > 0) {
+      setCached(memKey, map, 15 * 60000);
+      if (edgeCache) {
+        putEdgeCache(ctx, edgeReq, new Response(JSON.stringify(Object.fromEntries(map)), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=900, s-maxage=900'
+          }
+        }));
+      }
+    }
+    return { map, fileMissing: false };
   };
 
-  let activeTmfc = tmfc;
-  let activeTmfcIso = tmfcIso;
-  const byVar = {};
-
-  // 핵심 변수 2종(T1H, RN1) 조회 — KMA CGI 동시연결 제한 회피를 위해 T1H 우선 확인 후 RN1 보강
-  let t1hRes = await fetchOneVar(activeTmfc, 'T1H').catch(() => ({ map: null, fileMissing: false }));
-  if (t1hRes.fileMissing && prevTmfc) {
-    activeTmfc = prevTmfc;
-    activeTmfcIso = prevTmfcIso;
-    t1hRes = await fetchOneVar(activeTmfc, 'T1H').catch(() => ({ map: null, fileMissing: false }));
-  }
-  if (t1hRes.map) byVar.T1H = t1hRes.map;
-
-  const rn1Res = await fetchOneVar(activeTmfc, 'RN1').catch(() => ({ map: null, fileMissing: false }));
-  if (rn1Res.map) byVar.RN1 = rn1Res.map;
-
-  if (!byVar.T1H && !byVar.RN1) return null;
-
-  const overlayByTmef = new Map([[tmef, byVar]]);
-  const overlaid = applyVsrt10MinOverlay(basePayload, overlayByTmef, { tmfcIso: activeTmfcIso, nowMs });
-  if (!overlaid) return null;
-  return { payload: overlaid, tmfcIso: activeTmfcIso };
+  return reconcileShortTerm12WithVsrt10Min({
+    payload: basePayload,
+    nowMs,
+    fetchVsrtVar,
+    forceOverlay,
+    maxCalls: 14,
+    timeBudgetMs: 4500
+  });
 }
 
 async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache = false, ctx = null) {
@@ -1590,12 +1626,17 @@ export default {
       const isArchivalBot = /Bionda-(Night-Weather|Briefing)/i.test(ua);
       const lastGoodEdgeReq = new Request(WORKER_HOURLY_LAST_GOOD_URL);
       const computeAndCacheFreshShort12 = async ({ force = false, refreshShort = false, refreshUltra = false, hard = false } = {}) => {
-        const value = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard });
+        const value = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard }, ctx);
         const nowMs = Date.now();
-        const kstMin = kst(nowMs).getUTCMinutes();
+        const kstNow = kst(nowMs);
+        const kstMin = kstNow.getUTCMinutes();
+        const kstSec = kstNow.getUTCSeconds();
         const secsToHour = Math.max(5, Math.ceil((3600000 - (nowMs % 3600000)) / 1000));
-        // 35분(HH:35:00) 경계에 KMA 새 초단기예보가 열리므로 Edge/Browser 캐시가 35분을 넘기지 않도록 제한
+        // 35분(HH:35:00) 및 매 10분 초단기 격자 개방 경계(:05, :15, :25, :35, :45, :55)에 맞춰 Edge/Browser 캐시 상한 제한
         const minsPast35 = kstMin < 35 ? (35 - kstMin) * 60 : 3600;
+        const mod10 = kstMin % 10;
+        const minsToNextVsrt = mod10 < 5 ? (5 - mod10) : (15 - mod10);
+        const secsToNextVsrt = Math.max(30, minsToNextVsrt * 60 - kstSec);
         const expectedShortIso = isoKst(baseShort(nowMs));
         const expectedUltraIso = isoKst(baseUltra(nowMs));
         const pendingShortRelease = !value?.sources?.shortBase || Date.parse(value.sources.shortBase) < Date.parse(expectedShortIso);
@@ -1603,8 +1644,8 @@ export default {
         const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
         const isMixed = Boolean(value?.sources?.mixedGeneration);
         const capSec = (pendingShortRelease || pendingUltraRelease || isMixed) ? 45 : 300;
-        const maxAge = Math.min(isMixed ? 30 : 180, secsToHour, minsPast35, capSec);
-        const sMaxAge = Math.min(300, secsToHour, minsPast35, capSec);
+        const maxAge = Math.min(isMixed ? 30 : 180, secsToHour, minsPast35, secsToNextVsrt, capSec);
+        const sMaxAge = Math.min(300, secsToHour, minsPast35, secsToNextVsrt, capSec);
         if (completeRegions >= 13) {
           putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(value), {
             status: 200,
@@ -1635,19 +1676,9 @@ export default {
               refreshUltra: true,
               hard: true
             });
-            let finalValue = value;
-            let hardSource = 'typ02-force';
-            let vsrt10mBase = null;
-            if (completeRegions >= 13) {
-              try {
-                const overlaid = await tryFetchVsrt10MinOverlay(env, value, Date.now());
-                if (overlaid?.payload) {
-                  finalValue = overlaid.payload;
-                  hardSource = 'typ01-vsrt-10m+typ02';
-                  vsrt10mBase = overlaid.tmfcIso || null;
-                }
-              } catch {}
-            }
+            const finalValue = value;
+            const vsrt10mBase = finalValue?.sources?.vsrt10mBase || null;
+            const hardSource = vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force';
             const lastHardSuccessAt = new Date().toISOString();
             if (completeRegions >= 13) {
               storeWorkerHardMeta(ctx, {

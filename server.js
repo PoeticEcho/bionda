@@ -52,9 +52,13 @@ const {
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
   collectShortTerm12,
+  SHORT_TERM_12_REGIONS,
   SHORT_TERM_HARD_COOLDOWN_SEC,
   evaluateHardRefreshCooldown,
   attachHardRefreshMeta,
+  computeLatestVsrt10MinTmfc,
+  parseVsrtGridValuesAtPoints,
+  reconcileShortTerm12WithVsrt10Min,
   parseOverviewPlacesParam,
   canonicalOverviewPlacesKey,
   buildRoadTrendSlots,
@@ -245,6 +249,56 @@ async function forecast(lat, lon) {
   return buildForecastResult(grid, now, requests);
 }
 
+async function tryFetchVsrt10MinOverlayNode(basePayload, nowMs = Date.now(), { forceOverlay = false } = {}) {
+  const rawKey = getServiceKey() || getRoadKey();
+  if (!rawKey) return null;
+  const key = deEncodedKey(rawKey);
+  const isApiHubKey = !rawKey.includes('%') && key.length <= 40;
+  if (!isApiHubKey) return null;
+
+  const uniquePts = [];
+  const seen = new Set();
+  for (const r of SHORT_TERM_12_REGIONS) {
+    const gk = `${r.grid.nx},${r.grid.ny}`;
+    if (!seen.has(gk)) {
+      seen.add(gk);
+      uniquePts.push(r.grid);
+    }
+  }
+
+  const fetchVsrtVar = async (useTmfc, tmef, v) => {
+    const memKey = `vsrt10m|${useTmfc}|${tmef}|${v}`;
+    const memHit = getCached(memKey);
+    if (memHit instanceof Map) return { map: memHit, fileMissing: false };
+
+    const u = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-dfs_vsrt_grd');
+    u.searchParams.set('tmfc', useTmfc);
+    u.searchParams.set('tmef', tmef);
+    u.searchParams.set('vars', v);
+    u.searchParams.set('disp', '0');
+    u.searchParams.set('authKey', key);
+    const r = await fetchWithTimeout(u.toString(), {}, 2500);
+    if (!r.ok) return { map: null, fileMissing: false };
+    const text = await r.text();
+    if (!text || text.length > 1500000) return { map: null, fileMissing: false };
+    if (/dfs_file_read\s+error/i.test(text.slice(0, 120))) {
+      return { map: null, fileMissing: true };
+    }
+    const map = parseVsrtGridValuesAtPoints(text, uniquePts);
+    if (map && map.size > 0) setCached(memKey, map, 15 * 60000);
+    return { map, fileMissing: false };
+  };
+
+  return reconcileShortTerm12WithVsrt10Min({
+    payload: basePayload,
+    nowMs,
+    fetchVsrtVar,
+    forceOverlay,
+    maxCalls: 14,
+    timeBudgetMs: 4500
+  });
+}
+
 async function fetchShortTerm12(optionsOrForce = false) {
   if (!getServiceKey()) throw new Error('KMA_SERVICE_KEY 미설정');
   const opts = typeof optionsOrForce === 'object' && optionsOrForce !== null
@@ -259,7 +313,8 @@ async function fetchShortTerm12(optionsOrForce = false) {
   const sBase = baseShort(now);
   const uBase = baseUltra(now);
   const curHour = timePart(kst(now)).slice(0, 2);
-  const cacheKey = `short12|${datePart(sBase)}|${timePart(sBase)}|${timePart(uBase)}|h${curHour}`;
+  const vSlot = computeLatestVsrt10MinTmfc(now).tmfc;
+  const cacheKey = `short12|${datePart(sBase)}|${timePart(sBase)}|${timePart(uBase)}|v${vSlot}|h${curHour}`;
   const hit = !bypassTop ? getCached(cacheKey) : null;
   if (hit) return hit;
 
@@ -295,7 +350,9 @@ async function fetchShortTerm12(optionsOrForce = false) {
     const lastVerified = getCached(verifiedKey);
     const curShortMs = Date.parse(payload.sources?.shortBase || '');
     const prevShortMs = Date.parse(lastVerified?.sources?.shortBase || '');
+    let preservedStale = false;
     if (!opts.hard && lastVerified && Number.isFinite(prevShortMs) && (!Number.isFinite(curShortMs) || curShortMs < prevShortMs)) {
+      preservedStale = true;
       payload = {
         ...lastVerified,
         sources: {
@@ -308,6 +365,13 @@ async function fetchShortTerm12(optionsOrForce = false) {
     }
 
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
+    if (!preservedStale && completeRegions >= 13) {
+      try {
+        const overlaid = await tryFetchVsrt10MinOverlayNode(payload, now, { forceOverlay: Boolean(opts.hard) });
+        if (overlaid?.payload) payload = overlaid.payload;
+      } catch {}
+    }
+
     const isMixed = Boolean(payload.sources?.mixedGeneration);
     if (completeRegions >= 13 && !isMixed && payload.sources?.shortBase) {
       setCached(verifiedKey, payload, 3 * 3600000);
@@ -1107,16 +1171,19 @@ const server = http.createServer(async (req, res) => {
           try {
             const value = await fetchShortTerm12({ force: true, refreshShort: true, refreshUltra: true, hard: true });
             const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
+            const vsrt10mBase = value?.sources?.vsrt10mBase || null;
+            const hardSource = vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force';
             const lastHardSuccessAt = new Date().toISOString();
             if (completeRegions >= 13) {
-              setCached('short12-hard-meta', { lastHardSuccessAt, source: 'typ02-force', payload: value }, 12 * 3600000);
+              setCached('short12-hard-meta', { lastHardSuccessAt, source: hardSource, vsrt10mBase, payload: value }, 12 * 3600000);
             }
             return sendJson(res, 200, attachHardRefreshMeta(value, {
               active: false,
               cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
               cooldownRemainingSec: SHORT_TERM_HARD_COOLDOWN_SEC,
               lastHardSuccessAt,
-              source: 'typ02-force'
+              source: hardSource,
+              vsrt10mBase
             }), {
               'Cache-Control': 'no-store',
               'X-Bionda-Cache': 'HARD-REFRESHED'
@@ -1143,7 +1210,8 @@ const server = http.createServer(async (req, res) => {
         const sCheck = baseShort(nowCheck);
         const uCheck = baseUltra(nowCheck);
         const hCheck = timePart(kst(nowCheck)).slice(0, 2);
-        const freshKey = `short12|${datePart(sCheck)}|${timePart(sCheck)}|${timePart(uCheck)}|h${hCheck}`;
+        const vCheck = computeLatestVsrt10MinTmfc(nowCheck).tmfc;
+        const freshKey = `short12|${datePart(sCheck)}|${timePart(sCheck)}|${timePart(uCheck)}|v${vCheck}|h${hCheck}`;
         if (!bypassAll && !getCached(freshKey)) {
           const lastGood = getCached('short12-global-last-good');
           const aligned = lastGood ? alignShortTermSnapshotToNow(lastGood, nowCheck, { maxAgeMs: 12 * 3600000 }) : null;

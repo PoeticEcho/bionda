@@ -198,6 +198,76 @@ function orderedRegions() {
   return list;
 }
 
+const KMA_SHORT_TERM_BASE_URL = 'https://www.weather.go.kr/w/forecast/overall/short-term.do';
+const ADMIN_FULL_NAME_MAP = {
+  경남: '경상남도',
+  경북: '경상북도',
+  대구: '대구광역시'
+};
+// 기상청 날씨누리(weather.go.kr/w/rest/zone/dong.do) 공식 10자리 행정동 코드 매핑 (구 스냅샷·로컬캐시 호환)
+export const KMA_DONG_META_BY_ID = {
+  hamyang:  { dongCode: '4887025000', fullAdmin: '경상남도', county: '함양군', name: '함양읍', lat: 35.51662, lon: 127.7288 },
+  jigok:    { dongCode: '4887035000', fullAdmin: '경상남도', county: '함양군', name: '지곡면', lat: 35.56317, lon: 127.77639 },
+  sudong:   { dongCode: '4887034000', fullAdmin: '경상남도', county: '함양군', name: '수동면', lat: 35.519135, lon: 127.78991 },
+  geochang: { dongCode: '4888025000', fullAdmin: '경상남도', county: '거창군', name: '거창읍', lat: 35.684944, lon: 127.90602 },
+  namsang:  { dongCode: '4888037000', fullAdmin: '경상남도', county: '거창군', name: '남상면', lat: 35.640167, lon: 127.912186 },
+  namha:    { dongCode: '4888038000', fullAdmin: '경상남도', county: '거창군', name: '남하면', lat: 35.664684, lon: 127.945786 },
+  gajo:     { dongCode: '4888040000', fullAdmin: '경상남도', county: '거창군', name: '가조면', lat: 35.70797, lon: 128.0169 },
+  gaya:     { dongCode: '4889033000', fullAdmin: '경상남도', county: '합천군', name: '가야면', lat: 35.7597, lon: 128.14165 },
+  yaro:     { dongCode: '4889034000', fullAdmin: '경상남도', county: '합천군', name: '야로면', lat: 35.702183, lon: 128.1699 },
+  ssangnim: { dongCode: '4783037000', fullAdmin: '경상북도', county: '고령군', name: '쌍림면', lat: 35.676796, lon: 128.24406 },
+  daegaya:  { dongCode: '4783025300', fullAdmin: '경상북도', county: '고령군', name: '대가야읍', lat: 35.73054, lon: 128.2679 },
+  seongsan: { dongCode: '4783033000', fullAdmin: '경상북도', county: '고령군', name: '성산면', lat: 35.746918, lon: 128.36208 },
+  okpo:     { dongCode: '2771026200', fullAdmin: '대구광역시', county: '달성군', name: '옥포읍', lat: 35.78664, lon: 128.46597 }
+};
+
+export function buildKmaShortTermUrl(region) {
+  if (!region || typeof region !== 'object') return KMA_SHORT_TERM_BASE_URL;
+  const fallback = KMA_DONG_META_BY_ID[region.id] || null;
+  const dongCode = region.dongCode || fallback?.dongCode || '';
+  const lat = Number(region.lat ?? fallback?.lat);
+  const lon = Number(region.lon ?? fallback?.lon);
+  if (!dongCode || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return KMA_SHORT_TERM_BASE_URL;
+  }
+  const fullAdmin = region.fullAdmin || fallback?.fullAdmin || ADMIN_FULL_NAME_MAP[region.admin] || region.admin || '';
+  const county = region.county || fallback?.county || '';
+  const name = region.name || fallback?.name || '';
+  const fullName = [fullAdmin, county, name].filter(Boolean).join(' ').trim();
+  const shortName = name || county || fullName;
+  return `${KMA_SHORT_TERM_BASE_URL}#dong/${dongCode}/${lat}/${lon}/${encodeURI(fullName)}/SEL/${encodeURI(shortName)}`;
+}
+
+export function resolveEffectiveUltraBase(sources = {}) {
+  const uIso = sources?.ultraBase || sources?.ultra || null;
+  const vIso = sources?.vsrt10mBase || sources?.vsrt10m || null;
+  const uMs = uIso ? Date.parse(uIso) : NaN;
+  const vMs = vIso ? Date.parse(vIso) : NaN;
+  if (Number.isFinite(vMs) && (!Number.isFinite(uMs) || vMs >= uMs)) return vIso;
+  return uIso || vIso || null;
+}
+
+export function formatPrecipLabel(h, { compact = false } = {}) {
+  if (!h) return null;
+  if (Number(h.snowCm) > 0) return `${h.snowCm}cm`;
+  const pty = String(h.pty ?? '0');
+  const rawAmt = String(h.amount || '').trim();
+  const isUnder1mm = /미만/.test(rawAmt);
+  const isTracePty = pty === '5' || pty === '6' || pty === '7';
+  if (isTracePty && (isUnder1mm || !(Number(h.rainMm) >= 0.2))) {
+    if (compact) {
+      return pty === '5' ? '빗방울' : (pty === '7' ? '눈날림' : '비·눈날림');
+    }
+    return '0.1mm 미만';
+  }
+  if (isUnder1mm) {
+    return compact ? '<1mm' : '1mm 미만';
+  }
+  if (Number(h.rainMm) > 0) return `${Number(h.rainMm).toFixed(1)}mm`;
+  if (h.wet && rawAmt && !/없음/.test(rawAmt)) return rawAmt;
+  return null;
+}
+
 function nearestWatchPointUrl(region) {
   let best = CORRIDOR_WATCH_POINTS[0];
   let bestDist = Infinity;
@@ -229,15 +299,7 @@ function renderCellContent(h, iconInfo) {
     };
   }
   if (state.mode === 'pcp') {
-    const hasSnow = h.snowCm > 0;
-    const hasRain = h.rainMm > 0 || (h.wet && h.amount && !/없음/.test(h.amount));
-    const pcpTxt = hasSnow
-      ? `${h.snowCm}cm`
-      : h.rainMm > 0
-        ? `${h.rainMm.toFixed(1)}mm`
-        : hasRain
-          ? String(h.amount)
-          : '—';
+    const pcpTxt = formatPrecipLabel(h, { compact: true }) || '—';
     return {
       c1: `<span>${esc(pcpTxt)}</span>`,
       c2: h.wet ? esc(iconInfo.label) : '강수 없음',
@@ -255,11 +317,7 @@ function renderCellContent(h, iconInfo) {
   }
 
   // 종합 (기상청 단기예보 내장 SVG 아이콘 + 기온 + 강수량/강수확률)
-  const amtSub = h.snowCm > 0
-    ? `${h.snowCm}cm`
-    : h.rainMm > 0
-      ? `${h.rainMm.toFixed(1)}mm`
-      : popText;
+  const amtSub = formatPrecipLabel(h, { compact: true }) || popText;
   return {
     c1: `${renderKmaIconSvg(iconInfo, 24)}<span class="hr-temp">${tempText}</span>`,
     c2: esc(amtSub),
@@ -413,9 +471,11 @@ function renderSheet() {
 
       const cell = renderCellContent(h, iconInfo);
       const popPct = Math.max(0, Math.min(100, Number(h.pop) || 0));
-      const srcNote = h.source === '초단기예보' && h.popSource === '단기예보'
-        ? ' · 초단기예보(강수확률: 단기)'
-        : (h.source ? ` · ${h.source}` : '');
+      const srcNote = h.source === 'vsrt-10m'
+        ? ' · 초단기예보(10분)'
+        : h.source === '초단기예보' && h.popSource === '단기예보'
+          ? ' · 초단기예보(강수확률: 단기)'
+          : (h.source ? ` · ${h.source}` : '');
       html += `<div class="${cellCls}" data-hour-index="${j}" title="${esc(r.name)} ${esc(h.dateLabel)} ${String(h.hourKst).padStart(2, '0')}:00 · ${esc(iconInfo.label)} ${h.temp ?? '-'}℃ · 강수확률 ${popPct}%${esc(srcNote)}"><div class="hr-c1">${cell.c1}</div><div class="hr-c2 ${cell.hasAmt ? 'has-amt' : ''}">${cell.c2}</div><div class="hr-rainbar"><b style="width:${popPct}%"></b></div></div>`;
     }
     html += '</div>';
@@ -446,9 +506,20 @@ function openRegionDetail(regionId) {
     ? `공유 지역: ${region.sharedGridRegions.join(', ')}`
     : '동일 격자 공유 없음 (독립 격자)';
 
+  const effUltraIso = resolveEffectiveUltraBase({
+    ultra: region.sources?.ultra || state.payload?.sources?.ultraBase,
+    vsrt10m: region.sources?.vsrt10m || state.payload?.sources?.vsrt10mBase
+  });
   $('dSubTag').textContent = `${region.admin} · ${region.group}권역 · 노선순 ${region.routeOrder}/${state.payload.regions.length}`;
   $('dTitle').textContent = `${region.county} ${region.name}`;
-  $('dMeta').textContent = `기상청 DFS 격자 (${region.grid.nx}, ${region.grid.ny}) · ${sharedText} · 단기발표 ${formatMdHm(region.sources?.short) || '-'}`;
+  $('dMeta').textContent = `기상청 DFS 격자 (${region.grid.nx}, ${region.grid.ny}) · ${sharedText} · 단기 ${formatMdHm(region.sources?.short) || '-'} · 초단기 ${formatMdHm(effUltraIso) || '-'}`;
+
+  const kmaOriginLink = $('dKmaOriginLink');
+  if (kmaOriginLink) {
+    kmaOriginLink.href = buildKmaShortTermUrl(region);
+    kmaOriginLink.textContent = `기상청 날씨누리 (${region.county} ${region.name}) ↗`;
+    kmaOriginLink.title = `${region.county} ${region.name} 기상청 날씨누리 단기예보 바로가기`;
+  }
 
   $('dSummaryBoxes').hidden = !hours.length;
   $('dSummaryBoxes').innerHTML = `
@@ -500,7 +571,7 @@ function openRegionDetail(regionId) {
   // 강수/적설
   tbl += '<tr><th>강수·적설</th>';
   for (const h of hours) {
-    const txt = h.snowCm > 0 ? `${h.snowCm}cm` : h.rainMm > 0 ? `${h.rainMm}mm` : (h.wet && h.amount ? h.amount : '-');
+    const txt = formatPrecipLabel(h, { compact: false }) || '-';
     tbl += `<td>${esc(txt)}</td>`;
   }
   tbl += '</tr>';
@@ -554,7 +625,8 @@ function updateSourceStatus() {
   }
 
   const [shortDay, shortTime] = formatMdHm(p.sources?.shortBase).split(' ');
-  const [ultraDay, ultraTime] = formatMdHm(p.sources?.ultraBase).split(' ');
+  const effUltraIso = resolveEffectiveUltraBase(p.sources);
+  const [ultraDay, ultraTime] = formatMdHm(effUltraIso).split(' ');
   const dayLabel = day => day ? day.split('-').map(Number).join('월 ') + '일 ' : '';
   const received = p.regions.filter(r => r.hours?.length).length;
 

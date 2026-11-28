@@ -626,7 +626,10 @@ export function renderForecastBriefing(payload, { overview, title = '기상청 �
   ctx.fillRect(0, 0, width, 92);
   text(title, margin, 40, 31, '#ffffff', 800);
   text(edition || '향후 12시간 · 노선 서→동', width - margin, 38, 18, '#c7ed94', 700, 'right');
-  text('단기 ' + kstStamp(payload.sources?.shortBase) + '   ·   초단기 ' + kstStamp(payload.sources?.ultraBase) + '   KST', margin, 72, 18, '#d6e8e3');
+  const effUltraBase = (payload.sources?.vsrt10mBase && (!payload.sources?.ultraBase || Date.parse(payload.sources.vsrt10mBase) >= Date.parse(payload.sources.ultraBase)))
+    ? payload.sources.vsrt10mBase
+    : payload.sources?.ultraBase;
+  text('단기 ' + kstStamp(payload.sources?.shortBase) + '   ·   초단기 ' + kstStamp(effUltraBase) + '   KST', margin, 72, 18, '#d6e8e3');
   let y = 92;
   if (overview) {
     text('관심지역 도로 현황', margin, y + 30, 22, '#143e40', 800);
