@@ -387,6 +387,24 @@ test('Item 7: hard=1 10분 쿨타임(caches.default 메타 키·Isolate 재시�
     assert.equal(r3.status, 200);
     assert.equal(r3.headers.get('X-Bionda-Cache'), 'HARD-REFRESHED');
     assert.equal(upstreamCalls, 2);
+
+    // 10분 5초 더 경과 후 상류 KMA가 데드라인을 초과해도 타임아웃 502 대신 직전 정상본으로 즉시 보호 응답 + 백그라운드 완료!
+    fakeNow += 10 * 60000 + 5000;
+    let bgTask = null;
+    const slowRes = await servePagesShortTerm12(
+      {
+        request: new Request('https://bionda.pages.dev/api/short-term-12?roster=13&force=1&hard=1'),
+        hardUpstreamDeadlineMs: 60,
+        waitUntil: p => { bgTask = p; }
+      },
+      () => new Promise(resolve => setTimeout(() => resolve(loadFresh()), 120))
+    );
+    assert.equal(slowRes.status, 200);
+    assert.equal(slowRes.headers.get('X-Bionda-Cache'), 'HARD-FALLBACK-LAST-GOOD');
+    const slowJson = await slowRes.json();
+    assert.equal(slowJson.hardCooldown.failedFallback, true);
+    assert.equal(slowJson.regions.length, 13);
+    if (bgTask) await bgTask;
   } finally {
     Date.now = realNow;
     if (prevCachesDesc) Object.defineProperty(globalThis, 'caches', prevCachesDesc);
