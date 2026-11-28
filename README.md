@@ -16,12 +16,12 @@
 | 경로 / 파일 | 화면 및 역할 | 주요 특징 |
 | :--- | :--- | :--- |
 | `/` (`public/index.html`, `app.js`) | **도로기상 상황판** (메인) | 8개 관심지역 실황·예보·특보 카드 · 노선 미니맵(`minimap.js`) · 11개 도로관측소 스트립 · Windy/KMA 레이더/인근 CCTV · 지역 상세(`#region/...` 12h 타임라인 + ICON 앙상블 6h + 살얼음·제설 지시카드) |
-| `/hourly` (`public/hourly.html`, `hourly.js`) | **1시간 단기예보 비교 상황판** | 관내·연계 13개 읍·면·동 × 6h/12h/24h(기본)/내일까지 매트릭스 · **Edge 공유 `Last-Good` 스냅샷 `<0.1s` 즉시표출 + 백그라운드 SWR** · 강수/영하/동시겹침 KPI 셀 강조 |
+| `/hourly` (`public/hourly.html`, `hourly.js`) | **1시간 단기예보 비교 상황판** | 관내·연계 13개 읍·면·동 × 6h/12h/24h(기본)/내일까지 매트릭스 · **기상청 날씨누리 10분 초단기(`nph-dfs_vsrt_grd`) 자동 정합** · **Edge 공유 `Last-Good` 스냅샷 `<0.1s` 즉시표출 + 백그라운드 SWR** · `1mm 미만`/미량(`빗방울·눈날림`) 정직 표기 · 지역별 **날씨누리 읍·면·동 직행 딥링크** |
 | `/rwis` (`public/rwis.html`, `rwis.js`) | **도로살얼음 상황판** (50인치 TV · 모바일) | **50인치 TV `1920×1080` 무스크롤** 단일 화면 · 8개 콘존 양방향 살얼음(`FSM`)/안개(`VIR`) 지도 · 7개 관측소 콜아웃(`2·2·1·2`) · 13개소 기온 배지 · `6h 실측 + 2h 예측` 스파크라인 · 62지점 CCTV · **모바일 `[⛶ 지도 크게]` 전체화면 확대·90° 회전 뷰어** |
-| `/diagnostics.html` (`public/diagnostics.js`) | **데이터 파이프라인 건전성 진단** | 도로관측(1분)·012선 위험ZIP(5분)·RWIS(`FR/VR`)·13개소 예보·특보·브리핑 6대 채널 개별 병렬 점검 및 **도로공사 주의(2)·위험(3) 격상 알림·차임벨 시뮬레이터** |
+| `/diagnostics.html` (`public/diagnostics.js`) | **데이터 파이프라인 건전성 진단** | 도로관측(1분)·012선 위험ZIP(5분)·RWIS(`FR/VR`)·13개소 예보(10분 초단기 포함)·특보·브리핑 6대 채널 개별 병렬 점검 및 **도로공사 주의(2)·위험(3) 격상 알림·차임벨 시뮬레이터** |
 | `/history-72h.html` (`public/history-72h.js`) | **72시간 제설근무 매칭 · CSV 추출** | 평시 API 호출 `0`(수동 클릭 시에만 37슬롯 이하 분할 조회) · 예비살포·본살포 투입 시각 기준 **`T-2h → T=0 → T+2h`** 대기·노면온도·노면상태 자동 매칭 분석 및 **엑셀 한글 호환 UTF-8 BOM CSV** 다운로드 |
 | `/share/*` (`share.js`, `publish-share.py`) | **08시·18시 정기 브리핑 채널** | 매일 `08:00`·`18:00` KST 자동 생성 (`morning.png`, `night.png`, `/share/status.json`, `/api/briefing`, [`llms.txt`](public/llms.txt)) |
-| `/api/*` (`functions/api/[[path]].js` + `cloudflare/worker.js`) | **동일 도메인 API 게이트웨이 & 백엔드** | Cloudflare Pages Service Binding(`env.API_WORKER`)으로 사내 방화벽 `*.workers.dev` 차단 우회 · 단독 배포용 `dist/bionda-worker.standalone.js` 지원 |
+| `/api/*` (`functions/api/[[path]].js` + `cloudflare/worker.js`) | **동일 도메인 API 게이트웨이 & 백엔드** | Cloudflare Pages Service Binding(`env.API_WORKER`)으로 사내 방화벽 `*.workers.dev` 차단 우회 · Workers **Smart Placement** 한국 상류 인접 실행 · 단독 배포용 `dist/bionda-worker.standalone.js` 지원 |
 
 ---
 
@@ -52,9 +52,9 @@
 | **도로관측 72h 이력** | `/api/road-obs-history` | 수동 호출 전용 | 과거 불변 슬롯 메모리·Edge `6h` | 1회 최대 37슬롯 청크 분할 · 평시 호출 `0` |
 | **012선 도로위험 ZIP** | `/api/road-risk?roadNum=012` (`road_file_down.php`) | **5분** | 메모리 `4m` · Edge `120~210s` (stale `25m`) | `0(안전)` vs `null(정보 없음)` 분리 · `FRG/FOG` 개별 시각 · 3단계 공간 스코프 |
 | **RWIS 콘존 등급** | `/api/rwis/api/rwis` (`rwis.kma.go.kr`) | **5분** | Edge `120s` (콘존 마스터 `6h`) | 5.6MB 위험표 `ReadableStream` 경량 추출 (`FR`/`VR` 개별 시각) |
-| **고속도로 CCTV** | `/api/cctv` & `/api/rwis/api/stream` | 15분 / 실시간 | 목록 `15m` · 로드플러스 HLS `2m` | ITS Open API + 로드플러스 실시간 스트림 |
-| **단기·초단기 단건** | `/api/forecast` (`getUltraSrtFcst` + `getVilageFcst`) | 초단기 매시 `:35` / 단기 일 8회(`+11m`) | 초단기 `5m` · 단기 `45m` (`kma-stale` 역행 방지) | `+1~6h` 초단기 우선 + `~12h` 단기 병합 |
-| **13개소 시간별예보** | `/api/short-term-12?roster=13` | 초단기 1h / 단기 3h (`hard=1` 시 10m 격자 보강) | **Fresh `≤4m`(:00/:35) + 공유 `Last-Good 12h` SWR + `hard=1` 10분 쿨타임(`caches.default` 메타)** | 콜드 **`<0.1s` 즉시 반환** · 정적 스냅샷 3시간 주기 자동 최신화 |
+| **고속도로 CCTV** | `/api/cctv` & `/api/rwis/api/stream` | 15분 / 실시간 | 목록 `15m` + Worker `30m STALE` 백업 · 로드플러스 HLS `2m` | ITS Open API (`18s` 타임아웃 + Smart Placement) + 로드플러스 스트림 |
+| **단기·초단기 단건** | `/api/forecast` (`getUltraSrtFcst` + `getVilageFcst`) | 초단기 매시 `:35` / 단기 일 8회(`+11m`) | 초단기 `5m` · 단기 `45m` (`kma-stale` 역행 방지) | `+1~6h` 초단기 우선 + `~12h` 단기 병합 (Pages에서 13개소 최신본 정렬) |
+| **13개소 시간별예보** | `/api/short-term-12?roster=13` (`typ02` + `nph-dfs_vsrt_grd`) | **초단기 10분** / 단기 3시간 | **Fresh `≤4m`(:05/:15/:25/:35/:45/:55 경계) + 공유 `Last-Good 12h` SWR + 10분 격자 변수 캐시 `15m` + `hard=1` 10분 쿨타임** | 날씨누리 10분 초단기(`+1h~+6h`) 자동 정합 · 콜드 **`<0.1s` 즉시 반환** · 정적 스냅샷 3시간 주기 자동 최신화 |
 | **통합 번들 (`index`)** | `/api/overview-bundle` | 요청 시 조합 | 메모리 `45s` · Edge `30~45s` | 8개 관심지역 관측·예보·특보·012위험 단일 호출 |
 | **기상특보 + 폴리곤** | `/api/warnings` (`wrn_now` + CAP XML) | 수시 | `90s` (장애 시 stale `20m`) · CAP `30m` | 다중 지점 `places` 1회 일괄 조회 + CAP 폴리곤 판정 |
 | **건전성·브리핑** | `/api/data-health`, `/api/briefing`, `/share/status.json` | 진단 시 / 일 2회 | `data-health 45s` · `briefing 30m` · `status no-store` | 파이프라인 불변식 점검 및 외부 봇 브리핑 |
@@ -76,7 +76,7 @@
 - **`/hourly` 즉시 표출**: 브라우저 `localStorage`(`12시간`) 및 Cloudflare Edge 공유 `Last-Good` 스냅샷(`12시간`)을 통해 첫 진입·재방문 모두 직전 성공 스냅샷을 먼저 즉시 렌더링하고 백그라운드에서 최신 KMA 발표분으로 무중단 교체합니다.
 - **2단계 수동 새로고침 (`registerManualRefreshClick`)**:
   - **1회 클릭**: 로컬 캐시를 갱신하며 서버 공유 캐시를 활용하는 스마트 새로고침.
-  - **5분 내 2회 이상 연속 클릭 (`hard=1`)**: 브라우저·Edge·Worker 메모리의 전 계층 캐시를 모두 우회해 기상청·ITS 원천 데이터를 즉시 강제 재수신(`⚡ 강제갱신` 배지 표시).
+  - **5분 내 2회 이상 연속 클릭 (`hard=1`)**: 브라우저·Edge·Worker 메모리의 전 계층 캐시를 우회해 기상청·ITS 원천 데이터를 즉시 강제 재수신(`⚡ 강제갱신` 배지 표시). 단, `/api/short-term-12`는 KMA 과부하 방지를 위해 **`caches.default` 공유 메타 키 기반 10분 쿨타임(`HARD-COOLDOWN`)**을 적용하며, 요청 성공 전 로컬 캐시를 먼저 지우지 않아 상류 지연 시에도 구 정적 스냅샷으로 역행하지 않습니다.
 - **24×7 상황실 보호 장치**: 10분 이상 연속 통신 실패 시 중앙 **`! 통합인증 로그인을 확인해 주세요`** 안내 모달(`net-health.js`)을 표출하며, 50인치 TV 번인 방지를 위해 3분 주기 미세 픽셀 시프트·휘도 보호(`tv-guard.js`)가 기본 작동합니다.
 
 ---
@@ -85,7 +85,7 @@
 
 - **관할 이정 범위**: 고속국도 제12호선 광주대구선 **`함양IC(95.0k) ~ 옥포JC(176.0k)`** (8개 RWIS 콘존 `160~230`, 7개 본선 도로기상관측소 `함양 95.0k · 죽산천교 102.9k · 남상졸음 115.3k · 거창휴 134.1k · 양전교 158.2k · 논공휴 169.2k · 논공교 171.3k`) + 서쪽 선행 감시(`남원주차장 50.8k ~ 옥계1교 86.2k`).
 - **메인 상황판 8개 거점 (`presets`)**: `대구 달성군남부(현풍읍)`, `함양중부(지곡면)`, `거창군남부(남상면)`, `합천군서북부(야로면)`, `고령군(대가야읍)`, `남원(선행)`, `함양(함양읍)`, `거창(거창읍)`.
-- **1시간 단기예보 13개 읍·면·동 (`SHORT_TERM_12_REGIONS`, 서→동 노선순)**: `함양읍 → 지곡면 → 수동면 → 거창읍 → 남상면 → 남하면 → 가조면 → 가야면 → 야로면 → 쌍림면 → 대가야읍 → 성산면 → 옥포읍` (`거창읍`·`남하면` 동일 격자 `(77,86)` 공유로 고유 `12개 격자` 호출).
+- **1시간 단기예보 13개 읍·면·동 (`SHORT_TERM_12_REGIONS`, 서→동 노선순)**: `함양읍 → 지곡면 → 수동면 → 거창읍 → 남상면 → 남하면 → 가조면 → 가야면 → 야로면 → 쌍림면 → 대가야읍 → 성산면 → 옥포읍` (`거창읍`·`남하면` 동일 격자 `(77,86)` 공유로 고유 `12개 격자` 호출 · 13개소 전원 기상청 날씨누리 공식 10자리 행정동 코드 `dongCode` 매핑으로 상세 모달에서 해당 읍·면·동 날씨누리 직행 연계).
 - *(타 지사로 전환·확장할 때의 데이터 선정 절차는 [`docs/BRANCH_MIGRATION_GUIDE.md`](docs/BRANCH_MIGRATION_GUIDE.md)를 참고하세요.)*
 
 ---
@@ -112,17 +112,23 @@ npm run dev
 # 2. Cloudflare Worker 단독 배포용 번들 재생성 (lib/bionda-core.js 또는 cloudflare/worker.js 수정 시 필수!)
 npm run build:worker
 
-# 3. 전체 자동화 단위 테스트 실행 (98개 테스트)
+# 3. 전체 자동화 단위 테스트 실행 (106개 테스트)
 npm test
 
-# 4. 정적 폴백 스냅샷 재생성
+# 4. 정적 폴백 스냅샷 재생성 (단기예보 13개소만 경량 갱신: --short-term-only)
 npm run snapshot
 ```
 
 ---
 
-## 6. 아침(08시) · 저녁(18시) 정기 브리핑 PNG
+## 6. 정기 자동화 워크플로 (GitHub Actions) 및 아침·저녁 브리핑
+
+| 워크플로 | 주기 (KST) | 역할 및 특징 |
+| :--- | :--- | :--- |
+| [`.github/workflows/share-briefing.yml`](.github/workflows/share-briefing.yml) | 매일 `08:00`, `18:00` | [`scripts/publish-share.py`](scripts/publish-share.py)로 `public/share/{morning,night}.{png,json}`(`200 KiB` 이하 정량화 PNG + SHA-256 영수증, 섹션명 `"기상청 시간별예보"`) 자동 발행 |
+| [`.github/workflows/refresh-short-term-snapshot.yml`](.github/workflows/refresh-short-term-snapshot.yml) | 매일 일 8회 (`02:20, 05:20, …, 23:20`) | 기상청 단기예보 발표(+20분) 직후 [`scripts/build-static-snapshot.js`](scripts/build-static-snapshot.js) `--short-term-only` 실행으로 `public/api/short-term-12.json` 3시간 이내 최신 유지 (Cloudflare Pages 월 500회 빌드 한도 내 운영) |
+| [`.github/workflows/cctv-check.yml`](.github/workflows/cctv-check.yml) | 매일 `06:00` | `/api/cctv` 가용성 및 ITS 스트림 응답 상태 일일 점검 |
+| [`.github/workflows/shift-night.yml`](.github/workflows/shift-night.yml) | 매일 `18:30` | 야간 근무 전환용 기상·결빙 요약 아카이브 생성 |
 
 - 외부 메신저·수집 봇은 [`llms.txt`](https://bionda.pages.dev/llms.txt) 규격에 따라 [`/share/status.json`](https://bionda.pages.dev/share/status.json)을 먼저 조회합니다(`08:00~18:00` KST = `morning`, `18:00~익일 08:00` KST = `night`).
-- GitHub Actions([`.github/workflows/share-briefing.yml`](.github/workflows/share-briefing.yml))가 매일 **`08:00 KST` (`0 23 * * *`)**와 **`18:00 KST` (`0 9 * * *`)**에 [`scripts/publish-share.py`](scripts/publish-share.py)를 실행해 `public/share/{morning,night}.{png,json}`(`200 KiB` 이하 정량화 PNG + SHA-256 영수증, 섹션명 `"기상청 시간별예보"`)을 자동 커밋·배포합니다.
-  - **유지보수 주의**: CI의 `git pull --rebase origin main` 단계에서 비스테이징 파일 충돌(`exit code 128`)이 발생하지 않도록 `publish-share.py`는 기본 실행 시 `public/share/*`만 갱신하며, `public/api/briefing.json` 갱신이 필요할 때만 `--write-briefing` 플래그를 명시합니다.
+- **유지보수 주의**: `share-briefing.yml`의 `git pull --rebase origin main` 단계에서 비스테이징 파일 충돌(`exit code 128`)이 발생하지 않도록 `publish-share.py`는 기본 실행 시 `public/share/*`만 갱신하며, `public/api/briefing.json` 갱신이 필요할 때만 `--write-briefing` 플래그를 명시합니다.

@@ -23,7 +23,7 @@
 [5. 2종 지도 다시 그리기]  통계청 시·군 경계 추출 + 남북 노선 주축 회전 투영(Rotated Projection) + 라벨 무충돌 배치
           │
           ▼
-[6. 검수 및 프로파일 배포] 98개 단위 테스트 · 1920×1080 TV 무스크롤 · 모바일 전체화면 지도 · 08/18시 브리핑 검수
+[6. 검수 및 프로파일 배포] 106개 단위 테스트 · 1920×1080 TV 무스크롤 · 모바일 전체화면 지도 · 날씨누리 딥링크 · 08/18시 브리핑 검수
 ```
 
 ---
@@ -33,7 +33,7 @@
 | 순서 | 항목 | 확인 원천 (공공 API / 현장 자료) | 현행 고령지사 기준값 | 전환 시 핵심 점검 포인트 |
 |:---:|---|---|---|---|
 | **1** | **관할 노선 및 이정 범위** | 도로공사 지사 관할도 (본선 + 지선 여부, 기점·종점 `km`) | 광주대구선(`012`) 본선 단일<br>관할 `함양IC(95.0k)~옥포JC(176.0k)` + 선행 `남원(50.0k~)` | **2개 이상 노선**(본선+지선, JC 교차선) 관할 지사는 단일 코드가 아닌 `routes[]` 배열로 정의 필요 |
-| **2** | **단기·초단기예보 행정구역 (`10~15개소`)** | 기상청 날씨누리 동네예보 (`weather.go.kr/w/rest/zone/dong.do`) 공식 행정동 대표 위경도 | `함양읍`~`옥포읍` 서→동 13개 읍·면·동 (거창읍·남하면 격자 공유로 고유 `12격자`) | Cloudflare Workers 동시 연결(`6개`)·서브요청(`50개`) 한도 준수를 위해 **고유 DFS 격자(`nx, ny`) 기준 10~15개 이내** 유지 권장 |
+| **2** | **단기·초단기예보 행정구역 (`10~15개소`)** | 기상청 날씨누리 동네예보 (`weather.go.kr/w/rest/zone/dong.do`) 공식 **10자리 행정동 코드(`dongCode`)** · 정식 시도명(`fullAdmin`) · 대표 위경도 | `함양읍`~`옥포읍` 서→동 13개 읍·면·동 (고유 `12격자` · 전 지역 10자리 `dongCode` 매핑) | Cloudflare Workers 동시 연결(`6개`)·서브요청(`50개`) 한도(10분 초단기 격자 정합 포함) 준수를 위해 **고유 DFS 격자(`nx, ny`) 10~15개 이내** 유지 및 `dongCode` 동시 추출 필수(날씨누리 지역 직행 딥링크용) |
 | **3** | **기상특보 감시 지점 (`8개소` + CAP 세부구역)** | 기상청 `wrn_now_data.php` + 날씨누리 CAP XML 폴리곤 (`kma-cap`) | `함양중부`, `거창군남부`, `합천군서북부`, `고령군`, `대구 달성군남부` + 선행 `남원` 등 `8개소` | **`OO산지`·`OO평지`·`OO서북부/남부`** 등 세부 특보구역 폴리곤 내부에 실제 고속도로 본선 좌표가 들어가는지 검증 + **상류 선행 지점 1~2곳** 필수 포함 |
 | **4** | **기상청 3종 도로기상 코드 매핑** | ① `road_stn_obs.php` (`var` 노선코드, `stnId`)<br>② `road_file_down.php` (`roadNum` 3자리)<br>③ `rwis.kma.go.kr` (`0120CZE...` 콘존 ID) | ① `var=14` (`14206`~`14410` 7개소 + 선행 4개소)<br>② `roadNum=012`<br>③ `0120CZE/S` `160~230` (8구간) | **가장 주의할 지점**: 고속국도 노선번호(`12호선`)와 기상청 도로관측 노선코드(`var=14`)는 번호 체계가 전혀 다름! 반드시 사전 대조 필수 |
 | **5** | **RWIS 구간별 연계 CCTV** | 국토부 ITS Open API(`openapi.its.go.kr:9443/cctvInfo`) + 로드플러스 `cctvId` | 경위도 박스 내 본선 62지점(123대 카메라) + 주요 매칭 거점 19개소 | **결빙취약교량 → 터널 갱구 → 고개 정상 → 휴게소·IC/JC** 순 우선 매칭. 자체 CCTV가 없는 짧은 콘존(`동고령IC~고령JC 1.47km` 등)은 `nearZones`로 인접 구간 카메라 연결 |
@@ -58,11 +58,12 @@
 
 ## 4. 현행 코드베이스 내 지사 종속(고령지사 하드코딩) 파일 전수 목록
 
-살얼음·제설 의사결정(`public/ice.js`), 제설 타이머(`public/snow-directive.js`), 캐싱·SWR(`public/page-cache.js`, `lib/hourly-roster.mjs`), 파이프라인 진단 로직은 이미 **노선 무관 범용 엔진**으로 분리되어 있으며, 지사 고유 데이터는 아래 **10개 지점**에만 집중되어 있습니다.
+살얼음·제설 의사결정(`public/ice.js`), 제설 타이머(`public/snow-directive.js`), 캐싱·SWR(`public/page-cache.js`, `lib/hourly-roster.mjs`), 파이프라인 진단 로직은 이미 **노선 무관 범용 엔진**으로 분리되어 있으며, 지사 고유 데이터는 아래 **11개 지점**에만 집중되어 있습니다.
 
 | 계층 | 파일 경로 | 주요 상수 / 심볼 | 역할 |
 |---|---|---|---|
-| **공통 코어** | `lib/bionda-core.js` | `ROUTE12_MILEPOST_BY_STN`, `CORRIDOR_ANCHOR_STATIONS`, `CORRIDOR_WATCHED_PLACES`, `SHORT_TERM_12_REGIONS`, `buildRoadRiskPayload` (`50~176k`, `95~176k`) | 도로관측소 이정 매핑, 단기예보 13개소 좌표·격자, 도로위험 3단계 스코프 집계 |
+| **공통 코어** | `lib/bionda-core.js` | `ROUTE12_MILEPOST_BY_STN`, `CORRIDOR_ANCHOR_STATIONS`, `CORRIDOR_WATCHED_PLACES`, `SHORT_TERM_12_REGIONS` (`dongCode`·`fullAdmin` 포함), `buildRoadRiskPayload` (`50~176k`, `95~176k`) | 도로관측소 이정 매핑, 단기예보 13개소 좌표·격자·10자리 행정동 코드(날씨누리 딥링크), 도로위험 3단계 스코프 집계 |
+| **시간별예보** | `public/hourly.js` | `KMA_DONG_META_BY_ID`, `CORRIDOR_WATCH_POINTS` | 구 스냅샷/로컬캐시 폴백용 10자리 동코드 매핑(`buildKmaShortTermUrl`) 및 인근 상황판 거점 연결 |
 | **백엔드 설정** | `wrangler.toml`, `cloudflare/worker.js`, `server.js` | `ROAD_LINE_CODE = "14"`, 기본 `roadNum = "012"`, `BRANCH_STN_ID_SET` | 기상청 도로관측 `var` 노선코드, 도로위험 ZIP 노선번호, 진단 대상 관측소 집합 |
 | **RWIS 워커** | `cloudflare/rwis-worker.js` | `BOUNDS`, `ROAD` (`012` / `0120`), `RWIS_DIRS` (`대구`/`광주`), `MASTER` | 기상청 RWIS 콘존 스트리밍 필터링 및 로드플러스 CCTV 스트림 매핑 |
 | **ITS CCTV** | `lib/cctv-its.js` | `CCTV_BOUNDS`, `CCTV_SITES` (관심지역 8 + 도로관측소 11) | 메인 상황판·미니맵 클릭 시 최인접/보조 고속도로 CCTV 자동 연결 |
@@ -133,7 +134,7 @@
 
 ## 7. 타 지사 전환 완료 후 필수 검수 체크리스트 (10개 항목)
 
-- [ ] **1. 고유 DFS 격자 수**: 단기예보 대상 지역의 고유 `(nx, ny)` 격자 수가 `15개 이하`인가?
+- [ ] **1. 고유 DFS 격자 수 및 날씨누리 딥링크**: 단기예보 대상 지역의 고유 `(nx, ny)` 격자 수가 `15개 이하`이고, 전 지역에 공식 10자리 `dongCode`가 매핑되어 상세 모달의 `기상청 날씨누리 (...) ↗` 클릭 시 해당 읍·면·동 예보 화면으로 바로 열리는가?
 - [ ] **2. CAP 세부특보 매칭**: 산지·평지·방위 분할 특보구역 폴리곤 내부에 대표 감시 좌표가 정확히 위치하는가?
 - [ ] **3. 3종 도로코드 일치**: `road_stn_obs(var)`, `road_file_down(roadNum)`, `RWIS(roadNo)`가 모두 동일 노선·이정 범위를 가리키는가?
 - [ ] **4. 링크 합계 불변식**: `/api/road-risk`의 `branchSummary`에서 `total1km === sum(iceCounts) + missingIceCount`가 성립하는가?
