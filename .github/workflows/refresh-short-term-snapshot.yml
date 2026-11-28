@@ -1,0 +1,35 @@
+name: Refresh 13-region short-term forecast snapshot
+on:
+  schedule:
+    # KMA 단기예보 8회 발표(02, 05, 08, 11, 14, 17, 20, 23시 KST) 직후 +20분 실행
+    # 하루 8회 ≈ 월 240회 (share-briefing.yml 월 60회 합산 ~300회 -> Cloudflare Pages 월 500회 한도 내)
+    - cron: '20 2,5,8,11,14,17,20,23 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: refresh-short-term-snapshot
+  cancel-in-progress: false
+jobs:
+  refresh-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch latest 13-region short-term forecast snapshot (?roster=13)
+        run: node scripts/build-static-snapshot.js --short-term-only --origin=https://bionda.pages.dev
+      - name: Commit and push updated static snapshot
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- public/api/short-term-12.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'chore(snapshot): refresh 13-region short-term-12.json'
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
