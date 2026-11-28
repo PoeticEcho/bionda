@@ -483,8 +483,40 @@ function sendDesktopEscalationNotify(title, body, targetPlace) {
   } catch {}
 }
 
+function focusMinimapFromIceAlert(item) {
+  const rawId = String(item?.id || '');
+  const stnId = String(item?.stnIds?.[0] || (rawId.startsWith('stn:') ? rawId.slice(4) : '') || '').trim();
+  if (detailPlace && typeof location !== 'undefined' && location.hash) {
+    location.hash = '';
+  }
+  if (stnId) {
+    selectedWindyKey = `stn:${stnId}`;
+    const stn = (roadStations || []).find(s => String(s?.stnId) === stnId);
+    if (stn) focusWindyOnTarget(stn);
+  }
+  renderMiniMap();
+  const minimap = $('minimapPane');
+  if (minimap) {
+    minimap.classList.remove('focus-flash');
+    void minimap.offsetWidth;
+    minimap.classList.add('focus-flash');
+    setTimeout(() => minimap.classList.remove('focus-flash'), 1200);
+    minimap.scrollIntoView({
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'center'
+    });
+  }
+  if (stnId) {
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(stnId) : stnId;
+    const targetEl = document.querySelector(`.road-stn-chip[data-stnid="${escaped}"]`)
+      || document.querySelector(`.stn-dot[data-stnid="${escaped}"]`);
+    targetEl?.focus?.({ preventScroll: true });
+  }
+}
+
 const iceAlertModal = mountIceAlertModal({
-  soundEnabled: () => settings.sound
+  soundEnabled: () => settings.sound,
+  onSelectItem: focusMinimapFromIceAlert
 });
 
 function checkRoadRiskEscalations(payload) {

@@ -1746,6 +1746,257 @@ function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotR
   };
 }
 
+const SHORT_TERM_HARD_COOLDOWN_SEC = 600; // 강제 업데이트(hard=1) 10분(600초) 쿨타임
+const SHORT_TERM_HARD_META_URL = 'https://bionda-edge-cache.internal/api/short-term-12-hard-meta';
+const KMA_DFS_GRID_NX = 149;
+const KMA_DFS_GRID_NY = 253;
+
+/**
+ * 강제 업데이트(hard=1) 10분 쿨타임 메타 판정 순수 함수
+ * - Edge Cache 전용 메타 키에 저장된 마지막 성공 시각(lastHardSuccessAt) 기준으로 10분 이내 여부 계산
+ */
+function evaluateHardRefreshCooldown(meta, nowMs = Date.now(), cooldownSec = SHORT_TERM_HARD_COOLDOWN_SEC) {
+  const safeCooldownSec = Math.max(1, Number(cooldownSec) || SHORT_TERM_HARD_COOLDOWN_SEC);
+  const lastAt = meta?.lastHardSuccessAt || null;
+  const lastMs = lastAt ? Date.parse(lastAt) : NaN;
+  const hasPayload = Boolean(meta?.payload?.ok && Array.isArray(meta.payload.regions) && meta.payload.regions.length >= 12);
+  if (!hasPayload || !Number.isFinite(lastMs)) {
+    return {
+      active: false,
+      cooldownSec: safeCooldownSec,
+      cooldownRemainingSec: 0,
+      lastHardSuccessAt: Number.isFinite(lastMs) ? lastAt : null,
+      source: meta?.source || null
+    };
+  }
+  const elapsedMs = nowMs - lastMs;
+  if (elapsedMs >= 0 && elapsedMs < safeCooldownSec * 1000) {
+    return {
+      active: true,
+      cooldownSec: safeCooldownSec,
+      cooldownRemainingSec: Math.max(1, Math.ceil((safeCooldownSec * 1000 - elapsedMs) / 1000)),
+      lastHardSuccessAt: lastAt,
+      source: meta.source || 'edge-hard-meta',
+      vsrt10mBase: meta.vsrt10mBase || null
+    };
+  }
+  return {
+    active: false,
+    cooldownSec: safeCooldownSec,
+    cooldownRemainingSec: 0,
+    lastHardSuccessAt: lastAt,
+    source: meta.source || null,
+    vsrt10mBase: meta.vsrt10mBase || null
+  };
+}
+
+function attachHardRefreshMeta(payload, {
+  active = false,
+  cooldownSec = SHORT_TERM_HARD_COOLDOWN_SEC,
+  cooldownRemainingSec = 0,
+  lastHardSuccessAt = null,
+  source = 'typ02-force',
+  vsrt10mBase = null,
+  failedFallback = false
+} = {}) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const hc = {
+    active: Boolean(active),
+    cooldownSec: Number(cooldownSec) || SHORT_TERM_HARD_COOLDOWN_SEC,
+    cooldownRemainingSec: Math.max(0, Math.round(Number(cooldownRemainingSec) || 0)),
+    lastHardSuccessAt: lastHardSuccessAt || null,
+    source: source || null,
+    ...(vsrt10mBase ? { vsrt10mBase } : {}),
+    ...(failedFallback ? { failedFallback: true } : {})
+  };
+  return {
+    ...payload,
+    hardCooldown: hc,
+    sources: {
+      ...(payload.sources || {}),
+      lastHardSuccessAt: hc.lastHardSuccessAt,
+      cooldownRemainingSec: hc.cooldownRemainingSec,
+      hardCooldownActive: hc.active,
+      hardSource: hc.source,
+      ...(vsrt10mBase ? { vsrt10mBase } : {}),
+      servedFromLastGood: false,
+      revalidating: false
+    }
+  };
+}
+
+/**
+ * 기상청 API허브 10분 간격 초단기예보 격자(nph-dfs_vsrt_grd) 최신 발표시각(tmfc) 및 대상 발효시각(tmef) 계산
+ */
+function computeLatestVsrt10MinTmfc(nowMs = Date.now(), lagMinutes = 5) {
+  const lagged = kst(nowMs - lagMinutes * 60000);
+  const flooredMin = Math.floor(lagged.getUTCMinutes() / 10) * 10;
+  const tmfcDate = new Date(Date.UTC(
+    lagged.getUTCFullYear(),
+    lagged.getUTCMonth(),
+    lagged.getUTCDate(),
+    lagged.getUTCHours(),
+    flooredMin,
+    0
+  ));
+  const tmfc = datePart(tmfcDate) + pad(tmfcDate.getUTCHours()) + pad(tmfcDate.getUTCMinutes());
+  const tmfcIso = isoKst(tmfcDate);
+  const startK = forecastWindowStart(nowMs);
+  const targetHours = [0, 1].map(offsetH => {
+    const d = new Date(startK.getTime() + offsetH * 3600000);
+    return datePart(d) + pad(d.getUTCHours());
+  });
+  return { tmfc, tmfcIso, targetHours };
+}
+
+/**
+ * 기상청 149x253(nx x ny) 평탄화 CSV 격자 텍스트에서 요청 지점(nx, ny) 값만 O(N) 단일 패스로 추출
+ * - 전체 37,697개 배열 할당 없이 최대 인덱스까지만 스캔해 Cloudflare Workers 메모리·CPU 사용 최소화
+ */
+function parseVsrtGridValuesAtPoints(text, points = []) {
+  if (!text || typeof text !== 'string' || !Array.isArray(points) || !points.length) return null;
+  if (/<\s*(?:!doctype|html|xml)\b|NO\s*DATA|ERROR/i.test(text.slice(0, 400))) return null;
+
+  const targetByIdx = new Map();
+  let maxIdx = -1;
+  for (const pt of points) {
+    const nx = Number(pt?.nx);
+    const ny = Number(pt?.ny);
+    if (!Number.isInteger(nx) || !Number.isInteger(ny) || nx < 1 || nx > KMA_DFS_GRID_NX || ny < 1 || ny > KMA_DFS_GRID_NY) {
+      continue;
+    }
+    const idx = (ny - 1) * KMA_DFS_GRID_NX + (nx - 1);
+    const gk = `${nx},${ny}`;
+    if (!targetByIdx.has(idx)) targetByIdx.set(idx, []);
+    targetByIdx.get(idx).push(gk);
+    if (idx > maxIdx) maxIdx = idx;
+  }
+  if (maxIdx < 0) return null;
+
+  const values = new Map();
+  let cellIdx = 0;
+  let tokenStart = -1;
+  let inComment = false;
+  let lineStart = true;
+
+  const flushToken = (endPos) => {
+    if (tokenStart < 0) return;
+    if (targetByIdx.has(cellIdx)) {
+      const raw = text.slice(tokenStart, endPos).trim();
+      const num = Number(raw);
+      if (Number.isFinite(num) && num > -90 && num < 990) {
+        for (const gk of targetByIdx.get(cellIdx)) {
+          values.set(gk, num);
+        }
+      }
+    }
+    cellIdx++;
+    tokenStart = -1;
+  };
+
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const ch = text.charCodeAt(i);
+    if (inComment) {
+      if (ch === 10 || ch === 13) {
+        inComment = false;
+        lineStart = true;
+      }
+      continue;
+    }
+    if (lineStart && ch === 35 /* '#' */) {
+      inComment = true;
+      lineStart = false;
+      continue;
+    }
+    const isSep = ch === 44 /* ',' */ || ch === 32 || ch === 9 || ch === 10 || ch === 13;
+    if (isSep) {
+      if (tokenStart >= 0) {
+        flushToken(i);
+        if (cellIdx > maxIdx) break;
+      }
+      if (ch === 10 || ch === 13) lineStart = true;
+      else if (ch !== 32 && ch !== 9) lineStart = false;
+    } else {
+      if (tokenStart < 0) tokenStart = i;
+      lineStart = false;
+    }
+  }
+  if (tokenStart >= 0 && cellIdx <= maxIdx) {
+    flushToken(len);
+  }
+
+  return cellIdx > maxIdx && values.size > 0 ? values : null;
+}
+
+/**
+ * 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1, PTY, SKY)를 기존 13개소 예보 스냅샷에 안전 보강
+ */
+function applyVsrt10MinOverlay(payload, overlayByTmef, { tmfcIso = null, nowMs = Date.now() } = {}) {
+  if (!payload?.ok || !Array.isArray(payload.regions) || !overlayByTmef || !overlayByTmef.size) {
+    return null;
+  }
+  let appliedCells = 0;
+  const updatedRegions = payload.regions.map(region => {
+    const gk = `${region?.grid?.nx},${region?.grid?.ny}`;
+    const updatedHours = (region.hours || []).map(h => {
+      const hmKey = String(h.time || '').replace(/\D/g, '').slice(0, 10);
+      const ov = overlayByTmef.get(hmKey);
+      if (!ov) return h;
+
+      const t1h = ov.T1H?.get(gk);
+      const rn1 = ov.RN1?.get(gk);
+      const ptyRaw = ov.PTY?.get(gk);
+      const skyRaw = ov.SKY?.get(gk);
+      if (t1h === undefined && rn1 === undefined && ptyRaw === undefined && skyRaw === undefined) return h;
+
+      const next = { ...h };
+      if (t1h !== undefined && t1h >= -45 && t1h <= 50) {
+        next.temp = Math.round(t1h * 10) / 10;
+        appliedCells++;
+      }
+      if (ptyRaw !== undefined && ptyRaw >= 0 && ptyRaw <= 7) {
+        next.pty = String(Math.round(ptyRaw));
+        next.type = precipType(next.pty);
+      }
+      if (skyRaw !== undefined && skyRaw >= 1 && skyRaw <= 4) {
+        next.sky = String(Math.round(skyRaw));
+        next.skyLabel = skyText(next.sky);
+      }
+      if (rn1 !== undefined && rn1 >= 0 && rn1 <= 300) {
+        const roundedRn = Math.round(rn1 * 10) / 10;
+        next.rainMm = roundedRn;
+        next.amount = roundedRn > 0 ? `${roundedRn}mm` : '강수없음';
+      }
+      next.wet = (Number(next.pty || 0) > 0) || (Number(next.rainMm || 0) > 0) || (Number(next.snowCm || 0) > 0);
+      next.source = 'vsrt-10m';
+      return next;
+    });
+
+    return {
+      ...region,
+      hours: updatedHours,
+      summaries: {
+        h6: summarizeHourlyWindow(updatedHours.filter(h => h.offset < 6)),
+        h12: summarizeHourlyWindow(updatedHours.filter(h => h.offset < 12)),
+        h24: summarizeHourlyWindow(updatedHours.filter(h => h.offset < 24)),
+        tomorrow: summarizeHourlyWindow(updatedHours)
+      }
+    };
+  });
+
+  if (appliedCells === 0) return null;
+  const rebuilt = buildShortTerm12Payload({ now: nowMs, regionResults: updatedRegions });
+  return {
+    ...payload,
+    ...rebuilt,
+    sources: {
+      ...rebuilt.sources,
+      ...(tmfcIso ? { vsrt10mBase: tmfcIso } : {})
+    }
+  };
+}
+
 
 /**
  * 광주대구선(남원~대구) 고속도로 CCTV 목록 조회 및 19개 지점 매칭 모듈
@@ -3702,6 +3953,93 @@ async function fetchShortTerm12(env, optionsOrForce = false) {
   });
 }
 
+async function readWorkerHardMeta() {
+  const mem = getCached('short12-hard-meta');
+  if (mem?.lastHardSuccessAt && mem?.payload?.ok) return mem;
+  try {
+    const edgeCache = globalThis.caches?.default;
+    if (!edgeCache) return null;
+    const hit = await edgeCache.match(new Request(SHORT_TERM_HARD_META_URL));
+    if (!hit) return null;
+    const parsed = await hit.json();
+    if (parsed?.lastHardSuccessAt && parsed?.payload?.ok) {
+      setCached('short12-hard-meta', parsed, 12 * 3600000);
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function storeWorkerHardMeta(ctx, meta) {
+  if (!meta?.lastHardSuccessAt || !meta?.payload?.ok) return;
+  setCached('short12-hard-meta', meta, 12 * 3600000);
+  putEdgeCache(ctx, new Request(SHORT_TERM_HARD_META_URL), new Response(JSON.stringify(meta), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=43200, s-maxage=43200'
+    }
+  }));
+}
+
+/**
+ * 강제 업데이트(hard=1) 시 기상청 API허브 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1, PTY, SKY) 보강 시도
+ * - Cloudflare Workers 메모리·CPU 한계를 고려해 12개 고유 격자 인덱스까지만 단일 패스 추출 (2.5초 타임아웃)
+ * - 실패·지연·결측 시 null 반환 → 상위 호출부가 typ02 최신 강제조회본을 무손실 유지
+ */
+async function tryFetchVsrt10MinOverlay(env, basePayload, nowMs = Date.now()) {
+  const rawKey = getServiceKey(env) || getRoadKey(env);
+  if (!rawKey) return null;
+  const key = deEncodedKey(rawKey);
+  const isApiHubKey = !rawKey.includes('%') && key.length <= 40;
+  if (!isApiHubKey) return null;
+
+  const uniquePts = [];
+  const seen = new Set();
+  for (const r of SHORT_TERM_12_REGIONS) {
+    const gk = `${r.grid.nx},${r.grid.ny}`;
+    if (!seen.has(gk)) {
+      seen.add(gk);
+      uniquePts.push(r.grid);
+    }
+  }
+
+  const { tmfc, tmfcIso, targetHours } = computeLatestVsrt10MinTmfc(nowMs);
+  const tmef = targetHours[0];
+  if (!tmef) return null;
+
+  const coreVars = ['T1H', 'RN1', 'PTY', 'SKY'];
+  const settled = await Promise.allSettled(
+    coreVars.map(async v => {
+      const u = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-dfs_vsrt_grd');
+      u.searchParams.set('tmfc', tmfc);
+      u.searchParams.set('tmef', tmef);
+      u.searchParams.set('vars', v);
+      u.searchParams.set('disp', '0');
+      u.searchParams.set('authKey', key);
+      const r = await fetchWithTimeout(u.toString(), {}, 2500);
+      if (!r.ok) return null;
+      const text = await r.text();
+      if (!text || text.length > 1500000) return null;
+      const map = parseVsrtGridValuesAtPoints(text, uniquePts);
+      return map ? [v, map] : null;
+    })
+  );
+
+  const byVar = {};
+  for (const item of settled) {
+    if (item.status === 'fulfilled' && item.value) {
+      byVar[item.value[0]] = item.value[1];
+    }
+  }
+  if (!byVar.T1H && !byVar.RN1) return null;
+
+  const overlayByTmef = new Map([[tmef, byVar]]);
+  const overlaid = applyVsrt10MinOverlay(basePayload, overlayByTmef, { tmfcIso, nowMs });
+  if (!overlaid) return null;
+  return { payload: overlaid, tmfcIso };
+}
+
 async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache = false, ctx = null) {
   const key = getRoadKey(env);
   if (!key) throw new Error('KMA_ROAD_KEY 또는 KMA_SERVICE_KEY 미설정');
@@ -4778,6 +5116,99 @@ export default {
         }
         return { value, maxAge, sMaxAge, completeRegions, isMixed };
       };
+
+      // 강제 업데이트(hard=1) 10분 쿨타임 게이트: Edge Cache 전용 메타 키 확인 -> 10분 이내면 KMA 재호출 없이 즉시 반환
+      if (isHard) {
+        const nowMs = Date.now();
+        const hardMeta = await readWorkerHardMeta();
+        const cd = evaluateHardRefreshCooldown(hardMeta, nowMs, SHORT_TERM_HARD_COOLDOWN_SEC);
+        if (cd.active && hardMeta?.payload) {
+          const aligned = alignShortTermSnapshotToNow(hardMeta.payload, nowMs, { maxAgeMs: 12 * 3600000 }) || hardMeta.payload;
+          return jsonResponse(request, env, 200, attachHardRefreshMeta(aligned, cd), {
+            'Cache-Control': 'no-store',
+            'X-Bionda-Cache': 'HARD-COOLDOWN'
+          });
+        }
+
+        try {
+          const refreshed = await withInFlight('short12|hard-refresh', async () => {
+            const { value, maxAge, sMaxAge, completeRegions, isMixed } = await computeAndCacheFreshShort12({
+              force: true,
+              refreshShort: true,
+              refreshUltra: true,
+              hard: true
+            });
+            let finalValue = value;
+            let hardSource = 'typ02-force';
+            let vsrt10mBase = null;
+            if (completeRegions >= 13) {
+              try {
+                const overlaid = await tryFetchVsrt10MinOverlay(env, value, Date.now());
+                if (overlaid?.payload) {
+                  finalValue = overlaid.payload;
+                  hardSource = 'typ01-vsrt-10m+typ02';
+                  vsrt10mBase = overlaid.tmfcIso || null;
+                }
+              } catch {}
+            }
+            const lastHardSuccessAt = new Date().toISOString();
+            if (completeRegions >= 13) {
+              storeWorkerHardMeta(ctx, {
+                lastHardSuccessAt,
+                source: hardSource,
+                vsrt10mBase,
+                payload: finalValue
+              });
+              setCached('short12-global-last-good', finalValue, 12 * 3600000);
+              putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(finalValue), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=43200, s-maxage=43200' }
+              }));
+              if (!isMixed) {
+                const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
+                putEdgeCache(ctx, freshEdgeKey, jsonResponse(request, env, 200, finalValue, {
+                  'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
+                }));
+              }
+            }
+            return attachHardRefreshMeta(finalValue, {
+              active: false,
+              cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              cooldownRemainingSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              lastHardSuccessAt,
+              source: hardSource,
+              vsrt10mBase
+            });
+          });
+          return jsonResponse(request, env, 200, refreshed, {
+            'Cache-Control': 'no-store',
+            'X-Bionda-Cache': 'HARD-REFRESHED'
+          });
+        } catch (e) {
+          let fallbackSnap = hardMeta?.payload || getCached('short12-global-last-good');
+          if (!fallbackSnap) {
+            try {
+              const edgeSnap = await globalThis.caches?.default?.match(lastGoodEdgeReq);
+              if (edgeSnap) fallbackSnap = await edgeSnap.json();
+            } catch {}
+          }
+          if (fallbackSnap) {
+            const aligned = alignShortTermSnapshotToNow(fallbackSnap, Date.now(), { maxAgeMs: 12 * 3600000 }) || fallbackSnap;
+            return jsonResponse(request, env, 200, attachHardRefreshMeta(aligned, {
+              active: false,
+              cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              cooldownRemainingSec: 0,
+              lastHardSuccessAt: hardMeta?.lastHardSuccessAt || null,
+              source: 'fallback-last-good',
+              failedFallback: true
+            }), {
+              'Cache-Control': 'no-store',
+              'X-Bionda-Cache': 'HARD-FALLBACK-LAST-GOOD'
+            });
+          }
+          return jsonResponse(request, env, 502, { error: errMessage(e) });
+        }
+      }
 
       // Fresh 캐시 미적중 시: 직전 성공 공유 스냅샷(Last-Good)을 즉시 반환(<50ms)하고 백그라운드에서 KMA 최신화
       const hasFreshMem = !bypassEdge && Boolean(getCached(shortTerm12FreshCacheKey(Date.now())));

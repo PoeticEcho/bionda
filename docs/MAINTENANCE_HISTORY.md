@@ -35,7 +35,7 @@
 
 ## 2. 공간 범위 및 데이터 무결성 7대 불변식 (Invariants)
 
-유지보수나 기능 수정 후에도 아래 **7가지 불변식**은 절대 깨져서는 안 됩니다 (`npm test` 98개 단위 테스트로 상시 검증).
+유지보수나 기능 수정 후에도 아래 **7가지 불변식**은 절대 깨져서는 안 됩니다 (`npm test` 102개 단위 테스트로 상시 검증).
 
 1. **3단계 공간 스코프 분리 (`lib/bionda-core.js` → `buildRoadRiskPayload`)**
    - `allRouteSummary`: `무안IC~옥포JC(012선 전구간)` (`0.0k ~ 176.0k`)
@@ -68,7 +68,7 @@
 | `/api/road-risk?roadNum=012` | 5분 | 메모리 `4m`, Edge `max-age=120, s-maxage=210` | `FRG`/`FOG` 개별 시각 추출 · 3종 공간 요약 |
 | `/api/rwis/api/rwis` | 5분 | Edge `120s` · 콘존 마스터 `6h` | 5.6MB 위험표 `ReadableStream` 추출 (`FR`/`VR` 분리) |
 | `/api/cctv` | 15분 | Pages/Worker Edge `15m` + Stale 백업 | ITS Open API 19개 거점 + 본선 62지점 |
-| `/api/short-term-12?roster=13` | 단기 3h / 초단기 1h | **Fresh `≤4m`(:00/:35 경계) + 공유 `Last-Good 12h` SWR** | 콜드 시 공유 스냅샷 `<0.1s` 즉시 반환 + `waitUntil`/`revalidate=1` 갱신 |
+| `/api/short-term-12?roster=13` | 단기 3h / 초단기 1h (강제 시 10m 격자 보강) | **Fresh `≤4m`(:00/:35) + 공유 `Last-Good 12h` SWR + `hard=1` 10분 쿨타임 메타(`short-term-12-hard-meta`)** | 콜드 `<0.1s` 즉시 반환 + 정적 스냅샷 3시간 주기 자동 갱신(`refresh-short-term-snapshot.yml`) |
 | `/api/road-obs-trend?line=14&hours=6` | 30분 슬롯 | 메모리 `5m`, Edge `10m` (과거 불변 슬롯 `6h`) | 8개 구간 카드 `6h 실측 + 2h 예측` 스파크라인용 |
 | `/api/road-obs-history` | 수동 호출 | 과거 불변 슬롯 메모리·Edge `6h` | 72h 제설근무 매칭·CSV 전용 (1회 ≤37슬롯 제한) |
 | `/api/data-health` | 진단 호출 | Edge `45s` (`?force=1` 시 `no-store`) | 파이프라인별 개별 데드라인(`6~11.5s`) 적용 |
@@ -99,12 +99,18 @@
   - **기상청 `SFS` 공식 코드(`1~15`) 정립 및 `SFS=14(습기)` 오표기·적색 오경보 수정**: `14: '습기'` 정식 반영 및 위험도 순위 `surfaceSeverityRank` 적용.
   - **`morning.png`·`night.png` 정기 발행 복구 및 `"기상청 시간별예보"` 문구 통일**: `publish-share.py`의 `--write-briefing` 분리로 CI `git pull --rebase` 충돌(`exit code 128`) 근절, 공유 PNG 섹션명을 `"기상청 시간별예보"`로 통일.
   - **타 지사 전환 설계 가이드 수립 (`docs/BRANCH_MIGRATION_GUIDE.md`)** 및 `v1.0.0-stable` 보존 브랜치·태그·릴리스 생성.
+- **현장 모니터링 7대 핫픽스 (`2026-11-28`, 모달 UX 5건 + 단기예보 스냅샷/강제갱신 2건)**:
+  - **Item 1 (탭/페이지 간 Ack 공유 & 자동 닫힘 분리)**: `evaluateBranchIceEscalations()`의 `jumpedUp` 조건에도 `unackedActive`·교차 `stnIds` 검사를 적용하고, `visibilitychange` + `storage` 이벤트로 타 탭 Ack 즉시 닫기 연동. 1분 자동 닫힘/5분 상한 만료는 `ICE_ALERT_DISMISS_KEY`로 분리해 사용자 직접 확인(`ICE_ALERT_ACK_KEY`, `mode: 'ack'`)과 혼동 방지.
+  - **Items 2·3·4 (모바일 격상 모달 전면 최적화)**: `stripCells.style.gridTemplateColumns` 인라인 덮어쓰기 제거 후 `@media (max-width: 680px)`에서 2열×4행 가로형 컴팩트 바(무잘림 축약명 + 상태·시각)로 전환. `.kec-ice-modal`에 `max-height: min(90dvh, calc(100dvh - 24px))` + 3단 Flex(`.kec-ice-head`·`.kec-ice-foot-wrap` 고정 + `env(safe-area-inset-bottom)`, `.kec-ice-body` 단독 스크롤) 적용, 모바일 상단 배너 중복 문구 제거 및 카드 세로 부피 압축.
+  - **Item 5 (클릭 포커스 & 스크롤/터치 5분 타이머 보호)**: 경보 타이틀 클릭 시 즉시 닫힘, 세부 카드·8구간 현황 셀 클릭 시 닫힘과 동시에 미니맵(`app.js`)/노선지도(`rwis.js`) 해당 구간으로 자동 포커싱. 본문 스크롤·터치 시 카운트다운 일시정지/연장(최초 노출 기준 최대 5분 상한 도달 시 닫힘 + 동일 격상 재오픈 방지).
+  - **Item 6 (`public/api/short-term-12.json` 3시간 주기 자동 최신화)**: `scripts/build-static-snapshot.js`를 `/api/short-term-12?roster=13` 기준·`--short-term-only` 경량 모드로 정비하고, KMA 8회 발표 직후(+20분) 실행되는 `.github/workflows/refresh-short-term-snapshot.yml` 구축(월 ~240회, Cloudflare Pages 무료 500회/월 한도 내 유지).
+  - **Item 7 (`hard=1` 10분 쿨타임 + 10분 격자 보강 + `hourly.js` 캐시 보호)**: `caches.default` 전용 메타 키(`https://bionda-edge-cache.internal/api/short-term-12-hard-meta`)에 마지막 강제갱신 시각(`lastHardSuccessAt`)·결과를 저장해 Isolate 재시작에도 10분 쿨타임(`HARD-COOLDOWN`) 유지, 10분 경과 시 `nph-dfs_vsrt_grd` 10분 격자(핵심 변수 `T1H/RN1/PTY/SKY`) 단일 패스 보강(실패 시 `typ02` 안전 폴백). `hourly.js`는 요청 성공 전 로컬 캐시 선삭제를 제거해 장애 시 구 정적 스냅샷 역행을 원천 차단하고 쿨타임 카운트다운 안내 표시.
 
 ---
 
 ## 5. 일상 유지보수 및 장애 대응 명령어
 
-### 5.1 빌드 및 전체 단위 테스트 (`98개`)
+### 5.1 빌드 및 전체 단위 테스트 (`102개`)
 ```powershell
 # 1. lib/bionda-core.js 또는 cloudflare/worker.js 수정 시 단독 번들 동기화 (필수)
 npm run build:worker

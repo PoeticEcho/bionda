@@ -8,11 +8,16 @@
  */
 
 export const ICE_ALERT_ACK_KEY = 'weather-watch:ice-alert-ack:v1';
+export const ICE_ALERT_DISMISS_KEY = 'weather-watch:ice-alert-dismiss:v1';
 export const ICE_ALERT_STATE_KEY = 'weather-watch:ice-alert-state:v1';
-export const POPUP_AUTO_CLOSE_SEC = 60; // 1분(60초) 카운트다운 후 자동 닫힘
+export const POPUP_AUTO_CLOSE_SEC = 60;      // 1분(60초) 카운트다운 후 자동 닫힘 (무조작 TV 기준)
+export const POPUP_MAX_EXTEND_SEC = 300;     // 스크롤·터치 시 최초 노출 시점 기준 최대 5분(300초)까지 유예
+export const POPUP_INTERACTION_GRACE_SEC = 30; // 스크롤·터치 후 읽기 유예 연장 폭(초)
+export const POPUP_READING_PAUSE_MS = 5000;  // 스크롤·터치 직후 카운트다운 일시정지 표시 시간(ms)
 
-const ACK_TTL_MS = 3 * 3600 * 1000;   // 3시간 유지 (등급 해제 시 즉시 초기화, 2->3 추가 격상 시 즉시 재알림)
-const STATE_TTL_MS = 6 * 3600 * 1000; // 격상 시각 이력 6시간 유지 (등급 해제 시 즉시 초기화)
+const ACK_TTL_MS = 3 * 3600 * 1000;     // 사용자 직접 확인(Ack) 3시간 유지 (등급 해제 시 즉시 초기화, 2->3 격상 시 즉시 재알림)
+const DISMISS_TTL_MS = 3 * 3600 * 1000; // 자동 닫힘(재오픈 방지) 상태 3시간 유지 (등급 해제·재격상 시 즉시 초기화)
+const STATE_TTL_MS = 6 * 3600 * 1000;   // 격상 시각 이력 6시간 유지 (등급 해제 시 즉시 초기화)
 const GRADE_LABELS = ['안전', '관심', '주의', '위험'];
 
 export function normalizeIceGrade(raw) {
@@ -55,9 +60,62 @@ export function extractHmFromRefTime(refTimeText) {
   return m ? m[1] : s;
 }
 
-export function formatConfirmCountdownText(remainSec) {
+export function formatConfirmCountdownText(remainSec, { paused = false } = {}) {
   const safe = Math.max(0, Math.ceil(Number(remainSec) || 0));
+  if (paused && safe > 0) {
+    return `확인 (읽는 중 · ${safe}초)`;
+  }
   return `확인 (${safe}초)`;
+}
+
+/**
+ * 모달 자동 닫힘 타이머 상태 계산 순수 함수
+ * - 무조작(TV 환경): 최초 노출 시점 기준 baseAutoCloseSec(60초) 카운트다운 후 자동 닫힘('auto-close')
+ * - 본문 스크롤·터치 조작 시: 읽는 동안 타이머 일시정지·연장(graceSec)하되 최초 노출 시점 기준 최대 maxExtendSec(300초=5분) 상한 적용('max-extend-cap')
+ */
+export function computeModalCountdownState({
+  openedAtMs,
+  baseAutoCloseSec = POPUP_AUTO_CLOSE_SEC,
+  maxExtendSec = POPUP_MAX_EXTEND_SEC,
+  graceSec = POPUP_INTERACTION_GRACE_SEC,
+  readingPauseMs = POPUP_READING_PAUSE_MS,
+  lastInteractionMs = null,
+  nowMs = Date.now()
+} = {}) {
+  const safeOpened = Number.isFinite(openedAtMs) ? openedAtMs : nowMs;
+  const baseMs = Math.max(1, Number(baseAutoCloseSec) || POPUP_AUTO_CLOSE_SEC) * 1000;
+  const maxMs = Math.max(baseMs, (Number(maxExtendSec) || POPUP_MAX_EXTEND_SEC) * 1000);
+  const graceMs = Math.max(5, Number(graceSec) || POPUP_INTERACTION_GRACE_SEC) * 1000;
+
+  const baseDeadlineMs = safeOpened + baseMs;
+  const hardMaxDeadlineMs = safeOpened + maxMs;
+  const hasInteraction = Number.isFinite(lastInteractionMs) && lastInteractionMs >= safeOpened;
+  const effectiveDeadlineMs = hasInteraction
+    ? Math.min(hardMaxDeadlineMs, Math.max(baseDeadlineMs, lastInteractionMs + graceMs))
+    : baseDeadlineMs;
+
+  const totalSpanMs = Math.max(1, effectiveDeadlineMs - safeOpened);
+  const remainMs = Math.max(0, effectiveDeadlineMs - nowMs);
+  const maxRemainMs = Math.max(0, hardMaxDeadlineMs - nowMs);
+  const expired = nowMs >= effectiveDeadlineMs || nowMs >= hardMaxDeadlineMs;
+  const extended = hasInteraction && effectiveDeadlineMs > baseDeadlineMs;
+  const paused = !expired && hasInteraction && (nowMs - lastInteractionMs) < readingPauseMs;
+  const reason = !expired
+    ? null
+    : (nowMs >= hardMaxDeadlineMs && hasInteraction ? 'max-extend-cap' : 'auto-close');
+
+  return {
+    expired,
+    reason,
+    paused,
+    extended,
+    remainMs,
+    remainSec: Math.max(0, Math.ceil(remainMs / 1000)),
+    maxRemainSec: Math.max(0, Math.ceil(maxRemainMs / 1000)),
+    deadlineMs: effectiveDeadlineMs,
+    hardMaxDeadlineMs,
+    progressPct: Math.max(0, Math.min(100, (remainMs / totalSpanMs) * 100))
+  };
 }
 
 function compactCorridorLabel(label = '') {
@@ -66,6 +124,20 @@ function compactCorridorLabel(label = '') {
     .replace(/\s*–\s*/g, '↔')
     .replace(/분기점/g, 'JC')
     .trim();
+}
+
+export function mobileCorridorLabel(label = '') {
+  const base = compactCorridorLabel(label);
+  const parts = base.split('↔');
+  if (parts.length !== 2) return base;
+  const [a, b] = parts;
+  const aBase = a.replace(/(IC|JC)$/, '');
+  const bBase = b.replace(/(IC|JC)$/, '');
+  if (aBase && aBase === bBase && /JC$/.test(b)) return `${a}↔JC`;
+  if (/IC$/.test(a) && /JC$/.test(b) && aBase === '동고령' && bBase === '고령') return '동고령↔JC';
+  const left = a.replace(/IC$/, '');
+  const right = /JC$/.test(b) && bBase === '옥포' ? bBase : b.replace(/IC$/, '');
+  return `${left}↔${right}`;
 }
 
 function summarizeStationWeather(stnIds = [], roadStations = []) {
@@ -178,11 +250,47 @@ export function groupEscalatedItemsByTime(items = [], fallbackRefTime = '') {
 }
 
 /**
+ * 사용자 직접 확인(Ack) 여부 판정:
+ * - 동일 항목 id 또는 연계 관측소(stn:<id>)가 현재 등급 이상으로 사용자 직접 확인되었는지 검사
+ * - 자동 닫힘(mode === 'auto-close' | 'max-extend-cap') 기록은 Ack와 혼동하지 않도록 제외
+ */
+export function isItemAcknowledged(ackMap = {}, id = '', stnIds = [], currLv = 2) {
+  const isUserAck = entry => Boolean(
+    entry &&
+    Number(entry.level || 0) >= currLv &&
+    entry.mode !== 'auto-close' &&
+    entry.mode !== 'max-extend-cap'
+  );
+  if (id && isUserAck(ackMap[id])) return true;
+  if (Array.isArray(stnIds) && stnIds.length > 0) {
+    return stnIds.every(sid => isUserAck(ackMap[`stn:${sid}`]));
+  }
+  return false;
+}
+
+/**
+ * 1분 자동 닫힘 / 5분 유예 만료로 이미 닫힌 동일 격상 상태인지 판정 (다음 5분 폴링 재오픈 방지)
+ */
+export function isItemDismissedSameState(dismissMap = {}, id = '', stnIds = [], currLv = 2, escalatedAt = '') {
+  const matches = entry => Boolean(
+    entry &&
+    Number(entry.level || 0) >= currLv &&
+    (!entry.escalatedAt || !escalatedAt || entry.escalatedAt === escalatedAt)
+  );
+  if (id && matches(dismissMap[id])) return true;
+  if (Array.isArray(stnIds) && stnIds.length > 0) {
+    return stnIds.every(sid => matches(dismissMap[`stn:${sid}`]));
+  }
+  return false;
+}
+
+/**
  * 감시 구간(고령지사 95.0~176.0k) 도로살얼음 주의(2)·위험(3) 격상 및 점멸·시간그룹 판정 순수 함수
  */
 export function evaluateBranchIceEscalations({
   prevLevels = {},
   ackMap = {},
+  dismissMap = {},
   stateMap = {},
   initialized = false,
   items = [],
@@ -192,6 +300,7 @@ export function evaluateBranchIceEscalations({
 } = {}) {
   const nextLevels = { ...prevLevels };
   const nextAckMap = { ...ackMap };
+  const nextDismissMap = { ...dismissMap };
   const nextStateMap = { ...stateMap };
   const activeAlertIds = [];
   const escalatedIds = [];
@@ -201,10 +310,15 @@ export function evaluateBranchIceEscalations({
 
   const refTimeText = formatAlertRefTime(tmKst, nowMs);
 
-  // 만료된 Ack 및 격상 시각 이력 정리
+  // 만료된 Ack · 자동 닫힘(재오픈 방지) · 격상 시각 이력 정리
   for (const [k, v] of Object.entries(nextAckMap)) {
-    if (!v || !Number.isFinite(v.atMs) || (nowMs - v.atMs) > ACK_TTL_MS) {
+    if (!v || !Number.isFinite(v.atMs) || (nowMs - v.atMs) > ACK_TTL_MS || v.mode === 'auto-close' || v.mode === 'max-extend-cap') {
       delete nextAckMap[k];
+    }
+  }
+  for (const [k, v] of Object.entries(nextDismissMap)) {
+    if (!v || !Number.isFinite(v.atMs) || (nowMs - v.atMs) > DISMISS_TTL_MS) {
+      delete nextDismissMap[k];
     }
   }
   for (const [k, v] of Object.entries(nextStateMap)) {
@@ -215,18 +329,34 @@ export function evaluateBranchIceEscalations({
 
   const branchList = (items || []).filter(it => it?.id && it.inBranch !== false);
 
+  // 공유 관측소(예: 양전교를 공유하는 3개 콘존) 중 하나라도 주의·위험 유지 중이면 관측소 단위 Ack/Dismiss 보존
+  const stnMaxCurrLevel = new Map();
+  for (const it of branchList) {
+    const lv = normalizeIceGrade(it.iceLevel);
+    if (lv === null) continue;
+    for (const sid of (it.stnIds || [])) {
+      const key = String(sid);
+      stnMaxCurrLevel.set(key, Math.max(stnMaxCurrLevel.get(key) ?? -1, lv));
+    }
+  }
+
   branchList.forEach((item, idx) => {
     const id = String(item.id);
+    const stnIds = Array.isArray(item.stnIds) ? item.stnIds.map(String) : [];
     const sortOrder = Number.isFinite(item.sortOrder) ? item.sortOrder : idx;
     const currLv = normalizeIceGrade(item.iceLevel);
     const prevLv = normalizeIceGrade(prevLevels[id]);
+    const shortLbl = item.shortLabel || compactCorridorLabel(item.label || id);
+    const mobileLbl = item.mobileLabel || mobileCorridorLabel(item.label || id);
 
     if (currLv === null) {
       corridorOverview.push({
         id,
+        stnIds,
         sortOrder,
         label: item.label || id,
-        shortLabel: item.shortLabel || compactCorridorLabel(item.label || id),
+        shortLabel: shortLbl,
+        mobileLabel: mobileLbl,
         kmLabel: item.kmLabel || '',
         level: null,
         levelName: '정보없음',
@@ -239,15 +369,24 @@ export function evaluateBranchIceEscalations({
 
     nextLevels[id] = currLv;
 
-    // 0 또는 1단계로 하강/해제되면 기존 확인(Ack) 및 격상 시각 기록을 즉시 초기화해 재격상 시 새 시각으로 알림!
+    // 0 또는 1단계로 하강/해제되면 기존 확인(Ack)·자동닫힘·격상 시각 기록을 즉시 초기화해 재격상 시 새 시각으로 알림!
     if (currLv <= 1) {
       delete nextAckMap[id];
+      delete nextDismissMap[id];
       delete nextStateMap[id];
+      for (const sid of stnIds) {
+        if ((stnMaxCurrLevel.get(sid) ?? 0) <= 1) {
+          delete nextAckMap[`stn:${sid}`];
+          delete nextDismissMap[`stn:${sid}`];
+        }
+      }
       corridorOverview.push({
         id,
+        stnIds,
         sortOrder,
         label: item.label || id,
-        shortLabel: item.shortLabel || compactCorridorLabel(item.label || id),
+        shortLabel: shortLbl,
+        mobileLabel: mobileLbl,
         kmLabel: item.kmLabel || '',
         level: currLv,
         levelName: GRADE_LABELS[currLv] || '안전',
@@ -289,24 +428,28 @@ export function evaluateBranchIceEscalations({
 
     const activeMeta = nextStateMap[id];
     const jumpedUp = initialized && prevLv !== null && currLv > prevLv && currLv >= 2;
-    const unackedActive = (nextAckMap[id]?.level || 0) < currLv;
+    const unackedActive = !isItemAcknowledged(nextAckMap, id, stnIds, currLv);
+    const dismissedSame = isItemDismissedSameState(nextDismissMap, id, stnIds, currLv, activeMeta.escalatedAt);
+    // 다른 탭/페이지에서 이미 확인(Ack)되었거나 동일 격상 상태가 자동 닫힘 처리된 경우 jumpedUp에서도 중복 팝업 차단
     const isTriggered = Boolean(
-      jumpedUp || (!initialized && unackedActive) || (initialized && prevLv === null && unackedActive)
+      unackedActive && !dismissedSame && (jumpedUp || !initialized || prevLv === null)
     );
 
-    if (jumpedUp) {
+    if (jumpedUp && unackedActive && !dismissedSame) {
       escalatedIds.push(id);
     }
     if (isTriggered && !escalatedIds.includes(id)) {
       escalatedIds.push(id);
     }
 
-    const weather = summarizeStationWeather(item.stnIds || [], roadStations);
+    const weather = summarizeStationWeather(stnIds, roadStations);
     const enrichedItem = {
       id,
+      stnIds,
       sortOrder,
       label: item.label || id,
-      shortLabel: item.shortLabel || compactCorridorLabel(item.label || id),
+      shortLabel: shortLbl,
+      mobileLabel: mobileLbl,
       kmLabel: item.kmLabel || '',
       fromLevel: activeMeta.fromLevel,
       toLevel: currLv,
@@ -324,9 +467,11 @@ export function evaluateBranchIceEscalations({
 
     corridorOverview.push({
       id,
+      stnIds,
       sortOrder,
       label: item.label || id,
-      shortLabel: item.shortLabel || compactCorridorLabel(item.label || id),
+      shortLabel: shortLbl,
+      mobileLabel: mobileLbl,
       kmLabel: item.kmLabel || '',
       level: currLv,
       levelName: GRADE_LABELS[currLv],
@@ -351,6 +496,7 @@ export function evaluateBranchIceEscalations({
     initialized: true,
     nextLevels,
     nextAckMap,
+    nextDismissMap,
     nextStateMap,
     activeAlertIds,
     escalatedIds,
@@ -422,18 +568,23 @@ function injectModalStylesOnce() {
     .kec-ice-backdrop {
       position: fixed;
       inset: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      box-sizing: border-box;
       z-index: 10500;
       background: rgba(3, 10, 22, 0.76);
       backdrop-filter: blur(5px);
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 14px 18px;
+      padding: max(12px, env(safe-area-inset-top, 0px)) 18px max(12px, env(safe-area-inset-bottom, 0px));
     }
     .kec-ice-backdrop[hidden] { display: none !important; }
     .kec-ice-modal {
       width: min(1240px, 96vw);
-      max-height: 95vh;
+      max-height: 90vh;
+      max-height: min(90dvh, calc(100dvh - 24px));
       background: #ffffff;
       color: #0f172a;
       border-radius: 14px;
@@ -461,6 +612,7 @@ function injectModalStylesOnce() {
       align-items: center;
       gap: 12px;
       flex-wrap: wrap;
+      min-width: 0;
     }
     .kec-ice-head strong {
       font-size: 16.5px;
@@ -490,15 +642,20 @@ function injectModalStylesOnce() {
       cursor: pointer;
       padding: 4px 8px;
       border-radius: 6px;
+      flex-shrink: 0;
     }
     .kec-ice-close:hover { background: #e2e8f0; color: #0f172a; }
 
     .kec-ice-body {
+      flex: 1 1 auto;
+      min-height: 0;
       padding: 14px 20px 14px;
       display: flex;
       flex-direction: column;
       gap: 12px;
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
     }
 
     .kec-ice-banner {
@@ -509,7 +666,12 @@ function injectModalStylesOnce() {
       justify-content: space-between;
       gap: 14px;
       flex-wrap: wrap;
+      cursor: pointer;
+      transition: filter 0.14s ease, transform 0.12s ease;
     }
+    .kec-ice-banner:hover { filter: brightness(0.975); }
+    .kec-ice-banner:active { transform: scale(0.996); }
+    .kec-ice-banner:focus-visible { outline: 2.5px solid #2563eb; outline-offset: 2px; }
     .kec-ice-modal.is-level-2 .kec-ice-banner {
       background: linear-gradient(90deg, #fff7ed 0%, #ffedd5 100%);
       border: 1.5px solid #fdba74;
@@ -522,6 +684,7 @@ function injectModalStylesOnce() {
       display: flex;
       align-items: center;
       gap: 12px;
+      min-width: 0;
     }
     .kec-ice-arrow {
       width: 40px;
@@ -555,6 +718,7 @@ function injectModalStylesOnce() {
       display: flex;
       flex-direction: column;
       gap: 2px;
+      min-width: 0;
     }
     .kec-ice-banner-txt strong {
       font-size: 19px;
@@ -627,7 +791,7 @@ function injectModalStylesOnce() {
     }
     .kec-ice-corridor-cells {
       display: grid;
-      grid-template-columns: repeat(8, minmax(0, 1fr));
+      grid-template-columns: repeat(var(--kec-corridor-cols, 8), minmax(0, 1fr));
       gap: 6px;
     }
     .kec-cor-cell {
@@ -640,7 +804,11 @@ function injectModalStylesOnce() {
       flex-direction: column;
       gap: 2px;
       min-width: 0;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.14s ease, border-color 0.14s ease;
     }
+    .kec-cor-cell:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(15, 23, 42, 0.1); }
+    .kec-cor-cell:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
     .kec-cor-cell.lv-0 { border-top-color: #0ea5e9; background: #f8fafc; }
     .kec-cor-cell.lv-1 { border-top-color: #eab308; background: #fefce8; border-color: #fde047; }
     .kec-cor-cell.lv-2 { border-top-color: #f97316; background: #fff7ed; border-color: #fb923c; }
@@ -657,6 +825,7 @@ function injectModalStylesOnce() {
       text-overflow: ellipsis;
       letter-spacing: -0.3px;
     }
+    .kec-cor-name-mob { display: none; }
     .kec-cor-meta {
       display: flex;
       align-items: center;
@@ -665,6 +834,7 @@ function injectModalStylesOnce() {
       font-size: 11px;
       font-weight: 800;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
     .kec-cor-cell.lv-0 .kec-cor-meta { color: #0369a1; }
     .kec-cor-cell.lv-1 .kec-cor-meta { color: #a16207; }
@@ -766,7 +936,15 @@ function injectModalStylesOnce() {
       gap: 6px;
       min-width: 0;
       box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.15s ease, border-color 0.15s ease;
     }
+    .kec-ice-stn-item:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+      border-color: #94a3b8;
+    }
+    .kec-ice-stn-item:focus-visible { outline: 2.5px solid #2563eb; outline-offset: 1px; }
     .kec-ice-stn-item.lv-2 { border-left-color: #f97316; }
     .kec-ice-stn-item.lv-3 { border-left-color: #e11d48; background: #fffafb; }
 
@@ -879,7 +1057,7 @@ function injectModalStylesOnce() {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 10px 20px 12px;
+      padding: 10px 20px calc(12px + env(safe-area-inset-bottom, 0px));
       gap: 12px;
       flex-wrap: wrap;
     }
@@ -923,16 +1101,125 @@ function injectModalStylesOnce() {
     }
 
     @media (max-width: 680px) {
-      .kec-ice-backdrop { padding: 10px; }
-      .kec-ice-head { padding: 10px 14px; }
-      .kec-ice-body { padding: 12px 14px; gap: 10px; }
-      .kec-ice-banner { padding: 11px 13px; }
-      .kec-ice-banner-side { align-items: flex-start; }
+      .kec-ice-backdrop {
+        padding: max(8px, env(safe-area-inset-top, 0px)) 10px max(8px, env(safe-area-inset-bottom, 0px));
+      }
+      .kec-ice-modal {
+        width: 100%;
+        max-height: 90vh;
+        max-height: min(90dvh, calc(100dvh - 24px));
+        border-radius: 12px;
+      }
+      .kec-ice-head {
+        padding: 8px 12px;
+        gap: 6px;
+      }
+      .kec-ice-head-left {
+        gap: 6px;
+      }
+      .kec-ice-head strong {
+        font-size: 14px;
+      }
+      .kec-ice-reftime-pill {
+        font-size: 11px;
+        padding: 2px 7px;
+      }
+      .kec-ice-close {
+        font-size: 18px;
+        padding: 2px 6px;
+      }
+      .kec-ice-body {
+        padding: 8px 10px;
+        gap: 7px;
+      }
+      .kec-ice-banner {
+        padding: 8px 10px;
+        gap: 5px;
+        border-radius: 8px;
+      }
+      .kec-ice-banner-main {
+        gap: 8px;
+        width: 100%;
+      }
+      .kec-ice-arrow {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        font-size: 16px;
+      }
+      .kec-ice-banner-txt strong {
+        font-size: 14.5px;
+        line-height: 1.2;
+      }
+      .kec-ice-banner-txt em {
+        font-size: 12px;
+        line-height: 1.2;
+      }
+      .kec-ice-banner-side {
+        align-items: center;
+        flex-direction: row;
+        justify-content: space-between;
+        width: 100%;
+        padding-left: 36px;
+      }
+      .kec-ice-sub-pill {
+        display: none;
+      }
+      .kec-ice-summary-stat {
+        font-size: 11.5px;
+      }
+      .kec-ice-corridor-strip {
+        padding: 6px 8px;
+        gap: 5px;
+        border-radius: 8px;
+      }
+      .kec-ice-corridor-head {
+        font-size: 11.5px;
+        gap: 4px;
+      }
+      .kec-ice-corridor-legend {
+        gap: 6px;
+        font-size: 10.5px;
+      }
       .kec-ice-corridor-cells {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 5px;
+      }
+      .kec-cor-cell {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px;
+        padding: 5px 7px;
+        border-top-width: 1px;
+        border-left-width: 3.5px;
+      }
+      .kec-cor-cell.lv-0 { border-top-color: #cbd5e1; border-left-color: #0ea5e9; }
+      .kec-cor-cell.lv-1 { border-top-color: #fde047; border-left-color: #eab308; }
+      .kec-cor-cell.lv-2 { border-top-color: #fb923c; border-left-color: #f97316; }
+      .kec-cor-cell.lv-3 { border-top-color: #fb7185; border-left-color: #e11d48; }
+      .kec-cor-cell.lv-null { border-top-color: #cbd5e1; border-left-color: #94a3b8; }
+      .kec-cor-name-pc { display: none; }
+      .kec-cor-name-mob { display: inline; }
+      .kec-cor-name {
+        font-size: 11px;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .kec-cor-meta {
+        flex: 0 0 auto;
+        justify-content: flex-end;
+        gap: 3px;
+        font-size: 10.5px;
       }
       .kec-ice-groups-grid {
         grid-template-columns: 1fr;
+        gap: 7px;
+      }
+      .kec-ice-time-group {
+        padding: 7px 8px;
+        gap: 6px;
+        border-radius: 8px;
       }
       .kec-ice-time-group.span-1,
       .kec-ice-time-group.span-2,
@@ -940,13 +1227,71 @@ function injectModalStylesOnce() {
       .kec-ice-time-group.span-4 {
         grid-column: span 1;
       }
+      .kec-ice-group-head {
+        padding-bottom: 4px;
+      }
+      .kec-ice-time-badge {
+        font-size: 12px;
+      }
+      .kec-ice-group-tag {
+        font-size: 10.5px;
+        padding: 1.5px 7px;
+      }
+      .kec-ice-group-cards {
+        gap: 6px;
+      }
       .kec-ice-group-cards.cols-2,
       .kec-ice-group-cards.cols-3,
       .kec-ice-group-cards.cols-4 {
         grid-template-columns: 1fr;
       }
-      .kec-ice-foot { padding: 10px 14px; }
-      .kec-ice-confirm { width: 100%; }
+      .kec-ice-stn-item {
+        padding: 7px 9px;
+        gap: 4px;
+        border-radius: 7px;
+      }
+      .kec-ice-stn-title {
+        font-size: 13px;
+      }
+      .kec-ice-stn-submeta {
+        font-size: 10.5px;
+      }
+      .kec-ice-lv-pill {
+        font-size: 10.5px;
+        padding: 1.5px 6px;
+      }
+      .kec-ice-chip-row {
+        gap: 4px;
+      }
+      .kec-ice-chip {
+        padding: 3px 4px;
+        font-size: 11px;
+        border-radius: 5px;
+      }
+      .kec-ice-chip small {
+        font-size: 9.5px;
+        margin-right: 2px;
+      }
+      .kec-ice-stn-note {
+        font-size: 10.5px;
+        line-height: 1.25;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .kec-ice-foot {
+        padding: 7px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+        gap: 6px;
+      }
+      .kec-ice-scope-note {
+        font-size: 11px;
+        line-height: 1.25;
+      }
+      .kec-ice-confirm {
+        width: 100%;
+        padding: 8px 14px;
+        font-size: 14px;
+      }
     }
   `;
   document.head.appendChild(style);
@@ -981,7 +1326,10 @@ function playIceEscalationChime(level = 2) {
 export function mountIceAlertModal({
   soundEnabled = () => true,
   onAcknowledge = null,
-  autoCloseSec = POPUP_AUTO_CLOSE_SEC
+  onAutoClose = null,
+  onSelectItem = null,
+  autoCloseSec = POPUP_AUTO_CLOSE_SEC,
+  maxExtendSec = POPUP_MAX_EXTEND_SEC
 } = {}) {
   if (typeof document === 'undefined') {
     return { update: () => ({ activeAlertIds: [], escalatedIds: [] }), showPreview: () => {}, close: () => {} };
@@ -992,7 +1340,10 @@ export function mountIceAlertModal({
   let initialized = false;
   let activeEvaluation = null;
   let countdownTimer = null;
-  let countdownDeadlineMs = 0;
+  let modalOpenedAtMs = 0;
+  let lastBodyInteractionMs = null;
+
+  const DEFAULT_SCOPE_NOTE = '* 기상청 API허브(5분 주기) · 고령지사 관할 알림 · 1분 후 자동 닫힘 (제목·카드 클릭 시 닫힘/지도 포커스)';
 
   let backdrop = document.getElementById('kecIceAlertBackdrop');
   if (!backdrop) {
@@ -1009,8 +1360,8 @@ export function mountIceAlertModal({
           </div>
           <button type="button" class="kec-ice-close" id="kecIceCloseBtn" aria-label="알림 닫기">✕</button>
         </div>
-        <div class="kec-ice-body">
-          <div class="kec-ice-banner">
+        <div class="kec-ice-body" id="kecIceBody">
+          <div class="kec-ice-banner" id="kecIceBanner" role="button" tabindex="0" title="클릭하면 알림을 확인하고 닫습니다">
             <div class="kec-ice-banner-main">
               <span class="kec-ice-arrow" aria-hidden="true">⬆</span>
               <div class="kec-ice-banner-txt">
@@ -1044,7 +1395,7 @@ export function mountIceAlertModal({
             <div class="kec-ice-timer-fill" id="kecIceTimerFill"></div>
           </div>
           <div class="kec-ice-foot">
-            <span class="kec-ice-scope-note">* 기상청 API허브(5분 주기) · 고령지사 관할 알림 · 1분 후 자동 닫힘 (지도·카드 점멸은 유지)</span>
+            <span class="kec-ice-scope-note" id="kecIceScopeNote">${DEFAULT_SCOPE_NOTE}</span>
             <button type="button" class="kec-ice-confirm" id="kecIceConfirmBtn">확인 (60초)</button>
           </div>
         </div>
@@ -1054,8 +1405,11 @@ export function mountIceAlertModal({
   }
 
   const modalEl = backdrop.querySelector('.kec-ice-modal');
+  const bodyEl = backdrop.querySelector('#kecIceBody');
+  const bannerEl = backdrop.querySelector('#kecIceBanner');
   const confirmBtn = backdrop.querySelector('#kecIceConfirmBtn');
   const timerFill = backdrop.querySelector('#kecIceTimerFill');
+  const scopeNoteEl = backdrop.querySelector('#kecIceScopeNote');
 
   function stopCountdown() {
     if (countdownTimer) {
@@ -1064,80 +1418,189 @@ export function mountIceAlertModal({
     }
   }
 
-  function syncCountdownUI(remainMs, totalMs) {
-    const remainSec = Math.max(0, Math.ceil(remainMs / 1000));
+  function syncCountdownTickUI(tick) {
     if (confirmBtn) {
-      confirmBtn.textContent = formatConfirmCountdownText(remainSec);
+      confirmBtn.textContent = formatConfirmCountdownText(tick.remainSec, { paused: tick.paused });
     }
-    if (timerFill && totalMs > 0) {
-      const pct = Math.max(0, Math.min(100, (remainMs / totalMs) * 100));
-      timerFill.style.width = `${pct.toFixed(1)}%`;
+    if (timerFill) {
+      timerFill.style.width = `${tick.progressPct.toFixed(1)}%`;
+    }
+    if (scopeNoteEl) {
+      if (tick.extended || tick.paused) {
+        const capMin = Math.floor(tick.maxRemainSec / 60);
+        const capSec = String(tick.maxRemainSec % 60).padStart(2, '0');
+        scopeNoteEl.textContent = `📖 읽는 중 자동 닫힘 보호 · 최초 노출 기준 최대 5분 내 닫힘 (최대 잔여 ${capMin}:${capSec})`;
+      } else {
+        scopeNoteEl.textContent = DEFAULT_SCOPE_NOTE;
+      }
     }
   }
 
-  const acknowledgeAndClose = () => {
-    stopCountdown();
-    const itemsToAck = activeEvaluation?.activeItems?.length
+  function getActiveItemsForClose() {
+    return activeEvaluation?.activeItems?.length
       ? activeEvaluation.activeItems
       : (activeEvaluation?.triggeredItems || []);
-    if (itemsToAck.length) {
-      const ack = readJsonStorage(ICE_ALERT_ACK_KEY);
-      const nowMs = Date.now();
-      for (const t of itemsToAck) {
-        ack[t.id] = { level: t.toLevel, atMs: nowMs };
-      }
-      writeJsonStorage(ICE_ALERT_ACK_KEY, ack);
-    }
-    backdrop.hidden = true;
-    onAcknowledge?.();
-  };
-
-  function startCountdown(seconds = autoCloseSec) {
-    stopCountdown();
-    const totalMs = Math.max(1, Number(seconds) || POPUP_AUTO_CLOSE_SEC) * 1000;
-    countdownDeadlineMs = Date.now() + totalMs;
-    syncCountdownUI(totalMs, totalMs);
-
-    countdownTimer = setInterval(() => {
-      if (backdrop.hidden) {
-        stopCountdown();
-        return;
-      }
-      const remainMs = countdownDeadlineMs - Date.now();
-      if (remainMs <= 0) {
-        syncCountdownUI(0, totalMs);
-        stopCountdown();
-        acknowledgeAndClose();
-        return;
-      }
-      syncCountdownUI(remainMs, totalMs);
-    }, 250);
   }
 
-  backdrop.querySelector('#kecIceCloseBtn')?.addEventListener('click', acknowledgeAndClose);
-  confirmBtn?.addEventListener('click', acknowledgeAndClose);
+  function writeScopedEntries(storageKey, items, buildEntry) {
+    const map = readJsonStorage(storageKey);
+    for (const t of items) {
+      const next = buildEntry(t, map[t.id]);
+      map[t.id] = next;
+      for (const sid of (t.stnIds || [])) {
+        const sk = `stn:${sid}`;
+        map[sk] = buildEntry(t, map[sk]);
+      }
+    }
+    writeJsonStorage(storageKey, map);
+  }
+
+  // 사용자 직접 확인(Ack) — ICE_ALERT_ACK_KEY에 mode:'ack' 기록, 타 탭/페이지 동시 닫힘 및 중복 알림 차단
+  const acknowledgeAndClose = (source = 'button') => {
+    stopCountdown();
+    const itemsToAck = getActiveItemsForClose();
+    if (itemsToAck.length) {
+      const nowMs = Date.now();
+      writeScopedEntries(ICE_ALERT_ACK_KEY, itemsToAck, (t, prev) => ({
+        level: Math.max(Number(prev?.level || 0), Number(t.toLevel || 2)),
+        atMs: nowMs,
+        mode: 'ack',
+        escalatedAt: t.escalatedAt || ''
+      }));
+      // 직접 확인 시 동일 항목의 자동 닫힘(dismiss) 기록은 정리해 상태 분리 유지
+      const dismiss = readJsonStorage(ICE_ALERT_DISMISS_KEY);
+      let dismissChanged = false;
+      for (const t of itemsToAck) {
+        if (dismiss[t.id]) { delete dismiss[t.id]; dismissChanged = true; }
+        for (const sid of (t.stnIds || [])) {
+          if (dismiss[`stn:${sid}`]) { delete dismiss[`stn:${sid}`]; dismissChanged = true; }
+        }
+      }
+      if (dismissChanged) writeJsonStorage(ICE_ALERT_DISMISS_KEY, dismiss);
+    }
+    backdrop.hidden = true;
+    onAcknowledge?.({ mode: 'ack', source });
+  };
+
+  // 1분 자동 닫힘 또는 5분 최대 유예 도달 — ICE_ALERT_ACK_KEY와 분리된 ICE_ALERT_DISMISS_KEY에 기록해 다음 폴링 재오픈 방지
+  const autoCloseModal = (reason = 'auto-close') => {
+    stopCountdown();
+    const itemsToDismiss = getActiveItemsForClose();
+    if (itemsToDismiss.length) {
+      const nowMs = Date.now();
+      writeScopedEntries(ICE_ALERT_DISMISS_KEY, itemsToDismiss, (t, prev) => ({
+        level: Math.max(Number(prev?.level || 0), Number(t.toLevel || 2)),
+        atMs: nowMs,
+        mode: reason,
+        escalatedAt: t.escalatedAt || ''
+      }));
+    }
+    backdrop.hidden = true;
+    onAutoClose?.({ mode: reason });
+  };
+
+  const selectItemAndClose = (item) => {
+    acknowledgeAndClose('item');
+    if (item && typeof onSelectItem === 'function') {
+      try {
+        onSelectItem(item);
+      } catch {}
+    }
+  };
+
+  function evaluateAndTickCountdown() {
+    if (backdrop.hidden) {
+      stopCountdown();
+      return;
+    }
+    const tick = computeModalCountdownState({
+      openedAtMs: modalOpenedAtMs,
+      baseAutoCloseSec: autoCloseSec,
+      maxExtendSec,
+      lastInteractionMs: lastBodyInteractionMs,
+      nowMs: Date.now()
+    });
+    if (tick.expired) {
+      syncCountdownTickUI({ ...tick, remainSec: 0, progressPct: 0 });
+      autoCloseModal(tick.reason || 'auto-close');
+      return;
+    }
+    syncCountdownTickUI(tick);
+  }
+
+  function startCountdown() {
+    stopCountdown();
+    modalOpenedAtMs = Date.now();
+    lastBodyInteractionMs = null;
+    evaluateAndTickCountdown();
+    countdownTimer = setInterval(evaluateAndTickCountdown, 250);
+  }
+
+  // 모달 본문 스크롤·터치 조작 시 읽는 도중 닫히지 않도록 타이머 일시정지/연장 (최초 노출 후 최대 5분 상한)
+  const markBodyInteraction = () => {
+    if (backdrop.hidden || !modalOpenedAtMs) return;
+    lastBodyInteractionMs = Date.now();
+    evaluateAndTickCountdown();
+  };
+  for (const evtName of ['scroll', 'wheel', 'touchstart', 'touchmove', 'pointerdown']) {
+    bodyEl?.addEventListener(evtName, markBodyInteraction, { passive: true });
+  }
+
+  backdrop.querySelector('#kecIceCloseBtn')?.addEventListener('click', () => acknowledgeAndClose('close-btn'));
+  confirmBtn?.addEventListener('click', () => acknowledgeAndClose('confirm-btn'));
+  bannerEl?.addEventListener('click', () => acknowledgeAndClose('banner'));
+  bannerEl?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      acknowledgeAndClose('banner');
+    }
+  });
   backdrop.addEventListener('click', e => {
-    if (e.target === backdrop) acknowledgeAndClose();
+    if (e.target === backdrop) acknowledgeAndClose('backdrop');
   });
   document.addEventListener('keydown', e => {
-    if (!backdrop.hidden && e.key === 'Escape') acknowledgeAndClose();
+    if (!backdrop.hidden && e.key === 'Escape') acknowledgeAndClose('escape');
   });
 
-  // 타 탭에서 [확인]을 눌렀으면 동시에 팝업 닫기
+  // 타 탭/페이지에서 직접 확인(Ack) 처리된 경고는 즉시 닫기 (storage + visibilitychange 양쪽 연동)
+  function syncExternalAck() {
+    if (backdrop.hidden || !activeEvaluation) return;
+    const checkList = activeEvaluation.triggeredItems?.length
+      ? activeEvaluation.triggeredItems
+      : (activeEvaluation.activeItems || []);
+    if (!checkList.length) return;
+    const ack = readJsonStorage(ICE_ALERT_ACK_KEY);
+    const allAcked = checkList.every(t => isItemAcknowledged(ack, t.id, t.stnIds, t.toLevel));
+    if (allAcked) {
+      stopCountdown();
+      backdrop.hidden = true;
+    }
+  }
+
   window.addEventListener('storage', e => {
-    if (e.key === ICE_ALERT_ACK_KEY && !backdrop.hidden && activeEvaluation?.triggeredItems?.length) {
-      const ack = readJsonStorage(ICE_ALERT_ACK_KEY);
-      const allAcked = activeEvaluation.triggeredItems.every(t => (ack[t.id]?.level || 0) >= t.toLevel);
-      if (allAcked) {
-        stopCountdown();
-        backdrop.hidden = true;
-      }
+    if (!e.key || e.key === ICE_ALERT_ACK_KEY) {
+      syncExternalAck();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncExternalAck();
     }
   });
 
   function buildStnCardNode(item) {
     const box = document.createElement('div');
     box.className = `kec-ice-stn-item lv-${item.toLevel}`;
+    box.setAttribute('role', 'button');
+    box.setAttribute('tabindex', '0');
+    box.title = `${item.label} 구간으로 이동하고 알림 닫기`;
+    box.addEventListener('click', () => selectItemAndClose(item));
+    box.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectItemAndClose(item);
+      }
+    });
 
     // Row 1: 구간명 + 이정/기준관측소 + 등급 상승 배지
     const r1 = document.createElement('div');
@@ -1213,28 +1676,46 @@ export function mountIceAlertModal({
         ? `신규 격상 ${newCount}구간 · 현재 발효 총 ${displayItems.length}/${totalMonitored}구간`
         : `현재 주의·위험 발효 ${displayItems.length} / 전체 ${totalMonitored}구간`;
 
-    // 1) 상단 8개 전 구간(함양IC~옥포JC) 한눈에 보기 바 렌더링
+    // 1) 상단 8개 전 구간(함양IC~옥포JC) 한눈에 보기 바 렌더링 (CSS 미디어쿼리에 레이아웃 위임)
     const stripSec = backdrop.querySelector('#kecIceCorridorStrip');
     const stripCells = backdrop.querySelector('#kecIceCorridorCells');
     const stripTitle = backdrop.querySelector('#kecIceCorridorTitle');
     if (corridor.length > 0) {
       stripSec.hidden = false;
       stripTitle.textContent = `🛣️ 고령지사 감시 ${corridor.length}개 전 구간 현황 (함양IC 95.0k → 옥포JC 176.0k)`;
-      stripCells.style.gridTemplateColumns = `repeat(${Math.min(8, corridor.length)}, minmax(0, 1fr))`;
+      stripCells.style.removeProperty('grid-template-columns');
+      stripCells.style.setProperty('--kec-corridor-cols', String(Math.min(8, corridor.length)));
       stripCells.replaceChildren(
         ...corridor.map(c => {
           const cell = document.createElement('div');
           const lvKey = c.level === null || c.level === undefined ? 'null' : String(c.level);
           cell.className = `kec-cor-cell lv-${lvKey}${c.isNew ? ' is-new' : ''}`;
+          cell.setAttribute('role', 'button');
+          cell.setAttribute('tabindex', '0');
+          cell.title = `${c.label} 구간으로 이동하고 알림 닫기`;
+          cell.addEventListener('click', () => selectItemAndClose(c));
+          cell.addEventListener('keydown', e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              selectItemAndClose(c);
+            }
+          });
           const nm = document.createElement('div');
           nm.className = 'kec-cor-name';
-          nm.textContent = c.shortLabel || compactCorridorLabel(c.label);
+          const pcName = document.createElement('span');
+          pcName.className = 'kec-cor-name-pc';
+          pcName.textContent = c.shortLabel || compactCorridorLabel(c.label);
+          const mobName = document.createElement('span');
+          mobName.className = 'kec-cor-name-mob';
+          mobName.textContent = c.mobileLabel || mobileCorridorLabel(c.label);
+          nm.append(pcName, mobName);
+
           const mt = document.createElement('div');
           mt.className = 'kec-cor-meta';
           const lvSpan = document.createElement('span');
           lvSpan.textContent = c.levelName || '안전';
           const tmSpan = document.createElement('span');
-          tmSpan.textContent = c.level >= 2 && c.escalatedHm ? `${c.escalatedHm}↑` : '';
+          tmSpan.textContent = c.level >= 2 && c.escalatedHm ? c.escalatedHm : '';
           mt.append(lvSpan, tmSpan);
           cell.append(nm, mt);
           return cell;
@@ -1280,8 +1761,9 @@ export function mountIceAlertModal({
     );
 
     backdrop.hidden = false;
+    if (bodyEl && !silent) bodyEl.scrollTop = 0;
     if (!silent) {
-      startCountdown(autoCloseSec);
+      startCountdown();
       confirmBtn?.focus({ preventScroll: true });
       if (soundEnabled()) playIceEscalationChime(ev.popupLevel);
     }
@@ -1290,10 +1772,12 @@ export function mountIceAlertModal({
   return {
     update({ items = [], roadStations = [], tmKst = '' } = {}) {
       const ackMap = readJsonStorage(ICE_ALERT_ACK_KEY);
+      const dismissMap = readJsonStorage(ICE_ALERT_DISMISS_KEY);
       const stateMap = readJsonStorage(ICE_ALERT_STATE_KEY);
       const ev = evaluateBranchIceEscalations({
         prevLevels,
         ackMap,
+        dismissMap,
         stateMap,
         initialized,
         items,
@@ -1303,33 +1787,37 @@ export function mountIceAlertModal({
       prevLevels = ev.nextLevels;
       initialized = ev.initialized;
       writeJsonStorage(ICE_ALERT_ACK_KEY, ev.nextAckMap);
+      writeJsonStorage(ICE_ALERT_DISMISS_KEY, ev.nextDismissMap);
       writeJsonStorage(ICE_ALERT_STATE_KEY, ev.nextStateMap);
 
       if (ev.shouldPopup) {
         renderPopup(ev, { silent: false });
-      } else if (!backdrop.hidden && activeEvaluation && roadStations?.length) {
-        const curList = activeEvaluation.activeItems?.length
-          ? activeEvaluation.activeItems
-          : (activeEvaluation.triggeredItems || []);
-        const needsHydration = curList.some(t => t.roadTemp === null);
-        if (needsHydration) {
-          const itemById = new Map(items.map(it => [String(it?.id || ''), it]));
-          const refreshOne = t => {
-            const src = itemById.get(String(t.id));
-            return src ? { ...t, ...summarizeStationWeather(src.stnIds || [], roadStations) } : t;
-          };
-          const refreshedActive = (activeEvaluation.activeItems || []).map(refreshOne);
-          const refreshedTrig = (activeEvaluation.triggeredItems || []).map(refreshOne);
-          const refreshedGroups = groupEscalatedItemsByTime(
-            refreshedActive.length ? refreshedActive : refreshedTrig,
-            activeEvaluation.refTimeText
-          );
-          renderPopup({
-            ...activeEvaluation,
-            activeItems: refreshedActive,
-            triggeredItems: refreshedTrig,
-            escalationGroups: refreshedGroups
-          }, { silent: true });
+      } else if (!backdrop.hidden && activeEvaluation) {
+        syncExternalAck();
+        if (!backdrop.hidden && roadStations?.length) {
+          const curList = activeEvaluation.activeItems?.length
+            ? activeEvaluation.activeItems
+            : (activeEvaluation.triggeredItems || []);
+          const needsHydration = curList.some(t => t.roadTemp === null);
+          if (needsHydration) {
+            const itemById = new Map(items.map(it => [String(it?.id || ''), it]));
+            const refreshOne = t => {
+              const src = itemById.get(String(t.id));
+              return src ? { ...t, ...summarizeStationWeather(src.stnIds || [], roadStations) } : t;
+            };
+            const refreshedActive = (activeEvaluation.activeItems || []).map(refreshOne);
+            const refreshedTrig = (activeEvaluation.triggeredItems || []).map(refreshOne);
+            const refreshedGroups = groupEscalatedItemsByTime(
+              refreshedActive.length ? refreshedActive : refreshedTrig,
+              activeEvaluation.refTimeText
+            );
+            renderPopup({
+              ...activeEvaluation,
+              activeItems: refreshedActive,
+              triggeredItems: refreshedTrig,
+              escalationGroups: refreshedGroups
+            }, { silent: true });
+          }
         }
       }
       return ev;

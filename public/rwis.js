@@ -2417,8 +2417,36 @@ mountNetHealthMonitor({
   onRetry: () => loadAllData({ force: true, silent: false })
 });
 
+function focusZoneFromIceAlert(item) {
+  const rawId = String(item?.id || '');
+  let suffix = rawId.startsWith('zone:') ? rawId.slice(5) : '';
+  if (!suffix && Array.isArray(item?.stnIds) && item.stnIds.length) {
+    const matched = Object.entries(ZONE_INTEGRATION_MAP).find(([, cfg]) =>
+      (cfg.stnIds || []).some(sid => item.stnIds.includes(String(sid)))
+    );
+    if (matched) suffix = matched[0];
+  }
+  if (suffix) {
+    state.selectedZoneSuffix = suffix;
+    renderAll();
+  }
+  const mapStage = $('rwisMapStage');
+  if (mapStage) {
+    mapStage.scrollIntoView({
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'center'
+    });
+  }
+  if (suffix) {
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(suffix) : suffix;
+    const card = document.querySelector(`.rwis-zone-card[data-zone="${escaped}"]`);
+    card?.focus?.({ preventScroll: true });
+  }
+}
+
 iceAlertModal = mountIceAlertModal({
-  onAcknowledge: () => renderAll()
+  onAcknowledge: () => renderAll(),
+  onSelectItem: focusZoneFromIceAlert
 });
 if (typeof window !== 'undefined') {
   window.__biondaIceAlertModal = iceAlertModal;

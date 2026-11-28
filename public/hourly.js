@@ -558,11 +558,20 @@ function updateSourceStatus() {
   const dayLabel = day => day ? day.split('-').map(Number).join('월 ') + '일 ' : '';
   const received = p.regions.filter(r => r.hours?.length).length;
 
+  const nowMs = Date.now();
+  const localCd = computeLocalHardCooldown(readHourlyHardMeta(), nowMs);
+  const showCooldownNotice = localCd.active && nowMs < hourlyCooldownNoticeUntil;
+
   if (state.fromSnapshot) {
     pill.hidden = false;
     pill.textContent = '저장 자료';
     pill.className = 'hr-status-pill is-snapshot';
     if (apiBtnLabel) apiBtnLabel.textContent = '스냅샷';
+  } else if (showCooldownNotice) {
+    pill.hidden = false;
+    pill.textContent = formatHardCooldownPillText(localCd);
+    pill.className = 'hr-status-pill is-snapshot';
+    if (apiBtnLabel) apiBtnLabel.textContent = 'API 연결됨';
   } else if (p.sources?.mixedGeneration || p.sources?.isFallback) {
     pill.hidden = false;
     pill.textContent = p.sources?.mixedGeneration ? '일부 직전발표' : '직전발표 유지';
@@ -589,13 +598,20 @@ function updateSourceStatus() {
   }
   if (hdrPill && hdrTxt) {
     const hm = formatMdHm(state.fromCache ? (state.cacheSavedAt || p.updatedAt) : p.updatedAt || state.lastLoadedAt);
-    const showHard = hourlyHardRefreshActive || Date.now() < hourlyHardBannerUntil;
-    hdrPill.classList.toggle('is-cached', Boolean((state.fromCache || state.fromLastGood) && !state.fromSnapshot && !showHard));
-    hdrPill.classList.toggle('is-hard-refresh', showHard);
+    const showHard = hourlyHardRefreshActive || nowMs < hourlyHardBannerUntil;
+    hdrPill.classList.toggle('is-cached', Boolean(((state.fromCache || state.fromLastGood) && !state.fromSnapshot && !showHard) || showCooldownNotice));
+    hdrPill.classList.toggle('is-hard-refresh', showHard && !showCooldownNotice);
     hdrPill.classList.remove('is-error');
+    if (localCd.active && localCd.lastHardSuccessAt) {
+      hdrPill.title = `강제 업데이트 10분 쿨타임 중 (${formatHardCooldownBannerText(localCd)}) · 10분 경과 후 원천 재조회 가능`;
+    } else {
+      hdrPill.title = '클릭 시 새로고침 · 5분 내 2회 이상 클릭 시 강제 업데이트(10분 쿨타임 적용)를 수행합니다';
+    }
     if (hourlyHardRefreshActive) {
       hdrTxt.textContent = '⚡ 강제 실시간 수신 중…';
-    } else if (Date.now() < hourlyHardBannerUntil) {
+    } else if (showCooldownNotice) {
+      hdrTxt.textContent = formatHardCooldownBannerText(localCd);
+    } else if (nowMs < hourlyHardBannerUntil) {
       hdrTxt.textContent = `⚡ 강제갱신 ${hm}`;
     } else if (state.fromSnapshot) {
       hdrTxt.textContent = `저장 자료 · ${hm}`;
@@ -668,16 +684,103 @@ function flashKpiCells(kind, cardEl) {
   }, 1650);
 }
 
+export const HOURLY_HARD_META_KEY = 'weather-watch:hourly-hard-meta:v1';
+export const HOURLY_HARD_COOLDOWN_SEC = 600;
+
 let hourlyFetchInFlight = null;
 let hourlyFetchIsSilent = false;
 let hourlyFetchGen = 0;
 let hourlyHardRefreshActive = false;
 let hourlyHardBannerUntil = 0;
+let hourlyCooldownNoticeUntil = 0;
+let hourlyCooldownTickTimer = null;
 let lastLoadedHourKst = null;
 let topOfHourTimer = null;
 let ultraPickupTimer = null;
 let dwellRefreshTimer = null;
 let lastGoodRevalidateTimer = null;
+
+function readHourlyHardMeta() {
+  try {
+    return JSON.parse(localStorage.getItem(HOURLY_HARD_META_KEY) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function writeHourlyHardMeta({ lastHardSuccessAt, cooldownRemainingSec = 0, source = null, nowMs = Date.now() } = {}) {
+  if (!lastHardSuccessAt) return;
+  const remainSec = Math.max(0, Number(cooldownRemainingSec) || 0);
+  const meta = {
+    lastHardSuccessAt,
+    cooldownUntilMs: remainSec > 0 ? nowMs + remainSec * 1000 : Date.parse(lastHardSuccessAt) + HOURLY_HARD_COOLDOWN_SEC * 1000,
+    source: source || null
+  };
+  try {
+    localStorage.setItem(HOURLY_HARD_META_KEY, JSON.stringify(meta));
+  } catch {}
+}
+
+export function computeLocalHardCooldown(meta, nowMs = Date.now()) {
+  const lastAt = meta?.lastHardSuccessAt || null;
+  const untilMs = Number.isFinite(meta?.cooldownUntilMs)
+    ? meta.cooldownUntilMs
+    : (lastAt && Number.isFinite(Date.parse(lastAt)) ? Date.parse(lastAt) + HOURLY_HARD_COOLDOWN_SEC * 1000 : 0);
+  const remainMs = Math.max(0, untilMs - nowMs);
+  if (remainMs > 0 && lastAt) {
+    return {
+      active: true,
+      cooldownRemainingSec: Math.ceil(remainMs / 1000),
+      lastHardSuccessAt: lastAt,
+      source: meta?.source || null
+    };
+  }
+  return {
+    active: false,
+    cooldownRemainingSec: 0,
+    lastHardSuccessAt: lastAt,
+    source: meta?.source || null
+  };
+}
+
+function formatHmOnly(iso) {
+  const full = formatMdHm(iso);
+  const parts = full.split(' ');
+  return parts[1] || full || '—';
+}
+
+export function formatHardCooldownBannerText({ cooldownRemainingSec = 0, lastHardSuccessAt = null } = {}) {
+  const sec = Math.max(0, Math.ceil(Number(cooldownRemainingSec) || 0));
+  const m = Math.floor(sec / 60);
+  const s = String(sec % 60).padStart(2, '0');
+  const hm = formatHmOnly(lastHardSuccessAt);
+  return `⏳ 강제갱신 쿨타임 ${m}:${s} · 최근 ${hm}`;
+}
+
+export function formatHardCooldownPillText({ cooldownRemainingSec = 0, lastHardSuccessAt = null } = {}) {
+  const sec = Math.max(0, Math.ceil(Number(cooldownRemainingSec) || 0));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  const remainTxt = m > 0 ? `${m}분 ${s}초` : `${s}초`;
+  const hm = formatHmOnly(lastHardSuccessAt);
+  return `강제갱신 10분 쿨타임 (${remainTxt} 남음 · 최근 ${hm})`;
+}
+
+function showHourlyCooldownFeedback(durationMs = 6500) {
+  hourlyCooldownNoticeUntil = Date.now() + durationMs;
+  clearInterval(hourlyCooldownTickTimer);
+  updateSourceStatus();
+  hourlyCooldownTickTimer = setInterval(() => {
+    const nowMs = Date.now();
+    const cd = computeLocalHardCooldown(readHourlyHardMeta(), nowMs);
+    if (!cd.active || nowMs >= hourlyCooldownNoticeUntil) {
+      clearInterval(hourlyCooldownTickTimer);
+      hourlyCooldownTickTimer = null;
+      hourlyCooldownNoticeUntil = 0;
+    }
+    updateSourceStatus();
+  }, 1000);
+}
 
 export function alignClientHourlyPayload(payload, nowMs = Date.now()) {
   if (!payload?.ok || payload._fromSnapshot || !Array.isArray(payload.regions)) return null;
@@ -843,8 +946,24 @@ async function fetchShortTerm12Data(optsOrForce = false) {
           lastLoadedHourKst = cacheHourKey(nowMs);
           if (hard) {
             hourlyHardRefreshActive = false;
-            hourlyHardBannerUntil = nowMs + 4500;
-            setTimeout(() => updateSourceStatus(), 4600);
+            const hc = data?.hardCooldown || null;
+            const lastHardAt = hc?.lastHardSuccessAt || data?.sources?.lastHardSuccessAt || null;
+            const remainSec = Number(hc?.cooldownRemainingSec ?? data?.sources?.cooldownRemainingSec ?? 0);
+            if (lastHardAt && remainSec > 0) {
+              writeHourlyHardMeta({
+                lastHardSuccessAt: lastHardAt,
+                cooldownRemainingSec: remainSec,
+                source: hc?.source || data?.sources?.hardSource || null,
+                nowMs
+              });
+            }
+            if (hc?.active) {
+              hourlyHardBannerUntil = 0;
+              showHourlyCooldownFeedback(6500);
+            } else if (!hc?.failedFallback) {
+              hourlyHardBannerUntil = nowMs + 4500;
+              setTimeout(() => updateSourceStatus(), 4600);
+            }
           }
           const completeCount = (data?.regions || []).filter(reg => reg.hours?.length).length;
           if (completeCount >= 13) {
@@ -876,13 +995,15 @@ async function fetchShortTerm12Data(optsOrForce = false) {
     if (gen !== hourlyFetchGen) return;
     reportApiFailure('hourly', liveErr || '단기예보 API 응답 실패');
 
-    if (silent && state.payload) {
+    // 이미 실시간 예보가 화면에 표출 중이면 일시 오류/타임아웃 시 구 정적 스냅샷('저장 자료')으로 역행하지 않고 현재 자료 유지
+    if (state.payload && (!state.fromSnapshot || silent)) {
       state.isRevalidating = false;
+      hourlyHardRefreshActive = false;
       updateSourceStatus();
       return;
     }
 
-    // Fallback to static snapshot JSON generated at build time
+    // Fallback to static snapshot JSON generated at build time (최초 콜드 로드 실패 시)
     try {
       const snap = await loadHourlySnapshot();
       if (gen !== hourlyFetchGen) return;
@@ -955,8 +1076,13 @@ function triggerSmartManualRefresh() {
   state.isRevalidating = false;
   const nowMs = Date.now();
   const { isHardForce } = registerManualRefreshClick('hourly', { nowMs });
-  clearPageCache(HOURLY_CACHE_KEY);
+  // 요청 성공 전 로컬 캐시를 먼저 지우지 않아, 네트워크 지연 시 직전 정상 예보가 구 스냅샷으로 역행하는 현상 차단
   if (isHardForce) {
+    const localCd = computeLocalHardCooldown(readHourlyHardMeta(), nowMs);
+    if (localCd.active && state.payload && !state.fromSnapshot) {
+      showHourlyCooldownFeedback(6500);
+      return Promise.resolve();
+    }
     return fetchShortTerm12Data({ force: true, hard: true, refreshShort: true, refreshUltra: true });
   }
   const flags = computeManualRefreshFlags(state.payload?.sources, nowMs);
@@ -971,6 +1097,7 @@ function bindEvents() {
   });
   window.addEventListener('storage', e => {
     if (e.key === SETTINGS_KEY) applyDarkMode(loadDarkMode(), false);
+    if (e.key === HOURLY_HARD_META_KEY && state.payload) updateSourceStatus();
   });
 
   $('shareHourly').onclick = () => openPngShare('기상청 시간별예보', () =>

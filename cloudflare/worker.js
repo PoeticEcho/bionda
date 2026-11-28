@@ -6,6 +6,9 @@
 import {
   DATA_GO_KR_BASE,
   APIHUB_FCST_BASE,
+  SHORT_TERM_12_REGIONS,
+  SHORT_TERM_HARD_COOLDOWN_SEC,
+  SHORT_TERM_HARD_META_URL,
   getServiceKey,
   getRadarKey,
   getRoadKey,
@@ -40,6 +43,11 @@ import {
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
   collectShortTerm12,
+  evaluateHardRefreshCooldown,
+  attachHardRefreshMeta,
+  computeLatestVsrt10MinTmfc,
+  parseVsrtGridValuesAtPoints,
+  applyVsrt10MinOverlay,
   parseOverviewPlacesParam,
   canonicalOverviewPlacesKey,
   buildRoadTrendSlots,
@@ -403,6 +411,93 @@ async function fetchShortTerm12(env, optionsOrForce = false) {
     setCached(cacheKey, payload, ttlMs);
     return payload;
   });
+}
+
+async function readWorkerHardMeta() {
+  const mem = getCached('short12-hard-meta');
+  if (mem?.lastHardSuccessAt && mem?.payload?.ok) return mem;
+  try {
+    const edgeCache = globalThis.caches?.default;
+    if (!edgeCache) return null;
+    const hit = await edgeCache.match(new Request(SHORT_TERM_HARD_META_URL));
+    if (!hit) return null;
+    const parsed = await hit.json();
+    if (parsed?.lastHardSuccessAt && parsed?.payload?.ok) {
+      setCached('short12-hard-meta', parsed, 12 * 3600000);
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function storeWorkerHardMeta(ctx, meta) {
+  if (!meta?.lastHardSuccessAt || !meta?.payload?.ok) return;
+  setCached('short12-hard-meta', meta, 12 * 3600000);
+  putEdgeCache(ctx, new Request(SHORT_TERM_HARD_META_URL), new Response(JSON.stringify(meta), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=43200, s-maxage=43200'
+    }
+  }));
+}
+
+/**
+ * 강제 업데이트(hard=1) 시 기상청 API허브 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1, PTY, SKY) 보강 시도
+ * - Cloudflare Workers 메모리·CPU 한계를 고려해 12개 고유 격자 인덱스까지만 단일 패스 추출 (2.5초 타임아웃)
+ * - 실패·지연·결측 시 null 반환 → 상위 호출부가 typ02 최신 강제조회본을 무손실 유지
+ */
+async function tryFetchVsrt10MinOverlay(env, basePayload, nowMs = Date.now()) {
+  const rawKey = getServiceKey(env) || getRoadKey(env);
+  if (!rawKey) return null;
+  const key = deEncodedKey(rawKey);
+  const isApiHubKey = !rawKey.includes('%') && key.length <= 40;
+  if (!isApiHubKey) return null;
+
+  const uniquePts = [];
+  const seen = new Set();
+  for (const r of SHORT_TERM_12_REGIONS) {
+    const gk = `${r.grid.nx},${r.grid.ny}`;
+    if (!seen.has(gk)) {
+      seen.add(gk);
+      uniquePts.push(r.grid);
+    }
+  }
+
+  const { tmfc, tmfcIso, targetHours } = computeLatestVsrt10MinTmfc(nowMs);
+  const tmef = targetHours[0];
+  if (!tmef) return null;
+
+  const coreVars = ['T1H', 'RN1', 'PTY', 'SKY'];
+  const settled = await Promise.allSettled(
+    coreVars.map(async v => {
+      const u = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-dfs_vsrt_grd');
+      u.searchParams.set('tmfc', tmfc);
+      u.searchParams.set('tmef', tmef);
+      u.searchParams.set('vars', v);
+      u.searchParams.set('disp', '0');
+      u.searchParams.set('authKey', key);
+      const r = await fetchWithTimeout(u.toString(), {}, 2500);
+      if (!r.ok) return null;
+      const text = await r.text();
+      if (!text || text.length > 1500000) return null;
+      const map = parseVsrtGridValuesAtPoints(text, uniquePts);
+      return map ? [v, map] : null;
+    })
+  );
+
+  const byVar = {};
+  for (const item of settled) {
+    if (item.status === 'fulfilled' && item.value) {
+      byVar[item.value[0]] = item.value[1];
+    }
+  }
+  if (!byVar.T1H && !byVar.RN1) return null;
+
+  const overlayByTmef = new Map([[tmef, byVar]]);
+  const overlaid = applyVsrt10MinOverlay(basePayload, overlayByTmef, { tmfcIso, nowMs });
+  if (!overlaid) return null;
+  return { payload: overlaid, tmfcIso };
 }
 
 async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache = false, ctx = null) {
@@ -1481,6 +1576,99 @@ export default {
         }
         return { value, maxAge, sMaxAge, completeRegions, isMixed };
       };
+
+      // 강제 업데이트(hard=1) 10분 쿨타임 게이트: Edge Cache 전용 메타 키 확인 -> 10분 이내면 KMA 재호출 없이 즉시 반환
+      if (isHard) {
+        const nowMs = Date.now();
+        const hardMeta = await readWorkerHardMeta();
+        const cd = evaluateHardRefreshCooldown(hardMeta, nowMs, SHORT_TERM_HARD_COOLDOWN_SEC);
+        if (cd.active && hardMeta?.payload) {
+          const aligned = alignShortTermSnapshotToNow(hardMeta.payload, nowMs, { maxAgeMs: 12 * 3600000 }) || hardMeta.payload;
+          return jsonResponse(request, env, 200, attachHardRefreshMeta(aligned, cd), {
+            'Cache-Control': 'no-store',
+            'X-Bionda-Cache': 'HARD-COOLDOWN'
+          });
+        }
+
+        try {
+          const refreshed = await withInFlight('short12|hard-refresh', async () => {
+            const { value, maxAge, sMaxAge, completeRegions, isMixed } = await computeAndCacheFreshShort12({
+              force: true,
+              refreshShort: true,
+              refreshUltra: true,
+              hard: true
+            });
+            let finalValue = value;
+            let hardSource = 'typ02-force';
+            let vsrt10mBase = null;
+            if (completeRegions >= 13) {
+              try {
+                const overlaid = await tryFetchVsrt10MinOverlay(env, value, Date.now());
+                if (overlaid?.payload) {
+                  finalValue = overlaid.payload;
+                  hardSource = 'typ01-vsrt-10m+typ02';
+                  vsrt10mBase = overlaid.tmfcIso || null;
+                }
+              } catch {}
+            }
+            const lastHardSuccessAt = new Date().toISOString();
+            if (completeRegions >= 13) {
+              storeWorkerHardMeta(ctx, {
+                lastHardSuccessAt,
+                source: hardSource,
+                vsrt10mBase,
+                payload: finalValue
+              });
+              setCached('short12-global-last-good', finalValue, 12 * 3600000);
+              putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(finalValue), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=43200, s-maxage=43200' }
+              }));
+              if (!isMixed) {
+                const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
+                putEdgeCache(ctx, freshEdgeKey, jsonResponse(request, env, 200, finalValue, {
+                  'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
+                }));
+              }
+            }
+            return attachHardRefreshMeta(finalValue, {
+              active: false,
+              cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              cooldownRemainingSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              lastHardSuccessAt,
+              source: hardSource,
+              vsrt10mBase
+            });
+          });
+          return jsonResponse(request, env, 200, refreshed, {
+            'Cache-Control': 'no-store',
+            'X-Bionda-Cache': 'HARD-REFRESHED'
+          });
+        } catch (e) {
+          let fallbackSnap = hardMeta?.payload || getCached('short12-global-last-good');
+          if (!fallbackSnap) {
+            try {
+              const edgeSnap = await globalThis.caches?.default?.match(lastGoodEdgeReq);
+              if (edgeSnap) fallbackSnap = await edgeSnap.json();
+            } catch {}
+          }
+          if (fallbackSnap) {
+            const aligned = alignShortTermSnapshotToNow(fallbackSnap, Date.now(), { maxAgeMs: 12 * 3600000 }) || fallbackSnap;
+            return jsonResponse(request, env, 200, attachHardRefreshMeta(aligned, {
+              active: false,
+              cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              cooldownRemainingSec: 0,
+              lastHardSuccessAt: hardMeta?.lastHardSuccessAt || null,
+              source: 'fallback-last-good',
+              failedFallback: true
+            }), {
+              'Cache-Control': 'no-store',
+              'X-Bionda-Cache': 'HARD-FALLBACK-LAST-GOOD'
+            });
+          }
+          return jsonResponse(request, env, 502, { error: errMessage(e) });
+        }
+      }
 
       // Fresh 캐시 미적중 시: 직전 성공 공유 스냅샷(Last-Good)을 즉시 반환(<50ms)하고 백그라운드에서 KMA 최신화
       const hasFreshMem = !bypassEdge && Boolean(getCached(shortTerm12FreshCacheKey(Date.now())));

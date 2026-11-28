@@ -52,6 +52,9 @@ const {
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
   collectShortTerm12,
+  SHORT_TERM_HARD_COOLDOWN_SEC,
+  evaluateHardRefreshCooldown,
+  attachHardRefreshMeta,
   parseOverviewPlacesParam,
   canonicalOverviewPlacesKey,
   buildRoadTrendSlots,
@@ -1091,6 +1094,52 @@ const server = http.createServer(async (req, res) => {
         const bypassAll = isForced || isHard || isRevalidate || refreshShort || refreshUltra;
 
         const nowCheck = Date.now();
+        if (isHard) {
+          const hardMeta = getCached('short12-hard-meta');
+          const cd = evaluateHardRefreshCooldown(hardMeta, nowCheck, SHORT_TERM_HARD_COOLDOWN_SEC);
+          if (cd.active && hardMeta?.payload) {
+            const aligned = alignShortTermSnapshotToNow(hardMeta.payload, nowCheck, { maxAgeMs: 12 * 3600000 }) || hardMeta.payload;
+            return sendJson(res, 200, attachHardRefreshMeta(aligned, cd), {
+              'Cache-Control': 'no-store',
+              'X-Bionda-Cache': 'HARD-COOLDOWN'
+            });
+          }
+          try {
+            const value = await fetchShortTerm12({ force: true, refreshShort: true, refreshUltra: true, hard: true });
+            const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
+            const lastHardSuccessAt = new Date().toISOString();
+            if (completeRegions >= 13) {
+              setCached('short12-hard-meta', { lastHardSuccessAt, source: 'typ02-force', payload: value }, 12 * 3600000);
+            }
+            return sendJson(res, 200, attachHardRefreshMeta(value, {
+              active: false,
+              cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              cooldownRemainingSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+              lastHardSuccessAt,
+              source: 'typ02-force'
+            }), {
+              'Cache-Control': 'no-store',
+              'X-Bionda-Cache': 'HARD-REFRESHED'
+            });
+          } catch (hardErr) {
+            const fallbackSnap = hardMeta?.payload || getCached('short12-global-last-good');
+            if (fallbackSnap) {
+              const aligned = alignShortTermSnapshotToNow(fallbackSnap, Date.now(), { maxAgeMs: 12 * 3600000 }) || fallbackSnap;
+              return sendJson(res, 200, attachHardRefreshMeta(aligned, {
+                active: false,
+                cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
+                cooldownRemainingSec: 0,
+                lastHardSuccessAt: hardMeta?.lastHardSuccessAt || null,
+                source: 'fallback-last-good',
+                failedFallback: true
+              }), {
+                'Cache-Control': 'no-store',
+                'X-Bionda-Cache': 'HARD-FALLBACK-LAST-GOOD'
+              });
+            }
+            throw hardErr;
+          }
+        }
         const sCheck = baseShort(nowCheck);
         const uCheck = baseUltra(nowCheck);
         const hCheck = timePart(kst(nowCheck)).slice(0, 2);
