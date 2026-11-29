@@ -1,10 +1,17 @@
 {
-  "checkedAt": "2026-11-28T17:48:35.399Z",
+  "checkedAt": "2026-11-28T23:59:31.707Z",
   "night": "2026-11-28",
   "received": {
-    "areas": 13,
+    "areas": 8,
     "stations": 20
   },
-  "errors": [],
+  "errors": [
+    "seongsan · HTTP 502",
+    "ssangnim · HTTP 502",
+    "gaya · HTTP 502",
+    "시간별예보 · The operation was aborted due to timeout",
+    "gajo · HTTP 502",
+    "namsang · HTTP 502"
+  ],
   "delayed": []
 }
