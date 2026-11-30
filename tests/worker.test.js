@@ -334,9 +334,7 @@ test('Pages Gateway([[path]].js)는 정적 스냅샷 JSON·이미지를 context.
   for (const staticPath of [
     'https://bionda.pages.dev/api/snapshot.json',
     'https://bionda.pages.dev/api/short-term-12.json',
-    'https://bionda.pages.dev/api/briefing.json',
-    'https://bionda.pages.dev/api/radar.png',
-    'https://bionda.pages.dev/api/briefing/goryeong-2026-11-19-0800.jpg'
+    'https://bionda.pages.dev/api/radar.png'
   ]) {
     const res = await onRequest(makeCtx(staticPath));
     assert.equal(res.status, 200);
@@ -344,9 +342,7 @@ test('Pages Gateway([[path]].js)는 정적 스냅샷 JSON·이미지를 context.
   assert.deepEqual(nextCalled, [
     '/api/snapshot.json',
     '/api/short-term-12.json',
-    '/api/briefing.json',
-    '/api/radar.png',
-    '/api/briefing/goryeong-2026-11-19-0800.jpg'
+    '/api/radar.png'
   ]);
   assert.equal(forwarded.length, 0);
 
@@ -853,7 +849,7 @@ test('STEP 2 도로위험(012): null(정보 없음) vs 0(안전) 엄격 분리, 
   }
 });
 
-test('STEP 3·4·5: /api/briefing(일 2회 회차 호환), /api/data-health(불변식·파이프라인 진단), /api/road-obs-history(37슬롯 제한·과거 조회)를 검증한다', async () => {
+test('실시간 요약, 정기 발행과 독립된 건전성 진단, 도로관측 과거 조회 제한을 검증한다', async () => {
   const mod = await import(pathToFileURL(path.join(__dirname, '..', 'cloudflare', 'worker.js')).href);
   const core = await import(pathToFileURL(path.join(__dirname, '..', 'lib', 'bionda-core.js')).href);
   const worker = mod.default;
@@ -863,8 +859,6 @@ test('STEP 3·4·5: /api/briefing(일 2회 회차 호환), /api/data-health(불�
   const nowMs = Date.parse('2026-11-26T21:00:00+09:00');
   const cappedSlots = core.buildRoadHistoryWindowSlots({ endMs: nowMs, hours: 72, stepMin: 30, nowMs });
   assert.ok(cappedSlots.length <= 37, `단일 요청 슬롯 수는 37 이하여야 함 (got ${cappedSlots.length})`);
-  assert.equal(core.resolveBriefingEditionMeta(Date.parse('2026-11-26T21:05:00+09:00')).editionId, '2026-11-26-night');
-  assert.equal(core.resolveBriefingEditionMeta(Date.parse('2026-11-26T09:05:00+09:00')).editionId, '2026-11-26-morning');
 
   const env = { KMA_SERVICE_KEY: 'worker-secret-test-key', ROAD_LINE_CODE: '14' };
   const beforeFetch = global.fetch;
@@ -872,11 +866,10 @@ test('STEP 3·4·5: /api/briefing(일 2회 회차 호환), /api/data-health(불�
   const kstBase = new Date(Date.now() + 9 * 3600000);
   kstBase.setUTCMinutes(0, 0, 0);
 
+  const calledUrls = [];
   global.fetch = async (input) => {
     const u = String(input);
-    if (u.endsWith('/share/status.json')) {
-      return Response.json({ edition_id: core.resolveBriefingEditionMeta().editionId, status: 'pending' }, { status: 202 });
-    }
+    calledUrls.push(u);
     if (u.includes('road_stn_obs.php')) {
       const sample = [
         '#START7777',
@@ -937,6 +930,7 @@ test('STEP 3·4·5: /api/briefing(일 2회 회차 호환), /api/data-health(불�
     assert.equal(brfRes.status, 200);
     const brf = await brfRes.json();
     assert.equal(brf.schema, 'bionda-briefing-v2');
+    assert.equal(Object.hasOwn(brf, 'edition'), false);
     assert.equal(brf.branchRoadRisk.rangeLabel, '함양IC(95.0k)~옥포JC(176.0k)');
     assert.equal(brf.branchRoadRisk.iceLabel, '안전');
 
@@ -948,8 +942,8 @@ test('STEP 3·4·5: /api/briefing(일 2회 회차 호환), /api/data-health(불�
     assert.equal(dh.pipelines.roadRisk012.fogLagMinutes, 5);
     assert.equal(dh.pipelines.shortTerm13.completeRegions, 13);
     assert.match(dh.pipelines.shortTerm13.snapshotId, /^kma-short13-/);
-    assert.equal(dh.pipelines.briefing.publicationStatus, 'pending');
-    assert.equal(dh.pipelines.briefing.status, 'degraded');
+    assert.equal(Object.hasOwn(dh.pipelines, 'briefing'), false);
+    assert.equal(calledUrls.some(url => new URL(url).pathname === '/share/status.json'), false);
   } finally {
     global.fetch = beforeFetch;
   }

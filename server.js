@@ -8,7 +8,6 @@ const fsSync = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 const core = require('./lib/bionda-core');
-const { briefingStatus } = require('./lib/share-status');
 const {
   CCTV_CACHE_TTL_SECONDS,
   buildCctvPayload,
@@ -65,7 +64,6 @@ const {
   buildRoadTrendSlots,
   assembleRoadTrendPayload,
   CORRIDOR_WATCHED_PLACES,
-  resolveBriefingEditionMeta,
   buildRoadHistoryWindowSlots,
   assembleRoadHistoryChunk
 } = core;
@@ -537,7 +535,6 @@ async function fetchRoadStationsHistoryChunk({ line = ROAD_LINE_CODE, endMs = Da
 
 async function buildLiveBriefingPayload({ force = false } = {}) {
   const nowMs = Date.now();
-  const edition = resolveBriefingEditionMeta(nowMs);
   const [roadObsRes, roadRiskRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey() ? fetchRoadStations(ROAD_LINE_CODE, force) : Promise.resolve(null),
     getRoadKey() ? fetchRoadRisk('012', force) : Promise.resolve(null),
@@ -572,10 +569,7 @@ async function buildLiveBriefingPayload({ force = false } = {}) {
     mode: 'live-edge-cached',
     generatedAt: new Date(nowMs).toISOString(),
     generatedKst: isoKst(kst(nowMs)),
-    edition,
     corridor: '고속국도 제12호선 광주대구선 (고령지사 관할 함양IC 95.0k ~ 옥포JC 176.0k)',
-    shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
-    staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
     branchRoadRisk: branch ? {
       rangeLabel: branch.rangeLabel,
       maxIce: branch.maxIce,
@@ -595,7 +589,6 @@ async function buildLiveBriefingPayload({ force = false } = {}) {
 
 async function buildDataHealthPayload({ force = false } = {}) {
   const nowMs = Date.now();
-  const edition = resolveBriefingEditionMeta(nowMs);
   const parseAnyMs = val => {
     if (!val) return NaN;
     const s = String(val).trim();
@@ -613,13 +606,11 @@ async function buildDataHealthPayload({ force = false } = {}) {
       new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} (${Math.round(ms / 1000)}초 초과)`)), ms); })
     ]).finally(() => { if (t) clearTimeout(t); });
   };
-  const [roadObsRes, roadRiskRes, short12Res, wrnRes, shareRes] = await Promise.allSettled([
+  const [roadObsRes, roadRiskRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey() ? withDeadline(fetchRoadStations(ROAD_LINE_CODE, force), 6500, '도로관측 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getRoadKey() ? withDeadline(fetchRoadRisk('012', force), 7500, '012선 위험정보 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getServiceKey() ? withDeadline(fetchShortTerm12({ force, refreshShort: false, refreshUltra: force }), 11500, '13개소 단기예보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    getServiceKey() ? withDeadline(fetchWrnNowList(force), 6000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    briefingStatus(async slot =>
-      JSON.parse(await fs.readFile(path.join(PUBLIC, 'share', slot + '.json'), 'utf8')), nowMs).then(r => r.json())
+    getServiceKey() ? withDeadline(fetchWrnNowList(force), 6000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
 
   const roadObsPipe = (roadObsRes.status === 'fulfilled' && roadObsRes.value?.stations?.length)
@@ -673,10 +664,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
     ? { status: wrnRes.value._stale ? 'degraded' : 'healthy', confirmed: !wrnRes.value._stale, nationalActiveCount: wrnRes.value.length }
     : { status: 'degraded', error: errMessage(wrnRes.reason || '특보 지연') };
 
-  const share = shareRes.status === 'fulfilled' ? shareRes.value : null;
-  const publicationStatus = share?.edition_id === edition.editionId ? share.status : 'unavailable';
-  const briefingHealth = publicationStatus === 'ready' ? 'healthy' : 'degraded';
-  const statuses = [roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status, briefingHealth];
+  const statuses = [roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status];
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
@@ -694,8 +682,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
       roadRisk012: roadRiskPipe,
       rwis: { status: 'healthy', note: 'Cloudflare Edge RWIS 워커 프록시' },
       shortTerm13: short13Pipe,
-      warnings: warningsPipe,
-      briefing: { status: briefingHealth, publicationStatus, ...edition, shareStatusUrl: 'https://bionda.pages.dev/share/status.json' }
+      warnings: warningsPipe
     }
   };
 }
@@ -1023,7 +1010,7 @@ async function serve(req, res, pathname) {
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
-  res.setHeader('Link', '<https://bionda.pages.dev/llms.txt>; rel="help"; type="text/plain", <https://bionda.pages.dev/share/status.json>; rel="alternate"; type="application/json"');
+  res.setHeader('Link', '<https://bionda.pages.dev/llms.txt>; rel="help"; type="text/plain"');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
   res.setHeader(
@@ -1042,13 +1029,6 @@ const server = http.createServer(async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: '허용되지 않는 요청' });
   const requestUrl = new URL(req.url, 'http://localhost');
   const pathname = requestUrl.pathname;
-
-  if (pathname === '/share/status.json') {
-    const result = await briefingStatus(async slot =>
-      JSON.parse(await fs.readFile(path.join(__dirname, 'public/share', slot + '.json'), 'utf8')));
-    res.writeHead(result.status, Object.fromEntries(result.headers));
-    return res.end(req.method === 'HEAD' ? undefined : await result.text());
-  }
 
   if (pathname.startsWith('/api/') && !/\.(?:json|png|jpe?g|webp|svg|txt)$/i.test(pathname)) {
     applyApiCors(req, res);

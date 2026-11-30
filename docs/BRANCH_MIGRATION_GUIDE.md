@@ -23,7 +23,7 @@
 [5. 2종 지도 다시 그리기]  통계청 시·군 경계 추출 + 남북 노선 주축 회전 투영(Rotated Projection) + 라벨 무충돌 배치
           │
           ▼
-[6. 검수 및 프로파일 배포] 106개 단위 테스트 · 1920×1080 TV 무스크롤 · 모바일 전체화면 지도 · 날씨누리 딥링크 · 08/18시 브리핑 검수
+[6. 검수 및 프로파일 배포] 단위 테스트 · 1920×1080 TV 무스크롤 · 모바일 전체화면 지도 · 날씨누리 딥링크 · 수동 이미지 저장
 ```
 
 ---
@@ -72,7 +72,7 @@
 | **RWIS 상황판** | `public/rwis-data.js`, `public/rwis.js`, `public/rwis.html` | `RWIS_MASTER`, `RWIS_ROUTE_GEO`, `PROVINCE_LABELS_FIXED`, `COUNTY_LABELS`, `ROUTE_NODES`, `CORRIDOR_MAP_STATIONS`, `SHORT13_MAP_LOCATIONS`, `ZONE_INTEGRATION_MAP` | 50인치 TV 도로살얼음 지도(`1600×700`), 시·군 경계, 콘존 카드, 관측소 콜아웃(`dock`) 및 예보 배지(`dx/dy`) |
 | **격상 알림창** | `public/ice-alert-modal.js` | 콘존 목록 수신부 (`corridorOverview`, 4열 그리드, 범위 문구) | 주의·위험 격상 시 1분 카운트다운 팝업 및 상단 전 구간 현황바 |
 | **72h 분석** | `public/history-72h.js`, `public/history-72h.html` | `BRANCH_STN_ORDER`, `ALL11_STN_ORDER`, 관측소 드롭다운 옵션 | 제설근무표 매칭·CSV 추출 시 지사 관할 관측소 목록 및 최저 노면온도 기준 |
-| **공유 이미지** | `public/share.js`, `scripts/publish-share.py`, `public/llms.txt` | 노선명·지사 범위 안내 문구 (`광주대구선 · 고령지사`) | 08시·18시 정기 브리핑 PNG(예보 섹션명은 이미 범용 `"기상청 시간별예보"`로 통일 완료) |
+| **공유 이미지** | `public/share.js`, `public/share-dialog.js` | 노선명·지사 범위 안내 문구 (`광주대구선 · 고령지사`) | 메인과 단기예보 화면의 수동 PNG 저장 |
 
 ---
 
@@ -143,4 +143,4 @@
 - [ ] **7. 50인치 TV 무스크롤**: `1920×1080` 뷰포트에서 `/rwis.html`의 `scrollHeight === 1080`이고 지도 위 라벨 겹침이 `0건`인가?
 - [ ] **8. 모바일 대화면 지도**: `390×844` 모바일에서 `[⛶ 지도 크게]` 및 `↻ 가로한눈에` 90° 회전 뷰어가 정상 동작하는가?
 - [ ] **9. 격상 팝업 1분 자동닫힘**: `/diagnostics.html` 시뮬레이터에서 주의(2)·위험(3) 팝업이 4열 무스크롤로 뜨고 `60초→0초` 자동 닫힘이 작동하는가?
-- [ ] **10. 정기 브리핑 PNG**: `08:00`·`18:00` KST 공유 PNG가 `200 KiB` 이하로 생성되고 `/share/status.json` 해시 검증을 통과하는가?
+- [ ] **10. 수동 공유 이미지** — 메인과 단기예보 화면에서 현황 이미지를 PNG로 저장할 수 있는가?

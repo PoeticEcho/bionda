@@ -2,7 +2,7 @@ name: Refresh 13-region short-term forecast snapshot
 on:
   schedule:
     # KMA 단기예보 8회 발표(02, 05, 08, 11, 14, 17, 20, 23시 KST) 직후 +20분 실행
-    # 하루 8회 ≈ 월 240회 (share-briefing.yml 월 60회 합산 ~300회 -> Cloudflare Pages 월 500회 한도 내)
+    # 하루 8회 ≈ 월 240회 (Cloudflare Pages 월 500회 한도 내)
     - cron: '20 2,5,8,11,14,17,20,23 * * *'
   workflow_dispatch:
 permissions:

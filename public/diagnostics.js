@@ -33,32 +33,6 @@ function ageMinFrom(raw, nowMs = Date.now()) {
   return Number.isFinite(ms) ? Math.max(0, Math.round((nowMs - ms) / 60000)) : null;
 }
 
-export function computeBriefingEditionClient(nowMs = Date.now()) {
-  const k = new Date(nowMs + 9 * 3600000);
-  const p = n => String(n).padStart(2, '0');
-  const h = k.getUTCHours();
-  let editionDate = new Date(k.getTime());
-  let slot = 'morning';
-  let nextKst;
-  if (h < 8) {
-    editionDate = new Date(k.getTime() - 24 * 3600000);
-    slot = 'night';
-    nextKst = `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())}T08:00:00+09:00`;
-  } else if (h < 18) {
-    slot = 'morning';
-    nextKst = `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())}T18:00:00+09:00`;
-  } else {
-    slot = 'night';
-    const tmr = new Date(k.getTime() + 24 * 3600000);
-    nextKst = `${tmr.getUTCFullYear()}-${p(tmr.getUTCMonth() + 1)}-${p(tmr.getUTCDate())}T08:00:00+09:00`;
-  }
-  const ds = `${editionDate.getUTCFullYear()}-${p(editionDate.getUTCMonth() + 1)}-${p(editionDate.getUTCDate())}`;
-  return {
-    editionId: `${ds}-${slot}`,
-    nextEditionAt: nextKst
-  };
-}
-
 export function evaluateRoadObsHealth(ro, nowMs = Date.now()) {
   const list = Array.isArray(ro) ? ro : (Array.isArray(ro?.stations) ? ro.stations : []);
   if (!list.length) {
@@ -244,12 +218,6 @@ if (typeof document !== 'undefined') {
     const rw = state.rwis || { status: 'checking' };
     const s13 = state.shortTerm13 || { status: 'checking' };
     const wrn = state.warnings || { status: 'checking' };
-    const br = state.briefing || { status: 'checking' };
-    const share = state.share;
-    const shareSt = br.status === 'checking'
-      ? 'checking'
-      : (share?.body?.status === 'ready' ? 'healthy' : 'degraded');
-
     const cards = [
       `
         <article class="ops-card">
@@ -308,17 +276,6 @@ if (typeof document !== 'undefined') {
             ${kvRow('예보/도로/CCTV 키 구성', wrn.runtime ? `${wrn.runtime.forecastConfigured ? '예보✓' : '예보✗'} · ${wrn.runtime.roadConfigured ? '도로✓' : '도로✗'} · ${wrn.runtime.cctvConfigured ? 'CCTV✓' : 'CCTV✗'}` : '—')}
           </div>
         </article>
-      `,
-      `
-        <article class="ops-card">
-          <div class="ops-card-head"><h2>🤖 일 2회(08·18시) 브리핑 채널</h2>${pillHtml(shareSt)}</div>
-          <div class="ops-kv-list">
-            ${kvRow('현재 적용 회차', share?.body?.edition_id || br.editionId || '—')}
-            ${kvRow('/share/status.json 상태', br.status === 'checking' ? '조회 중…' : (share ? `HTTP ${share.httpStatus} · ${share.body?.status}` : '확인 대기'))}
-            ${kvRow('PNG 생성 시각', fmtTime(share?.body?.generated_at))}
-            ${kvRow('다음 회차 예정', fmtTime(share?.body?.next_edition_at || br.nextEditionAt))}
-          </div>
-        </article>
       `
     ];
     $('diagCardsGrid').innerHTML = cards.join('');
@@ -333,22 +290,20 @@ if (typeof document !== 'undefined') {
     btn.disabled = true;
     forceBtn.disabled = true;
 
-    const edition = computeBriefingEditionClient(Date.now());
     const state = {
       roadObs: { status: 'checking' },
       roadRisk012: { status: 'checking' },
       rwis: { status: 'checking' },
       shortTerm13: { status: 'checking' },
-      warnings: { status: 'checking' },
-      briefing: { status: 'checking', ...edition },
-      share: null
+      warnings: { status: 'checking' }
     };
 
+    const total = Object.keys(state).length;
     const banner = $('diagOverallBanner');
     banner.className = 'ops-banner';
     $('diagOverallText').textContent = force
-      ? '⚡ 캐시를 우회하여 6개 파이프라인을 개별 병렬 점검하는 중… (0/6)'
-      : '파이프라인별 건전성을 실시간 병렬 점검하는 중… (0/6)';
+      ? `⚡ 캐시를 우회하여 ${total}개 파이프라인을 개별 병렬 점검하는 중… (0/${total})`
+      : `파이프라인별 건전성을 실시간 병렬 점검하는 중… (0/${total})`;
     $('diagCheckedAt').textContent = `점검 시작: ${fmtTime(new Date().toISOString())}`;
     renderCards(state);
 
@@ -356,10 +311,10 @@ if (typeof document !== 'undefined') {
     const stepDone = () => {
       if (gen !== activeRunGen) return;
       doneCount++;
-      if (doneCount < 6) {
+      if (doneCount < total) {
         $('diagOverallText').textContent = force
-          ? `⚡ 원천 강제 점검 진행 중… (${doneCount}/6 완료)`
-          : `파이프라인 건전성 점검 진행 중… (${doneCount}/6 완료)`;
+          ? `⚡ 원천 강제 점검 진행 중… (${doneCount}/${total} 완료)`
+          : `파이프라인 건전성 점검 진행 중… (${doneCount}/${total} 완료)`;
       }
       renderCards(state);
     };
@@ -403,42 +358,14 @@ if (typeof document !== 'undefined') {
           const wVal = wRes.status === 'fulfilled' ? wRes.value : { ok: false, error: wRes.reason?.message || '특보 지연' };
           state.warnings = evaluateWarningsHealth(hVal, wVal);
         })
-        .finally(stepDone),
-
-      // 6) 일 2회(08·18시) 브리핑 스냅샷 채널
-      (async () => {
-        try {
-          const ctrl = new AbortController();
-          const t = setTimeout(() => ctrl.abort(), 10000);
-          try {
-            const r = await fetch('/share/status.json', { cache: 'no-store', signal: ctrl.signal });
-            const body = await r.json().catch(() => ({}));
-            state.share = { httpStatus: r.status, body };
-          } finally {
-            clearTimeout(t);
-          }
-        } catch {
-          state.share = null;
-        }
-        state.briefing = {
-          status: state.share?.body?.edition_id === edition.editionId && state.share.body.status === 'ready' ? 'healthy' : 'degraded',
-          ...edition
-        };
-      })().finally(stepDone)
+        .finally(stepDone)
     ];
 
     try {
       await Promise.allSettled(tasks);
       if (gen !== activeRunGen) return;
 
-      const coreStatuses = [
-        state.roadObs.status,
-        state.roadRisk012.status,
-        state.rwis.status,
-        state.shortTerm13.status,
-        state.warnings.status,
-        state.briefing.status
-      ];
+      const coreStatuses = Object.values(state).map(pipeline => pipeline.status);
       const overallStatus = coreStatuses.includes('critical')
         ? 'critical'
         : coreStatuses.includes('degraded')

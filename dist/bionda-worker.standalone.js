@@ -1710,29 +1710,6 @@ function assembleRoadTrendPayload({ line = '14', hours = 6, stepMin = 30, slotRe
 }
 
 /**
- * 일 2회(08:00 아침판 / 18:00 저녁판 KST) 브리핑 회차 메타데이터 산출 (lib/share-status.js 규격 정렬)
- */
-function resolveBriefingEditionMeta(nowMs = Date.now()) {
-  const KST_OFF = 9 * 3600000;
-  const local = new Date(nowMs + KST_OFF);
-  const hour = local.getUTCHours();
-  const morning = hour >= 8 && hour < 18;
-  const slot = morning ? 'morning' : 'night';
-  if (hour < 8) local.setUTCDate(local.getUTCDate() - 1);
-  local.setUTCHours(morning ? 8 : 18, 0, 0, 0);
-  const startMs = local.getTime() - KST_OFF;
-  const nextMs = startMs + (morning ? 10 : 14) * 3600000;
-  const fmtIso = ms => new Date(ms + KST_OFF).toISOString().slice(0, 19) + '+09:00';
-  return {
-    editionId: `${local.toISOString().slice(0, 10)}-${slot}`,
-    slot,
-    collectFrom: fmtIso(startMs),
-    collectUntil: fmtIso(startMs + 3600000),
-    nextEditionAt: fmtIso(nextMs)
-  };
-}
-
-/**
  * 제설 사후분석용 단일 시점·관측소 예비살포/결빙 조건 자동 분류
  */
 function classifyPresaltConditionRow({ temp = null, roadTemp = null, surfaceCode = null, dayPrecip = null } = {}) {
@@ -4651,11 +4628,10 @@ async function readEdgeCachedJson(pathWithQuery) {
 }
 
 /**
- * STEP 3: 일 2회(08:00 · 18:00 KST) 정시 채널과 호환되는 경량 라이브 브리핑 JSON
+ * 도로관측, 012 위험정보, 13개소 단기예보와 특보의 실시간 요약
  */
 async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
-  const edition = resolveBriefingEditionMeta(nowMs);
   const roadLine = getRoadLineCode(env);
   const [roadObsRes, roadRiskRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey(env)
@@ -4720,10 +4696,7 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
     mode: 'live-edge-cached',
     generatedAt: new Date(nowMs).toISOString(),
     generatedKst: isoKst(kst(nowMs)),
-    edition,
     corridor: '고속국도 제12호선 광주대구선 (고령지사 관할 함양IC 95.0k ~ 옥포JC 176.0k)',
-    shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
-    staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
     branchRoadRisk: branch ? {
       rangeLabel: branch.rangeLabel,
       maxIce: branch.maxIce,
@@ -4748,9 +4721,8 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
 async function buildDataHealthPayload(env, request, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
   const roadLine = getRoadLineCode(env);
-  const edition = resolveBriefingEditionMeta(nowMs);
 
-  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, shareRes] = await Promise.allSettled([
+  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey(env)
       ? withDeadline(
           (!force ? readEdgeCachedJson(`/api/road-obs?line=${encodeURIComponent(roadLine)}`) : Promise.resolve(null))
@@ -4784,8 +4756,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey(env)
       ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
-      : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    fetch('https://bionda.pages.dev/share/status.json', { signal: AbortSignal.timeout(4500) }).then(r => r.json())
+      : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
 
   const ageMinOf = raw => {
@@ -4908,10 +4879,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = { status: 'degraded', error: errMessage(wrnRes.reason || '특보 조회 지연') };
   }
 
-  const share = shareRes.status === 'fulfilled' ? shareRes.value : null;
-  const publicationStatus = share?.edition_id === edition.editionId ? share.status : 'unavailable';
-  const briefingHealth = publicationStatus === 'ready' ? 'healthy' : 'degraded';
-  const allStatuses = [roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status, briefingHealth];
+  const allStatuses = [roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status];
   const overallStatus = allStatuses.includes('critical')
     ? 'critical'
     : allStatuses.includes('degraded')
@@ -4935,14 +4903,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       roadRisk012: roadRiskPipe,
       rwis: rwisPipe,
       shortTerm13: short13Pipe,
-      warnings: warningsPipe,
-      briefing: {
-        status: briefingHealth, publicationStatus,
-        ...edition,
-        shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
-        staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
-        liveBriefingUrl: 'https://bionda.pages.dev/api/briefing'
-      }
+      warnings: warningsPipe
     }
   };
 }
