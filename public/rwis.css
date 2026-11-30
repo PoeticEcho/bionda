@@ -1248,3 +1248,5 @@ body.rwis-page .top-header {
   #rwisStampText { display: none; }
   #rwisBurnInBtn, #rwisTvBtn, #rwisPngBtn { display: none; }
 }
+
+.rwis-zones-title { margin: 0; font-size: 1rem; }

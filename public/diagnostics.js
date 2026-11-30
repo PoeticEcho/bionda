@@ -156,7 +156,7 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
     expectedRegions: 13,
     mixedGeneration,
     isFallback,
-    snapshotId: s12.sources?.snapshotId || null
+    snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
   };
 }
 
@@ -421,7 +421,7 @@ if (typeof document !== 'undefined') {
           state.share = null;
         }
         state.briefing = {
-          status: state.share?.body?.status === 'ready' ? 'healthy' : 'degraded',
+          status: state.share?.body?.edition_id === edition.editionId && state.share.body.status === 'ready' ? 'healthy' : 'degraded',
           ...edition
         };
       })().finally(stepDone)
@@ -436,7 +436,8 @@ if (typeof document !== 'undefined') {
         state.roadRisk012.status,
         state.rwis.status,
         state.shortTerm13.status,
-        state.warnings.status
+        state.warnings.status,
+        state.briefing.status
       ];
       const overallStatus = coreStatuses.includes('critical')
         ? 'critical'

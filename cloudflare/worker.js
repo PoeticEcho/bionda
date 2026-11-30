@@ -7,6 +7,7 @@ import {
   DATA_GO_KR_BASE,
   APIHUB_FCST_BASE,
   SHORT_TERM_12_REGIONS,
+  fetchAwsRegions,
   SHORT_TERM_HARD_COOLDOWN_SEC,
   SHORT_TERM_HARD_META_URL,
   getServiceKey,
@@ -891,7 +892,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   const roadLine = getRoadLineCode(env);
   const edition = resolveBriefingEditionMeta(nowMs);
 
-  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes] = await Promise.allSettled([
+  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, shareRes] = await Promise.allSettled([
     getRoadKey(env)
       ? withDeadline(
           (!force ? readEdgeCachedJson(`/api/road-obs?line=${encodeURIComponent(roadLine)}`) : Promise.resolve(null))
@@ -925,7 +926,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey(env)
       ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
-      : Promise.reject(new Error('SERVICE_KEY_MISSING'))
+      : Promise.reject(new Error('SERVICE_KEY_MISSING')),
+    fetch('https://bionda.pages.dev/share/status.json', { signal: AbortSignal.timeout(4500) }).then(r => r.json())
   ]);
 
   const ageMinOf = raw => {
@@ -1028,7 +1030,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       expectedRegions: 13,
       mixedGeneration: mixed,
       isFallback: isFb,
-      snapshotId: s12.sources?.snapshotId || null
+      snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
     };
   } else {
     short13Pipe = { status: 'critical', error: errMessage(short12Res.reason || '13개소 단기예보 미수신') };
@@ -1048,7 +1050,10 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = { status: 'degraded', error: errMessage(wrnRes.reason || '특보 조회 지연') };
   }
 
-  const allStatuses = [roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status];
+  const share = shareRes.status === 'fulfilled' ? shareRes.value : null;
+  const publicationStatus = share?.edition_id === edition.editionId ? share.status : 'unavailable';
+  const briefingHealth = publicationStatus === 'ready' ? 'healthy' : 'degraded';
+  const allStatuses = [roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status, briefingHealth];
   const overallStatus = allStatuses.includes('critical')
     ? 'critical'
     : allStatuses.includes('degraded')
@@ -1074,7 +1079,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       shortTerm13: short13Pipe,
       warnings: warningsPipe,
       briefing: {
-        status: 'healthy',
+        status: briefingHealth, publicationStatus,
         ...edition,
         shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
         staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
@@ -1563,6 +1568,17 @@ export default {
         'X-Cache': mode,
         'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
       });
+    }
+
+    if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
+      const key = getServiceKey(env);
+      if (!key) return jsonResponse(request, env, 503, { ok: false, code: 'KEY_MISSING' });
+      try {
+        const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
+        return jsonResponse(request, env, 200, data, { 'Cache-Control': 'no-store' });
+      } catch {
+        return jsonResponse(request, env, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
+      }
     }
 
     // Check Edge Cache API (normalized radar key unless force / hard / refresh / refreshShort / refreshUltra / revalidate)

@@ -212,7 +212,7 @@ test('Items 2·3·4·5: 모바일 2x4 컴팩트 바, dvh/safe-area 3단 Flex, �
     ['가조IC ↔ 해인사IC', '가조↔해인사'],
     ['해인사IC ↔ 고령IC', '해인사↔고령'],
     ['고령IC ↔ 동고령IC', '고령↔동고령'],
-    ['동고령IC ↔ 고령JC', '동고령↔JC'],
+    ['동고령IC ↔ 고령JC', '동고령↔고령JC'],
     ['고령JC ↔ 옥포JC', '고령JC↔옥포']
   ];
   for (const [full, short] of expectedMobileLabels) {
@@ -222,8 +222,8 @@ test('Items 2·3·4·5: 모바일 2x4 컴팩트 바, dvh/safe-area 3단 Flex, �
   // Items 2·3·4: 인라인 gridTemplateColumns 덮어쓰기 제거 및 모바일 CSS 구조 검증
   const modalSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'ice-alert-modal.js'), 'utf8');
   assert.equal(modalSrc.includes('stripCells.style.gridTemplateColumns ='), false, '인라인 gridTemplateColumns 덮어쓰기가 제거되어야 함');
-  assert.ok(modalSrc.includes('max-height: min(90dvh, calc(100dvh - 24px))'), 'dvh 기반 뷰포트 높이 제한이 적용되어야 함');
-  assert.ok(modalSrc.includes('max-height: 90vh;'), '90vh 폴백이 함께 존재해야 함');
+  assert.ok(modalSrc.includes('max-height: min(90dvh, 100%);'), '동적 뷰포트와 바깥 안전 여백을 모두 고려해야 함');
+  assert.ok(modalSrc.includes('max-height: min(90vh, 100%);'), 'vh 폴백이 함께 존재해야 함');
   assert.ok(modalSrc.includes('env(safe-area-inset-bottom'), 'safe-area-inset-bottom 하단 여백이 적용되어야 함');
   assert.ok(modalSrc.includes('flex: 1 1 auto;') && modalSrc.includes('min-height: 0;'), '3단 Flex 스크롤 본문 규칙이 적용되어야 함');
   assert.ok(modalSrc.includes('grid-template-columns: repeat(2, minmax(0, 1fr));'), '모바일 680px 이하 2열x4행 그리드가 적용되어야 함');

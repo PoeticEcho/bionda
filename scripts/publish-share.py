@@ -137,14 +137,30 @@ def render(data):
     raise ValueError("Compressed report exceeds 200 KiB")
 
 
-def receipt_matches(output, edition_id):
+def receipt_matches(output, edition_id, require_briefing=False):
     try:
         receipt = json.loads(output.with_suffix(".json").read_text())
         image = output.read_bytes()
-        return (receipt.get("edition_id") == edition_id and receipt.get("bytes") == len(image)
-                and receipt.get("sha256") == hashlib.sha256(image).hexdigest())
+        if (not isinstance(receipt, dict) or receipt.get("edition_id") != edition_id
+                or receipt.get("bytes") != len(image) or receipt.get("sha256") != hashlib.sha256(image).hexdigest()):
+            return False
+        if require_briefing:
+            doc = json.loads((PUBLIC / "api/briefing.json").read_text())
+            return briefing_image_matches(doc, edition_id, receipt)
+        return True
     except (FileNotFoundError, ValueError):
         return False
+
+
+def briefing_image_matches(doc, edition_id, receipt):
+    if not isinstance(doc, dict) or doc.get("edition_id") != edition_id:
+        return False
+    latest = doc.get("latestImage")
+    slot = edition_id.rsplit("-", 1)[1]
+    sha256 = receipt["sha256"]
+    return (isinstance(latest, dict) and latest.get("sizeBytes") == receipt["bytes"]
+            and latest.get("sha256") == sha256
+            and latest.get("url") == f"{ORIGIN}/share/{slot}.png?v={sha256}")
 
 
 def verify_published(edition_id):
@@ -169,12 +185,15 @@ def verify_published(edition_id):
                     raise ValueError("Public status does not identify the current edition")
             with open_public(image_url, "image/png") as response:
                 image = response.read(200 * 1024 + 1)
-            if hashlib.sha256(image).hexdigest() != receipt["sha256"]:
-                raise ValueError("The public PNG hash differs from the published file")
+            if len(image) != receipt["bytes"] or hashlib.sha256(image).hexdigest() != receipt["sha256"]:
+                raise ValueError("The public PNG size or hash differs from the published file")
+            with open_public(ORIGIN + "/api/briefing.json?v=" + receipt["sha256"], "application/json") as response:
+                if not briefing_image_matches(json.load(response), edition_id, receipt):
+                    raise ValueError("The public briefing JSON does not match the published edition and PNG")
             with open_public(ORIGIN + "/llms.txt", "text/plain") as response:
                 if (ORIGIN + "/share/status.json").encode() not in response.read():
                     raise ValueError("The public llms.txt does not point to the status endpoint")
-            print(f"Verified public guide, status and PNG: {edition_id}, {len(image):,} bytes")
+            print(f"Verified public guide, status, PNG and briefing JSON: {edition_id}, {len(image):,} bytes")
             return
         except (ValueError, OSError) as err:
             print(f"Publication check {attempt + 1}: {err}", flush=True)
@@ -198,10 +217,10 @@ def write_briefing_json(prepared, edition_id, slot, generated_iso, png_bytes, sh
             "coord": key,
             "tempC": obs.get("temp"),
             "roadTempC": obs.get("roadTemp"),
-            "surfaceState": obs.get("surfaceState") or "건조",
+            "surfaceState": obs.get("surfaceState"),
             "roadStation": obs.get("roadStationName") or obs.get("name"),
             "humidityPct": obs.get("humidity"),
-            "todayPrecipMm": obs.get("dayPrecip") or 0,
+            "todayPrecipMm": obs.get("dayPrecip"),
             "warnings": [w.get("title") for w in wrns if w.get("title")],
         })
     doc = {
@@ -225,9 +244,9 @@ def write_briefing_json(prepared, edition_id, slot, generated_iso, png_bytes, sh
         "branchRoadRisk": {
             "rangeLabel": branch_sum.get("rangeLabel", "함양IC(95.0k)~옥포JC(176.0k)"),
             "maxIce": branch_sum.get("maxIce"),
-            "iceLabel": branch_sum.get("iceLabel", "안전"),
+            "iceLabel": branch_sum.get("iceLabel"),
             "iceCounts": branch_sum.get("iceCounts", [0, 0, 0, 0]),
-            "missingIceCount": branch_sum.get("missingIceCount", 0),
+            "missingIceCount": branch_sum.get("missingIceCount"),
         },
         "regions": regions_out,
     }
@@ -243,7 +262,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--write-briefing",
         action="store_true",
-        help="Also write public/api/briefing.json (disabled by default so CI git pull --rebase stays clean)",
+        help="Also write public/api/briefing.json with the published PNG receipt",
     )
     parser.add_argument("--verify-edition", help="Check the edition at the public bot URLs after deployment")
     args = parser.parse_args()
@@ -258,7 +277,7 @@ if __name__ == "__main__":
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as step_output:
             print(f"edition_id={edition_id}", file=step_output)
-    if not args.bootstrap and receipt_matches(output, edition_id):
+    if not args.bootstrap and receipt_matches(output, edition_id, args.write_briefing):
         print(f"{edition_id} has already been published")
         raise SystemExit(0)
     try:

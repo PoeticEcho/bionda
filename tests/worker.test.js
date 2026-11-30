@@ -874,6 +874,9 @@ test('STEP 3·4·5: /api/briefing(일 2회 회차 호환), /api/data-health(불�
 
   global.fetch = async (input) => {
     const u = String(input);
+    if (u.endsWith('/share/status.json')) {
+      return Response.json({ edition_id: core.resolveBriefingEditionMeta().editionId, status: 'pending' }, { status: 202 });
+    }
     if (u.includes('road_stn_obs.php')) {
       const sample = [
         '#START7777',
@@ -944,6 +947,9 @@ test('STEP 3·4·5: /api/briefing(일 2회 회차 호환), /api/data-health(불�
     assert.equal(dh.pipelines.roadRisk012.invariantOk, true);
     assert.equal(dh.pipelines.roadRisk012.fogLagMinutes, 5);
     assert.equal(dh.pipelines.shortTerm13.completeRegions, 13);
+    assert.match(dh.pipelines.shortTerm13.snapshotId, /^kma-short13-/);
+    assert.equal(dh.pipelines.briefing.publicationStatus, 'pending');
+    assert.equal(dh.pipelines.briefing.status, 'degraded');
   } finally {
     global.fetch = beforeFetch;
   }

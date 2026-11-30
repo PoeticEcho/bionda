@@ -53,6 +53,7 @@ const {
   alignShortTermSnapshotToNow,
   collectShortTerm12,
   SHORT_TERM_12_REGIONS,
+  fetchAwsRegions,
   SHORT_TERM_HARD_COOLDOWN_SEC,
   evaluateHardRefreshCooldown,
   attachHardRefreshMeta,
@@ -612,11 +613,13 @@ async function buildDataHealthPayload({ force = false } = {}) {
       new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} (${Math.round(ms / 1000)}초 초과)`)), ms); })
     ]).finally(() => { if (t) clearTimeout(t); });
   };
-  const [roadObsRes, roadRiskRes, short12Res, wrnRes] = await Promise.allSettled([
+  const [roadObsRes, roadRiskRes, short12Res, wrnRes, shareRes] = await Promise.allSettled([
     getRoadKey() ? withDeadline(fetchRoadStations(ROAD_LINE_CODE, force), 6500, '도로관측 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getRoadKey() ? withDeadline(fetchRoadRisk('012', force), 7500, '012선 위험정보 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getServiceKey() ? withDeadline(fetchShortTerm12({ force, refreshShort: false, refreshUltra: force }), 11500, '13개소 단기예보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    getServiceKey() ? withDeadline(fetchWrnNowList(force), 6000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING'))
+    getServiceKey() ? withDeadline(fetchWrnNowList(force), 6000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
+    briefingStatus(async slot =>
+      JSON.parse(await fs.readFile(path.join(PUBLIC, 'share', slot + '.json'), 'utf8')), nowMs).then(r => r.json())
   ]);
 
   const roadObsPipe = (roadObsRes.status === 'fulfilled' && roadObsRes.value?.stations?.length)
@@ -662,7 +665,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
         expectedRegions: 13,
         mixedGeneration: Boolean(s12.sources?.mixedGeneration),
         isFallback: Boolean(s12.sources?.isFallback),
-        snapshotId: s12.sources?.snapshotId || null
+        snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
       }
     : { status: 'critical', error: errMessage(short12Res.reason || '13개소 단기예보 미수신') };
 
@@ -670,7 +673,10 @@ async function buildDataHealthPayload({ force = false } = {}) {
     ? { status: wrnRes.value._stale ? 'degraded' : 'healthy', confirmed: !wrnRes.value._stale, nationalActiveCount: wrnRes.value.length }
     : { status: 'degraded', error: errMessage(wrnRes.reason || '특보 지연') };
 
-  const statuses = [roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status];
+  const share = shareRes.status === 'fulfilled' ? shareRes.value : null;
+  const publicationStatus = share?.edition_id === edition.editionId ? share.status : 'unavailable';
+  const briefingHealth = publicationStatus === 'ready' ? 'healthy' : 'degraded';
+  const statuses = [roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status, briefingHealth];
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
@@ -689,7 +695,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
       rwis: { status: 'healthy', note: 'Cloudflare Edge RWIS 워커 프록시' },
       shortTerm13: short13Pipe,
       warnings: warningsPipe,
-      briefing: { status: 'healthy', ...edition, shareStatusUrl: 'https://bionda.pages.dev/share/status.json' }
+      briefing: { status: briefingHealth, publicationStatus, ...edition, shareStatusUrl: 'https://bionda.pages.dev/share/status.json' }
     }
   };
 }
@@ -1110,6 +1116,17 @@ const server = http.createServer(async (req, res) => {
               : '9443 포트가 막히는 경우 CCTV_SOURCE_URL 환경변수를 지정하세요. (README_cctv.md 참고)',
           at: new Date().toISOString()
         }, { 'X-Cache': 'BYPASS' });
+      }
+    }
+
+    if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
+      const key = getServiceKey();
+      if (!key) return sendJson(res, 503, { ok: false, code: 'KEY_MISSING' });
+      try {
+        const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
+        return sendJson(res, 200, data, { 'Cache-Control': 'no-store' });
+      } catch {
+        return sendJson(res, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
       }
     }
 

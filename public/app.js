@@ -1,3 +1,4 @@
+import { branchAlertItems, enrichZonesWithBionda } from './rwis-data.js';
 import { mountCctv } from './cctv-player.js';
 import { loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
 import { loadOverviewBundle, loadObservation, loadRoadStations, loadRoadRisk, seedOverviewCache, clearObservationsMemCache, getLastObsError, refreshObservationWithStations } from './observations.js';
@@ -519,29 +520,31 @@ const iceAlertModal = mountIceAlertModal({
   onSelectItem: focusMinimapFromIceAlert
 });
 
+async function fetchMainRwis(force) {
+  try {
+    const response = await fetch(apiUrl('/api/rwis/api/rwis' + (force ? '?refresh=1' : '')), {
+      signal: AbortSignal.timeout(14000)
+    });
+    if (response.ok) return await response.json();
+  } catch { /* A fresh 012 analysis can supply missing zones. */ }
+  return null;
+}
+
+function syncMainIceAlerts(gen, rwis, risk = null) {
+  if (gen !== overviewRefreshGen) return;
+  const zones = rwis?.ok ? rwis.zones : [];
+  if (!zones?.length && !risk) return;
+  const enriched = enrichZonesWithBionda({ rwisZones: zones, roadRisk: risk, roadStations });
+  const fsmTime = rwis?.tm?.FR || (typeof rwis?.tm === 'string' ? rwis.tm : '');
+  const frgTime = risk?.sources?.frgTmKst || risk?.tmKst;
+  iceAlertModal.update({
+    items: branchAlertItems(enriched.zones, { fsmTime, frgTime }), roadStations,
+    tmKst: fsmTime || frgTime
+  });
+}
+
 function checkRoadRiskEscalations(payload) {
   if (!payload?.ok) return;
-
-  // 한국도로공사 공식 도로살얼음 주의(2)·위험(3) 격상 팝업 (고령지사 관할 95.0~176.0k 구간)
-  if (!payload._fromSnapshot && Array.isArray(payload.stationRisks)) {
-    const branchItems = [...payload.stationRisks]
-      .filter(s => (Number.isFinite(s?.km) ? s.km >= 95.0 && s.km <= 176.0 : s?.inBranch !== false))
-      .sort((a, b) => (a?.km ?? 0) - (b?.km ?? 0))
-      .map((s, idx) => ({
-        id: `stn:${s.stnId}`,
-        sortOrder: idx,
-        label: String(s.name || '').replace(/\(도\)$/, ''),
-        kmLabel: Number.isFinite(s.km) ? `${s.km.toFixed(1)}km` : '',
-        stnIds: [String(s.stnId)],
-        inBranch: true,
-        iceLevel: s.iceLevel
-      }));
-    iceAlertModal.update({
-      items: branchItems,
-      roadStations,
-      tmKst: payload.sources?.frgTmKst || payload.tmKst || ''
-    });
-  }
 
   const targetsList = [];
   for (const s of payload.stationRisks || []) {
@@ -2183,6 +2186,8 @@ export async function refresh(forceOrOpts = false) {
   }
 
   const runGen = ++overviewRefreshGen;
+  const rwisTask = fetchMainRwis(force);
+  rwisTask.then(rwis => syncMainIceAlerts(runGen, rwis));
   if (hard) {
     overviewHardRefreshActive = true;
     clearPageCache(OVERVIEW_CACHE_KEY);
@@ -2292,8 +2297,13 @@ export async function refresh(forceOrOpts = false) {
           else renderDetail();
         }
       }).catch(() => {});
+    }
+    if (bundle?.roadRisk?.ok) {
+      rwisTask.then(rwis => syncMainIceAlerts(runGen, rwis, bundle.roadRisk));
+    } else {
       loadRoadRisk('012', force, hard).then(riskPayload => {
         if (riskPayload?.ok) {
+          rwisTask.then(rwis => syncMainIceAlerts(runGen, rwis, riskPayload));
           roadRiskData = riskPayload;
           checkRoadRiskEscalations(riskPayload);
           for (const p of targets()) {
@@ -2975,6 +2985,11 @@ syncWakeLock();
 notificationState();
 hydrateOverviewFromCache();
 route();
+// 화면 캐시가 최신이라 일반 갱신을 미뤄도 경보는 즉시 조회한다.
+if (!overviewRefreshPromise) {
+  const bootGen = overviewRefreshGen;
+  fetchMainRwis(false).then(rwis => syncMainIceAlerts(bootGen, rwis));
+}
 
 setInterval(() => {
   if (!document.hidden) refresh({ silent: true });
