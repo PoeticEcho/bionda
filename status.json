@@ -1,10 +1,12 @@
 {
-  "checkedAt": "2026-11-30T22:22:17.151Z",
+  "checkedAt": "2026-11-30T23:40:17.959Z",
   "night": "2026-11-30",
   "received": {
     "areas": 13,
-    "stations": 19
+    "stations": 20
   },
-  "errors": [],
+  "errors": [
+    "시간별예보 · The operation was aborted due to timeout"
+  ],
   "delayed": []
 }
