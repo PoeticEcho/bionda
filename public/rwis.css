@@ -669,8 +669,8 @@ body.rwis-page .top-header {
 .rwis-s6-head,
 .rwis-s6-row {
   display: grid;
-  grid-template-columns: 112px 110px repeat(6, minmax(56px, 1fr));
-  min-width: 560px;
+  grid-template-columns: 184px 110px repeat(6, minmax(56px, 1fr));
+  min-width: 630px;
   align-items: stretch;
 }
 .rwis-s6-head {
@@ -735,11 +735,19 @@ body.rwis-page .top-header {
   line-height: 1.2;
 }
 .s6-geo-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
   font-size: 10px;
   font-weight: 650;
   color: #7c9fc2;
   white-space: nowrap;
   line-height: 1.15;
+}
+.s6-current-temp,
+.s6-current-rain {
+  color: #7dd3fc;
+  font-variant-numeric: tabular-nums;
 }
 .s6-sum {
   padding: 3px 5px;
@@ -1288,3 +1296,48 @@ body.rwis-page .top-header {
 }
 
 .rwis-zones-title { margin: 0; font-size: 1rem; }
+
+/* Fit the TV dashboard to the fullscreen viewport while keeping the map proportional. */
+@media (min-width: 1321px) {
+  :root:fullscreen body.rwis-page {
+    height: 100dvh;
+    min-height: 0;
+    padding-bottom: 4px;
+  }
+  :root:fullscreen .rwis-page > .top-header { flex: none; }
+  :root:fullscreen .rwis-wrap {
+    width: 100%;
+    min-height: 0;
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+  }
+  :root:fullscreen .rwis-grid {
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+  }
+  :root:fullscreen .rwis-grid > :is(.rwis-main-col, .rwis-side-col) {
+    min-height: 0;
+    max-height: 100%;
+  }
+  :root:fullscreen .rwis-main-col { height: 100%; }
+  :root:fullscreen :is(.rwis-main-col, .rwis-side-col) > .rwis-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  :root:fullscreen :is(.rwis-map-toolbar, .rwis-zones-title, .rwis-zones-grid, .rwis-kpi-strip, .rwis-side-tabs) {
+    flex: none;
+  }
+  :root:fullscreen .rwis-main-col > .rwis-panel,
+  :root:fullscreen .rwis-map-stage { flex: 1 1 0; min-height: 0; }
+  :root:fullscreen .rwis-svg-sizer { position: absolute; inset: 0; }
+  :root:fullscreen .rwis-svg-sizer > svg { height: 100%; }
+  :root:fullscreen .rwis-side-body {
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+  }
+  :root:fullscreen .rwis-side-body > * { flex: none; }
+}
