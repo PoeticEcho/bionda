@@ -1336,54 +1336,101 @@ body.rwis-page .top-header {
   #rwisBurnInBtn, #rwisTvBtn, #rwisPngBtn { display: none; }
 }
 
-/* Fit the TV dashboard to the fullscreen viewport while keeping the map proportional. */
-@media (min-width: 1321px) {
-  :root:fullscreen body.rwis-page {
+/* Fit the PC/TV dashboard (>=1321px x >=860px, including normal maximized browser, F11, and TV fullscreen) to a zero-scroll 1-screen viewport while keeping SVG aspect ratio intact and preserving mobile/small-window scroll. */
+@media (min-width: 1321px) and (min-height: 860px) {
+  html:has(body.rwis-page),
+  body.rwis-page {
+    height: 100vh;
     height: 100dvh;
     min-height: 0;
+    overflow: hidden;
+  }
+  body.rwis-page {
     padding-bottom: 4px;
   }
-  :root:fullscreen .rwis-page > .top-header { flex: none; }
-  :root:fullscreen .rwis-wrap {
+  .rwis-page > .top-header { flex: none; }
+  .rwis-wrap {
     width: 100%;
     min-height: 0;
     flex: 1 1 0;
     display: flex;
     flex-direction: column;
+    padding: 6px 14px 4px;
   }
-  :root:fullscreen .rwis-grid {
+  .rwis-grid {
     flex: 1 1 auto;
     grid-template-rows: minmax(0, 1fr);
     min-height: 0;
+    align-items: stretch;
   }
-  :root:fullscreen .rwis-grid > :is(.rwis-main-col, .rwis-side-col) {
+  .rwis-grid > :is(.rwis-main-col, .rwis-side-col) {
     min-height: 0;
     max-height: 100%;
+    height: 100%;
   }
-  :root:fullscreen .rwis-main-col { height: 100%; }
-  :root:fullscreen :is(.rwis-main-col, .rwis-side-col) > .rwis-panel {
+  .rwis-main-col,
+  .rwis-side-col {
+    gap: 8px;
+  }
+  :is(.rwis-main-col, .rwis-side-col) > .rwis-panel {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    flex: 1 1 0;
   }
-  :root:fullscreen :is(.rwis-map-toolbar, .rwis-zones-grid, .rwis-kpi-strip, .rwis-side-tabs) {
+  :is(.rwis-map-toolbar, .rwis-zones-grid, .rwis-kpi-strip, .rwis-side-tabs) {
     flex: none;
   }
-  :root:fullscreen .rwis-main-col > .rwis-panel,
-  :root:fullscreen .rwis-map-stage { flex: 1 1 0; min-height: 0; }
-  :root:fullscreen .rwis-svg-sizer { position: absolute; inset: 0; }
-  :root:fullscreen .rwis-svg-sizer > svg { height: 100%; }
-  :root:fullscreen .rwis-side-body {
+  .rwis-main-col > .rwis-panel,
+  .rwis-map-stage {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+  .rwis-svg-sizer {
+    position: absolute;
+    inset: 0;
+  }
+  .rwis-svg-sizer > svg {
+    width: 100%;
+    height: 100%;
+  }
+  .rwis-side-body,
+  .rwis-telemetry-body {
+    flex: 1 1 0;
     min-height: 0;
     max-height: none;
     overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(125, 165, 204, 0.28) transparent;
   }
-  :root:fullscreen .rwis-side-body > * { flex: none; }
+  .rwis-side-body > * { flex: none; }
 }
 
-@media (min-width: 1700px) {
-  :root:fullscreen .s6-geo-main { font-size: 14px; }
-  :root:fullscreen .s6-geo-sub { font-size: 11.5px; }
+/* 주소창·북마크바가 있는 일반 최대화 창(높이 860~990px)에서도 노선도 공간과 우측 13개 행이 여유롭게 한 화면에 들어오도록 미세 조율 */
+@media (min-width: 1321px) and (min-height: 860px) and (max-height: 995px) {
+  .rwis-zone-card {
+    padding: 5.5px 9px;
+    gap: 3px;
+  }
+  .rzc-spark-svg {
+    height: 24px;
+  }
+  .rwis-kpi {
+    padding: 8px 11px;
+  }
+  .s6-name {
+    padding: 2.5px 4px 2.5px 6px;
+  }
+  .s6-sum,
+  .s6-cell {
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+}
+
+@media (min-width: 1700px) and (min-height: 1020px) {
+  .s6-geo-main { font-size: 13.6px; }
+  .s6-geo-sub { font-size: 10.8px; }
 }
 
 /* ─── 주간모드 (Light Mode · 도로기상 상황판 / 1시간 단기예보 theme.css와 100% 동일 톤 연동) ─── */
