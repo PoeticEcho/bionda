@@ -1445,7 +1445,11 @@ export function __resetWorkerCaches() {
 function collectionSources(env) {
   return {
     warnings: () => fetchWarningCollectionSnapshot(env),
-    fsm: slot => fetchFsmCollectionSlot(env, new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, '')),
+    fsm: (slot, late) => fetchFsmCollectionSlot(
+      env,
+      new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
+      { checkPublication: !late }
+    ),
     frg: slot => fetchFrgCollectionSlot(env, slot)
   };
 }
