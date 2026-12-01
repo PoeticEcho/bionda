@@ -4117,7 +4117,9 @@ function alertDashboard(heads, now) {
       const head = heads[source];
       const row = head.active[direction ? `${zone}:${direction}` : zone];
       if (!row) return null;
-      const current = row.slot === head.lastReceivedSlot && now - row.slot <= 12 * MINUTE;
+      const { delay, interval } = SCHEDULE[source];
+      const maxAge = Math.max(12, delay + interval) * MINUTE;
+      const current = row.slot === head.lastReceivedSlot && now - row.slot <= maxAge;
       // Only established hazards may remain visible after their observation expires.
       return current || row.level >= 2 ? { ...row, current } : null;
     };
