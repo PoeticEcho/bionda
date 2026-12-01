@@ -3588,7 +3588,7 @@ async function loadRiskZones(env) {
   return { zoneDefs, conzones, wantedLinks };
 }
 
-async function fetchFsmCollectionSlot(env, tm) {
+async function fetchFsmCollectionSlot(env, tm, { checkPublication = true } = {}) {
   const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
   if (sourceUrl) {
     const data = await buildRwisFromSource(sourceUrl);
@@ -3597,9 +3597,17 @@ async function fetchFsmCollectionSlot(env, tm) {
     return data.zones;
   }
 
+  if (checkPublication && (await fetchRiskTm(env, 'FR')) < tm) {
+    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+  }
   const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
   const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', wantedLinks);
-  if (table.empty || (table.code && !/^0+$/.test(table.code))) throw new Error('RWIS FSM 대상 회차 미수신');
+  if (checkPublication && /^0*3$/.test(table.code) && table.empty) {
+    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+  }
+  if (table.empty || (table.code && !/^0+$/.test(table.code))) {
+    throw httpError('RWIS_SLOT_UNAVAILABLE', 'RWIS FSM 대상 회차 미수신');
+  }
   return zoneDefs.map(({ id, zone, dir }) => ({
     suffix: zone.suffix,
     dir: dir.code,
@@ -3990,7 +3998,7 @@ const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
 const SCHEDULE = {
   warnings: { interval: 2, delay: 0 },
-  fsm: { interval: 5, delay: 1, backfillAt: 14 },
+  fsm: { interval: 5, delay: 9, regularAttempts: 5, backfillAt: 14 },
   frg: { interval: 5, delay: 3, backfillAt: 16 }
 };
 const ZONES = Object.entries(ZONE_INTEGRATION_MAP);
@@ -4193,7 +4201,8 @@ class AlertCollection {
     const spec = SCHEDULE[source];
     const slot = currentSlot(source, now);
     const elapsed = Math.floor((now - slot) / MINUTE);
-    const due = elapsed < spec.delay + Math.min(3, spec.interval);
+    const regularAttempts = spec.regularAttempts ?? Math.min(3, spec.interval);
+    const due = elapsed < spec.delay + regularAttempts;
     return this.storage.transactionSync(() => {
       const head = this.head(source);
       if (head.firstExpectedSlot == null && !due) return null;
@@ -4211,25 +4220,29 @@ class AlertCollection {
         this.saveHead(source, head);
       }
       if (head.retryAt > now) return null;
-      // Try the due slot immediately and at most twice more on successive minute ticks.
-      // The past RWIS slots get one extra exact-slot lookup after the publication window.
+      // At the publication boundary an unfinished previous slot gets priority.
       const backfillMs = now - spec.backfillAt * MINUTE;
-      const late = Boolean(spec.backfillAt && Math.floor(backfillMs / MINUTE) % spec.interval === 0);
-      const target = late ? Math.floor(backfillMs / step) * step : slot;
-      if ((!late && !due) || target < 0) return null;
-      const row = [...this.sql.exec('SELECT * FROM alert_slots WHERE source = ? AND slot = ?', source, target)][0];
       const minute = Math.floor(now / MINUTE);
-      if (target < head.firstExpectedSlot || row?.status === 'complete' || row?.lease_until > now
-        || row?.attempts >= (late ? 4 : Math.min(3, spec.interval))
-        || row?.attempt_minute === minute) return null;
+      const candidates = [];
+      if (spec.backfillAt && Math.floor(backfillMs / MINUTE) % spec.interval === 0) {
+        candidates.push({ slot: Math.floor(backfillMs / step) * step, late: true });
+      }
+      if (due && slot === head.lastExpectedSlot) candidates.push({ slot, late: false });
+      for (const { slot: target, late } of candidates) {
+        if (target < head.firstExpectedSlot) continue;
+        const row = [...this.sql.exec('SELECT * FROM alert_slots WHERE source = ? AND slot = ?', source, target)][0];
+        if (row?.attempt_minute === minute) return null;
+        if (row?.status === 'complete' || row?.lease_until > now || row?.attempts >= regularAttempts + Number(late)) continue;
 
-      const token = crypto.randomUUID();
-      this.sql.exec(`INSERT INTO alert_slots(source, slot, attempts, token, lease_until, attempt_minute, status)
-        VALUES (?, ?, 1, ?, ?, ?, 'pending') ON CONFLICT(source, slot) DO UPDATE SET
-        attempts = attempts + 1, token = excluded.token, lease_until = excluded.lease_until,
-        attempt_minute = excluded.attempt_minute`,
-      source, target, token, now + 55000, minute);
-      return { slot: target, token, late };
+        const token = crypto.randomUUID();
+        this.sql.exec(`INSERT INTO alert_slots(source, slot, attempts, token, lease_until, attempt_minute, status)
+          VALUES (?, ?, 1, ?, ?, ?, 'pending') ON CONFLICT(source, slot) DO UPDATE SET
+          attempts = attempts + 1, token = excluded.token, lease_until = excluded.lease_until,
+          attempt_minute = excluded.attempt_minute`,
+        source, target, token, now + 55000, minute);
+        return { slot: target, token, late };
+      }
+      return null;
     });
   }
 
@@ -4240,7 +4253,7 @@ class AlertCollection {
     let snapshot;
     let failure;
     try {
-      snapshot = normalize(source, await this.sources[source](slot));
+      snapshot = normalize(source, await this.sources[source](slot, late));
     } catch (error) {
       failure = error;
     }
@@ -4250,16 +4263,22 @@ class AlertCollection {
       if (row?.token !== token) return;
       const head = this.head(source);
       // If a retry fails after a partial snapshot, retain the actual observations.
+      const errorCode = typeof failure?.code === 'string' ? failure.code : null;
+      const failureStatus = !late && errorCode === 'RWIS_NOT_PUBLISHED' ? 'pending' : 'failed';
       const status = snapshot ? (snapshot.complete ? 'complete' : 'partial')
-        : row.status === 'partial' ? 'partial' : 'failed';
+        : row.status === 'partial' ? 'partial' : failureStatus;
       const error = failure ? String(failure.message || '수집 오류').slice(0, 200) : null;
       this.sql.exec(`UPDATE alert_slots SET status = ?, checked_at = ?, data = COALESCE(?, data),
         error = ?, token = NULL, lease_until = NULL WHERE source = ? AND slot = ?`,
       status, checkedAt, snapshot ? JSON.stringify(snapshot) : null, error, source, slot);
-      this.history(source, slot, checkedAt, 'attempt', { status, error, backfill: Boolean(late), snapshot });
+      this.history(source, slot, checkedAt, 'attempt', { status, error, errorCode, backfill: Boolean(late), snapshot });
       if (Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
-        Object.assign(head, { lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error, consecutiveFailures: snapshot ? 0 : (head.consecutiveFailures || 0) + 1 });
+        const consecutiveFailures = head.consecutiveFailures || 0;
+        Object.assign(head, {
+          lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error, errorCode,
+          consecutiveFailures: snapshot ? 0 : consecutiveFailures + Number(failureStatus === 'failed')
+        });
         if (snapshot) {
           const result = reconcile(source, snapshot, head, slot, checkedAt);
           const previousActive = head.active;
@@ -4274,7 +4293,12 @@ class AlertCollection {
           for (const event of result.events) this.history(source, slot, checkedAt, event.kind, event);
         }
       }
-      if (late && snapshot?.complete) this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
+      if (late && snapshot?.complete) {
+        if (head.lastRecoveredSlot == null || slot > head.lastRecoveredSlot) {
+          Object.assign(head, { lastRecoveredSlot: slot, lastRecoveredAt: checkedAt });
+        }
+        this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
+      }
       this.saveHead(source, head);
     });
   }
@@ -5733,7 +5757,11 @@ export function __resetWorkerCaches() {
 function collectionSources(env) {
   return {
     warnings: () => fetchWarningCollectionSnapshot(env),
-    fsm: slot => fetchFsmCollectionSlot(env, new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, '')),
+    fsm: (slot, late) => fetchFsmCollectionSlot(
+      env,
+      new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
+      { checkPublication: !late }
+    ),
     frg: slot => fetchFrgCollectionSlot(env, slot)
   };
 }

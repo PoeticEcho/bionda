@@ -768,7 +768,7 @@ async function loadRiskZones(env) {
   return { zoneDefs, conzones, wantedLinks };
 }
 
-export async function fetchFsmCollectionSlot(env, tm) {
+export async function fetchFsmCollectionSlot(env, tm, { checkPublication = true } = {}) {
   const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
   if (sourceUrl) {
     const data = await buildRwisFromSource(sourceUrl);
@@ -777,9 +777,17 @@ export async function fetchFsmCollectionSlot(env, tm) {
     return data.zones;
   }
 
+  if (checkPublication && (await fetchRiskTm(env, 'FR')) < tm) {
+    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+  }
   const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
   const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', wantedLinks);
-  if (table.empty || (table.code && !/^0+$/.test(table.code))) throw new Error('RWIS FSM 대상 회차 미수신');
+  if (checkPublication && /^0*3$/.test(table.code) && table.empty) {
+    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+  }
+  if (table.empty || (table.code && !/^0+$/.test(table.code))) {
+    throw httpError('RWIS_SLOT_UNAVAILABLE', 'RWIS FSM 대상 회차 미수신');
+  }
   return zoneDefs.map(({ id, zone, dir }) => ({
     suffix: zone.suffix,
     dir: dir.code,

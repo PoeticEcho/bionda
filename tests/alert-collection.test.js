@@ -121,19 +121,29 @@ test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 
   const status = async () => (await worker.fetch(new Request('https://test/api/alert-collection'), env)).json();
   const dashboardUrl = 'https://test/api/alert-collection/dashboard';
   const liveEnv = { ...env, ALERT_COLLECTION_READS: '1' };
-  for (let m = 0; m <= 8; m++) await tick(m);
+  for (let m = 0; m <= 13; m++) await tick(m);
+  const current = await (await worker.fetch(new Request(dashboardUrl), liveEnv)).json();
+  assert.equal(current.zones['160'].notifiable, true, '공개 지연을 반영한 정규 회차 교체 전에는 수신한 위험을 사용');
+  for (let m = 14; m <= 18; m++) await tick(m);
   assert.equal((await status()).sources.fsm.active['160:E'].level, 2, '결측은 직전 주의 등급을 보존');
   const held = await (await worker.fetch(new Request(dashboardUrl), liveEnv)).json();
   assert.equal(held.zones['160'].held, true);
   assert.equal(held.zones['160'].level, 2);
   assert.equal(held.zones['160'].notifiable, false);
   assert.equal(Object.keys((await status()).sources.warnings.active).length, 0);
-  for (let m = 9; m < 19; m++) await tick(m);
   collector = new AlertCollection(ctx, sources);
   await Promise.all([tick(19), tick(19)]);
+  const recovered = await status();
+  assert.equal(recovered.sources.fsm.active['160:E'].level, 2, '복구한 과거 위험으로 현재 등급을 되돌리지 않음');
+  assert.equal(recovered.sources.fsm.lastCompleteSlot, start);
+  assert.equal(recovered.sources.fsm.lastRecoveredSlot, start + 5 * minute);
+  assert.equal(recovered.sources.fsm.lastRecoveredAt, now);
+  assert.equal(slots.get(start + 5 * minute), 6, '정규 다섯 번, 백필 한 번');
+  assert.equal(slots.has(start + 10 * minute), false, '동일 분 중복 실행에서 다음 회차를 조회하지 않음');
+  await tick(20);
   const read = await status();
-  assert.equal(read.sources.fsm.active['160:E'].level, 0, '복구한 과거 위험으로 현재 등급을 되돌리지 않음');
-  assert.equal(slots.get(start + 5 * minute), 4, '최초 및 재시도 두 번, 후속 복구 한 번');
+  assert.equal(read.sources.fsm.active['160:E'].level, 0, '정규 수신한 새 회차만 현재 등급을 갱신');
+  assert.equal(read.sources.fsm.lastCompleteSlot, start + 10 * minute);
   assert.equal(read.sources.frg.lastCompleteSlot, start + 15 * minute);
   assert.equal(read.scheduler, now);
 
@@ -198,4 +208,42 @@ test('서버 경보 전환 시 확인을 보존하고 같은 등급의 새 발�
   assert.equal(repeated.shouldPopup, true);
   assert.equal(repeated.triggeredItems[0].escalatedAt, '2026-12-01 22:30');
   assert.equal(evaluateBranchIceEscalations({ items: inputs(next, true), nowMs }).shouldPopup, false);
+});
+
+test('FSM 발행 대기는 정규 수신으로 재시도하며 완전 수신 후 조회를 멈춘다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const minute = 60000;
+  const start = Date.UTC(2026, 10, 26, 9);
+  let now;
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const collector = new AlertCollection(sqliteContext(), {
+    fsm: (slot, late) => {
+      calls.push({ slot, late });
+      if (now < start + 11 * minute) {
+        throw Object.assign(new Error('발행 대기'), { code: 'RWIS_NOT_PUBLISHED' });
+      }
+      return Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir =>
+        ({ suffix, dir, fsm: { level: 1, knownLinks: 1, totalLinks: 1 } })));
+    }
+  });
+  const tick = async m => {
+    now = start + m * minute;
+    await collector.collect('fsm', now);
+    return collector.head('fsm');
+  };
+  for (let m = 9; m <= 10; m++) {
+    const head = await tick(m);
+    assert.equal(head.status, 'pending');
+    assert.equal(head.errorCode, 'RWIS_NOT_PUBLISHED');
+    assert.equal(head.consecutiveFailures, 0);
+    assert.equal(head.lastReceivedSlot, undefined);
+  }
+  assert.equal((await tick(11)).lastCompleteSlot, start);
+  await tick(12);
+  await tick(13);
+  assert.deepEqual(calls, Array.from({ length: 3 }, () => ({ slot: start, late: false })));
+  assert.equal((await tick(14)).lastCompleteSlot, start + 5 * minute, '백필이 필요 없으면 다음 회차를 +9분에 시도');
+  assert.deepEqual(calls.at(-1), { slot: start + 5 * minute, late: false });
 });
