@@ -2890,3 +2890,31 @@ body.dark-mode .src-micro-tag.is-model {
 .footer-ops-links a:hover {
   text-decoration: underline;
 }
+
+
+.shared-alert-panel {
+  flex: none;
+  position: relative;
+  z-index: 9;
+  margin-block: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card-bg);
+  color: var(--ink);
+  font-size: .8rem;
+}
+.shared-alert-panel summary { cursor: pointer; }
+.shared-alert-history-label { margin-inline-start: .65em; font-weight: 700; }
+.shared-alert-content {
+  position: absolute;
+  inset-inline: -1px;
+  top: 100%;
+  max-height: 42vh;
+  overflow: auto;
+  padding: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.shared-alert-content ul { margin-block: 4px 9px; padding-inline-start: 1.3em; }

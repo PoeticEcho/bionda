@@ -119,8 +119,14 @@ test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 
     return worker.scheduled({ scheduledTime: now }, env);
   };
   const status = async () => (await worker.fetch(new Request('https://test/api/alert-collection'), env)).json();
+  const dashboardUrl = 'https://test/api/alert-collection/dashboard';
+  const liveEnv = { ...env, ALERT_COLLECTION_READS: '1' };
   for (let m = 0; m <= 8; m++) await tick(m);
   assert.equal((await status()).sources.fsm.active['160:E'].level, 2, '결측은 직전 주의 등급을 보존');
+  const held = await (await worker.fetch(new Request(dashboardUrl), liveEnv)).json();
+  assert.equal(held.zones['160'].held, true);
+  assert.equal(held.zones['160'].level, 2);
+  assert.equal(held.zones['160'].notifiable, false);
   assert.equal(Object.keys((await status()).sources.warnings.active).length, 0);
   for (let m = 9; m < 19; m++) await tick(m);
   collector = new AlertCollection(ctx, sources);
@@ -142,5 +148,54 @@ test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 
   assert.equal(page.items.length, 0);
   const gapPage = await (await worker.fetch(new Request(`${historyApi}&source=fsm&type=gap&from=${start}`), env)).json();
   assert.deepEqual(gapPage.items.map(row => row.kind), ['gap', 'gap_recovered']);
+  assert.equal((await worker.fetch(new Request(dashboardUrl), env)).status, 204);
+  const first = await worker.fetch(new Request(dashboardUrl), liveEnv);
+  assert.equal(first.status, 200);
+  const report = await first.json();
+  assert.equal(report.zones['160'].level, 0);
+  assert.equal(report.warnings.length, 0);
+  assert.ok(report.ended.some(item => item.source === 'warnings'));
+  assert.ok(report.ended.some(item => item.source === 'fsm' && item.data.previous.zone === '160'));
+  assert.equal(report.cursor, read.cursor);
+  const conditional = await worker.fetch(new Request(dashboardUrl, {
+    headers: { 'If-None-Match': first.headers.get('ETag') }
+  }), liveEnv);
+  assert.equal(conditional.status, 304);
+  assert.equal(await conditional.text(), '');
+  assert.equal(first.headers.get('ETag'), `"${report.version}"`);
   assert.equal((await worker.fetch(new Request('https://test/api/alert-collection'), {})).status, 503);
+});
+
+test('서버 경보 전환 시 확인을 보존하고 같은 등급의 새 발생은 다시 알린다', async () => {
+  const { evaluateBranchIceEscalations } = await import('../public/ice-alert-modal.js');
+  const { enrichZonesWithBionda } = await import('../public/rwis-data.js');
+  const { sharedIceAlertItems } = await import('../public/shared-alerts.js');
+  const nowMs = Date.parse('2026-12-01T22:30:00+09:00');
+  const initial = {
+    E: 3, S: 3, level: 3, source: 'FSM', notifiable: true,
+    since: nowMs - 20 * 60000, slot: nowMs - 5 * 60000,
+    episodeId: 'first', fromLevel: 0
+  };
+  function inputs(ice, delayed) {
+    const report = { zones: { '160': ice } };
+    const base = enrichZonesWithBionda({ collectedZones: report.zones });
+    return sharedIceAlertItems(base.zones, report, delayed);
+  }
+  const ackMap = { 'zone:160': { level: 3, escalatedAt: '2026-12-01 22:10', atMs: nowMs - 120000, mode: 'ack' } };
+  const stateMap = { 'zone:160': { level: 3, reference: '2026-12-01 22:20', escalatedAt: '2026-12-01 22:10', updatedAtMs: nowMs - 120000 } };
+  const adopted = evaluateBranchIceEscalations({ ackMap, stateMap, items: inputs(initial), nowMs });
+  assert.equal(adopted.shouldPopup, false);
+  assert.equal(adopted.nextStateMap['zone:160'].episodeId, 'first');
+
+  const held = evaluateBranchIceEscalations({ items: inputs({ ...initial, notifiable: false, held: true }), nowMs });
+  assert.equal(held.shouldPopup, false);
+
+  const next = { ...initial, since: nowMs, slot: nowMs, episodeId: 'second' };
+  const repeated = evaluateBranchIceEscalations({
+    initialized: true, ackMap: adopted.nextAckMap, stateMap: adopted.nextStateMap,
+    prevLevels: adopted.nextLevels, prevEscalations: adopted.nextEscalations, items: inputs(next), nowMs
+  });
+  assert.equal(repeated.shouldPopup, true);
+  assert.equal(repeated.triggeredItems[0].escalatedAt, '2026-12-01 22:30');
+  assert.equal(evaluateBranchIceEscalations({ items: inputs(next, true), nowMs }).shouldPopup, false);
 });

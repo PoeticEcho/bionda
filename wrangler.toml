@@ -12,6 +12,7 @@ enabled = true
 
 [vars]
 ROAD_LINE_CODE = "14"
+# 운영 병행 수집 검수 후 공통 화면을 사용할 때 ALERT_COLLECTION_READS = "1" 추가
 
 # 비밀 키는 여기에 적지 말고 Cloudflare 대시보드(Settings > Variables and Secrets)
 # 또는 `npx wrangler secret put KMA_SERVICE_KEY`로 등록하세요:

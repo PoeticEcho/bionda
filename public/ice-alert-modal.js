@@ -361,6 +361,16 @@ export function evaluateBranchIceEscalations({
     const previousState = nextStateMap[id];
     const older = reference && previousState?.reference && reference < previousState.reference;
     const currLv = normalizeIceGrade(older ? previousState.level : item.iceLevel);
+    const announcedAt = item.escalatedAt ? formatAlertRefTime(item.escalatedAt, nowMs) : '';
+    const newEpisode = !older && item.episodeId && previousState
+      && item.episodeId !== previousState.episodeId && Number.isFinite(item.episodeFromLevel)
+      && item.episodeFromLevel < currLv
+      && announcedAt > (previousState.episodeId ? previousState.escalatedAt : previousState.reference || '');
+    if (newEpisode) {
+      for (const entries of [nextAckMap, nextDismissMap]) {
+        if (entries[id]?.escalatedAt < announcedAt) delete entries[id];
+      }
+    }
     const prevLv = normalizeIceGrade(prevLevels[id]);
     const shortLbl = item.shortLabel || compactCorridorLabel(item.label || id);
     const mobileLbl = item.mobileLabel || mobileCorridorLabel(item.label || id);
@@ -422,14 +432,14 @@ export function evaluateBranchIceEscalations({
     activeAlertIds.push(id);
 
     const saved = nextStateMap[id];
-    if (!saved || !Number.isFinite(saved.level) || currLv > saved.level) {
-      const inferredFrom = prevLv !== null && prevLv < currLv
+    if (newEpisode || !saved || !Number.isFinite(saved.level) || currLv > saved.level) {
+      const inferredFrom = newEpisode ? item.episodeFromLevel : prevLv !== null && prevLv < currLv
         ? prevLv
         : (saved && Number.isFinite(saved.level) && saved.level < currLv ? saved.level : prevLv);
       nextStateMap[id] = {
         level: currLv,
         fromLevel: inferredFrom ?? null,
-        escalatedAt: item.escalatedAt || reference || refTimeText,
+        escalatedAt: announcedAt || reference || refTimeText,
         updatedAtMs: nowMs
       };
     } else if (currLv === saved.level) {
@@ -442,12 +452,13 @@ export function evaluateBranchIceEscalations({
       nextStateMap[id] = {
         level: currLv,
         fromLevel: saved.level,
-        escalatedAt: item.escalatedAt || reference || refTimeText,
+        escalatedAt: announcedAt || reference || refTimeText,
         updatedAtMs: nowMs
       };
     }
 
     if (reference) nextStateMap[id].reference = older ? previousState.reference : reference;
+    if (item.episodeId && !older) nextStateMap[id].episodeId = item.episodeId;
     if (saved?.level > currLv && nextAckMap[id]?.level > currLv) {
       nextAckMap[id] = { ...nextAckMap[id], level: currLv };
     }
@@ -463,7 +474,7 @@ export function evaluateBranchIceEscalations({
       && !coveredByFsm(item.alertSource, id, currLv, nextAckMap, nextDismissMap, nextStateMap);
     const dismissedSame = isItemDismissedSameState(nextDismissMap, id, ackStnIds, currLv, activeMeta.escalatedAt);
     // 다른 탭/페이지에서 이미 확인(Ack)되었거나 동일 격상 상태가 자동 닫힘 처리된 경우 jumpedUp에서도 중복 팝업 차단
-    const isTriggered = unackedActive && !dismissedSame && (jumpedUp || newEscalation || !initialized || prevLv === null);
+    const isTriggered = unackedActive && !dismissedSame && (newEpisode || jumpedUp || newEscalation || !initialized || prevLv === null);
     if (isTriggered) escalatedIds.push(id);
 
     const weather = summarizeStationWeather(stnIds, roadStations);
