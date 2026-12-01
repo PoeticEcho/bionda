@@ -20,7 +20,7 @@
 | `/rwis` (`public/rwis.html`, `rwis.js`) | **도로살얼음 상황판** (50인치 TV · 모바일) | **50인치 TV `1920×1080` 무스크롤** 단일 화면 · 8개 콘존 양방향 살얼음(`FSM`)/안개(`VIR`) 지도 · 7개 관측소 콜아웃(`2·2·1·2`) · 13개소 기온 배지 · `6h 실측 + 2h 예측` 스파크라인 · 62지점 CCTV · **모바일 `[⛶ 지도 크게]` 전체화면 확대·90° 회전 뷰어** |
 | `/diagnostics.html` (`public/diagnostics.js`) | **데이터 파이프라인 건전성 진단** | 도로관측(1분)·012선 위험ZIP(5분)·RWIS(`FR/VR`)·13개소 예보(10분 초단기 포함)·특보·브리핑 6대 채널 개별 병렬 점검 및 **도로공사 주의(2)·위험(3) 격상 알림·차임벨 시뮬레이터** |
 | `/history-72h.html` (`public/history-72h.js`) | **72시간 제설근무 매칭 · CSV 추출** | 평시 API 호출 `0`(수동 클릭 시에만 37슬롯 이하 분할 조회) · 예비살포·본살포 투입 시각 기준 **`T-2h → T=0 → T+2h`** 대기·노면온도·노면상태 자동 매칭 분석 및 **엑셀 한글 호환 UTF-8 BOM CSV** 다운로드 |
-| `/share/*` (`share.js`, `publish-share.py`) | **08시·18시 정기 브리핑 채널** | 매일 `08:00`·`18:00` KST 자동 생성 (`morning.png`, `night.png`, `/share/status.json`, `/api/briefing`, [`llms.txt`](public/llms.txt)) |
+| 수동 이미지 저장 (`share.js`) | **현장 공유용 이미지** | 메인 및 단기예보 화면에서 버튼으로 생성 |
 | `/api/*` (`functions/api/[[path]].js` + `cloudflare/worker.js`) | **동일 도메인 API 게이트웨이 & 백엔드** | Cloudflare Pages Service Binding(`env.API_WORKER`)으로 사내 방화벽 `*.workers.dev` 차단 우회 · Workers **Smart Placement** 한국 상류 인접 실행 · 단독 배포용 `dist/bionda-worker.standalone.js` 지원 |
 
 ---
@@ -57,7 +57,7 @@
 | **13개소 시간별예보** | `/api/short-term-12?roster=13` (`typ02` + `nph-dfs_vsrt_grd`) | **초단기 10분** / 단기 3시간 | **Fresh `≤4m`(:05/:15/:25/:35/:45/:55 경계) + 공유 `Last-Good 12h` SWR + 10분 격자 변수 캐시 `15m` + `hard=1` 10분 쿨타임** | 날씨누리 10분 초단기(`+1h~+6h`) 자동 정합 · 콜드 **`<0.1s` 즉시 반환** · 정적 스냅샷 3시간 주기 자동 최신화 |
 | **통합 번들 (`index`)** | `/api/overview-bundle` | 요청 시 조합 | 메모리 `45s` · Edge `30~45s` | 8개 관심지역 관측·예보·특보·012위험 단일 호출 |
 | **기상특보 + 폴리곤** | `/api/warnings` (`wrn_now` + CAP XML) | 수시 | `90s` (장애 시 stale `20m`) · CAP `30m` | 다중 지점 `places` 1회 일괄 조회 + CAP 폴리곤 판정 |
-| **건전성·브리핑** | `/api/data-health`, `/api/briefing`, `/share/status.json` | 진단 시 / 일 2회 | `data-health 45s` · `briefing 30m` · `status no-store` | 파이프라인 불변식 점검 및 외부 봇 브리핑 |
+| **건전성·실시간 요약** | `/api/data-health`, `/api/briefing` | 요청 시 | `data-health 45s` · `briefing 30m` | 도로기상·예보·특보 점검 및 요약 조회 |
 
 ---
 
@@ -121,14 +121,10 @@ npm run snapshot
 
 ---
 
-## 6. 정기 자동화 워크플로 (GitHub Actions) 및 아침·저녁 브리핑
+## 6. 정기 자동화 워크플로 (GitHub Actions)
 
 | 워크플로 | 주기 (KST) | 역할 및 특징 |
 | :--- | :--- | :--- |
-| [`.github/workflows/share-briefing.yml`](.github/workflows/share-briefing.yml) | 매일 `08:00`, `18:00` | [`scripts/publish-share.py`](scripts/publish-share.py)로 `public/share/{morning,night}.{png,json}`(`200 KiB` 이하 정량화 PNG + SHA-256 영수증, 섹션명 `"기상청 시간별예보"`) 자동 발행 |
 | [`.github/workflows/refresh-short-term-snapshot.yml`](.github/workflows/refresh-short-term-snapshot.yml) | 매일 일 8회 (`02:20, 05:20, …, 23:20`) | 기상청 단기예보 발표(+20분) 직후 [`scripts/build-static-snapshot.js`](scripts/build-static-snapshot.js) `--short-term-only` 실행으로 `public/api/short-term-12.json` 3시간 이내 최신 유지 (Cloudflare Pages 월 500회 빌드 한도 내 운영) |
 | [`.github/workflows/cctv-check.yml`](.github/workflows/cctv-check.yml) | 매일 `06:00` | `/api/cctv` 가용성 및 ITS 스트림 응답 상태 일일 점검 |
 | [`.github/workflows/shift-night.yml`](.github/workflows/shift-night.yml) | 매일 `18:30` | 야간 근무 전환용 기상·결빙 요약 아카이브 생성 |
-
-- 외부 메신저·수집 봇은 [`llms.txt`](https://bionda.pages.dev/llms.txt) 규격에 따라 [`/share/status.json`](https://bionda.pages.dev/share/status.json)을 먼저 조회합니다(`08:00~18:00` KST = `morning`, `18:00~익일 08:00` KST = `night`).
-- **유지보수 주의**: `share-briefing.yml`의 `git pull --rebase origin main` 단계에서 비스테이징 파일 충돌(`exit code 128`)이 발생하지 않도록 `publish-share.py`는 기본 실행 시 `public/share/*`만 갱신하며, `public/api/briefing.json` 갱신이 필요할 때만 `--write-briefing` 플래그를 명시합니다.

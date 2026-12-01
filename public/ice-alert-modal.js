@@ -134,7 +134,7 @@ export function mobileCorridorLabel(label = '') {
   const aBase = a.replace(/(IC|JC)$/, '');
   const bBase = b.replace(/(IC|JC)$/, '');
   if (aBase && aBase === bBase && /JC$/.test(b)) return `${a}↔JC`;
-  if (/IC$/.test(a) && /JC$/.test(b) && aBase === '동고령' && bBase === '고령') return '동고령↔JC';
+  if (/IC$/.test(a) && /JC$/.test(b) && aBase === '동고령' && bBase === '고령') return '동고령↔고령JC';
   const left = a.replace(/IC$/, '');
   const right = /JC$/.test(b) && bBase === '옥포' ? bBase : b.replace(/IC$/, '');
   return `${left}↔${right}`;
@@ -284,11 +284,22 @@ export function isItemDismissedSameState(dismissMap = {}, id = '', stnIds = [], 
   return false;
 }
 
+// 실측을 이미 확인한 구간에서 같은 등급의 분석만 수신된 경우에도 확인 상태를 공유한다.
+function coveredByFsm(source, id, level, ack, dismiss, states) {
+  if (source !== 'FRG') return false;
+  const fsmId = id.replace(/^frg-zone:/, 'zone:');
+  const fsm = states[fsmId];
+  if (!fsm || fsm.level < level) return false;
+  return isItemAcknowledged(ack, fsmId, [], level)
+    || isItemDismissedSameState(dismiss, fsmId, [], level, fsm.escalatedAt);
+}
+
 /**
  * 감시 구간(고령지사 95.0~176.0k) 도로살얼음 주의(2)·위험(3) 격상 및 점멸·시간그룹 판정 순수 함수
  */
 export function evaluateBranchIceEscalations({
   prevLevels = {},
+  prevEscalations = {},
   ackMap = {},
   dismissMap = {},
   stateMap = {},
@@ -299,6 +310,7 @@ export function evaluateBranchIceEscalations({
   nowMs = Date.now()
 } = {}) {
   const nextLevels = { ...prevLevels };
+  const nextEscalations = { ...prevEscalations };
   const nextAckMap = { ...ackMap };
   const nextDismissMap = { ...dismissMap };
   const nextStateMap = { ...stateMap };
@@ -343,8 +355,12 @@ export function evaluateBranchIceEscalations({
   branchList.forEach((item, idx) => {
     const id = String(item.id);
     const stnIds = Array.isArray(item.stnIds) ? item.stnIds.map(String) : [];
+    const ackStnIds = item.alertSource ? [] : stnIds;
     const sortOrder = Number.isFinite(item.sortOrder) ? item.sortOrder : idx;
-    const currLv = normalizeIceGrade(item.iceLevel);
+    const reference = item.referenceTime ? formatAlertRefTime(item.referenceTime, nowMs) : '';
+    const previousState = nextStateMap[id];
+    const older = reference && previousState?.reference && reference < previousState.reference;
+    const currLv = normalizeIceGrade(older ? previousState.level : item.iceLevel);
     const prevLv = normalizeIceGrade(prevLevels[id]);
     const shortLbl = item.shortLabel || compactCorridorLabel(item.label || id);
     const mobileLbl = item.mobileLabel || mobileCorridorLabel(item.label || id);
@@ -371,10 +387,15 @@ export function evaluateBranchIceEscalations({
 
     // 0 또는 1단계로 하강/해제되면 기존 확인(Ack)·자동닫힘·격상 시각 기록을 즉시 초기화해 재격상 시 새 시각으로 알림!
     if (currLv <= 1) {
+      delete nextEscalations[id];
       delete nextAckMap[id];
       delete nextDismissMap[id];
-      delete nextStateMap[id];
-      for (const sid of stnIds) {
+      if (reference) {
+        nextStateMap[id] = { level: currLv, reference: older ? previousState.reference : reference, updatedAtMs: nowMs };
+      } else {
+        delete nextStateMap[id];
+      }
+      for (const sid of ackStnIds) {
         if ((stnMaxCurrLevel.get(sid) ?? 0) <= 1) {
           delete nextAckMap[`stn:${sid}`];
           delete nextDismissMap[`stn:${sid}`];
@@ -408,7 +429,7 @@ export function evaluateBranchIceEscalations({
       nextStateMap[id] = {
         level: currLv,
         fromLevel: inferredFrom ?? null,
-        escalatedAt: item.escalatedAt || refTimeText,
+        escalatedAt: item.escalatedAt || reference || refTimeText,
         updatedAtMs: nowMs
       };
     } else if (currLv === saved.level) {
@@ -421,30 +442,35 @@ export function evaluateBranchIceEscalations({
       nextStateMap[id] = {
         level: currLv,
         fromLevel: saved.level,
-        escalatedAt: item.escalatedAt || refTimeText,
+        escalatedAt: item.escalatedAt || reference || refTimeText,
         updatedAtMs: nowMs
       };
     }
 
+    if (reference) nextStateMap[id].reference = older ? previousState.reference : reference;
+    if (saved?.level > currLv && nextAckMap[id]?.level > currLv) {
+      nextAckMap[id] = { ...nextAckMap[id], level: currLv };
+    }
     const activeMeta = nextStateMap[id];
     const jumpedUp = initialized && prevLv !== null && currLv > prevLv && currLv >= 2;
-    const unackedActive = !isItemAcknowledged(nextAckMap, id, stnIds, currLv);
-    const dismissedSame = isItemDismissedSameState(nextDismissMap, id, stnIds, currLv, activeMeta.escalatedAt);
+    // 다른 탭만 해제와 재격상을 수신했어도 새 격상 시각으로 구분한다.
+    const previousEscalation = prevEscalations[id];
+    const newEscalation = Boolean(reference && previousEscalation &&
+      activeMeta.escalatedAt > previousEscalation &&
+      Number.isFinite(activeMeta.fromLevel) && activeMeta.fromLevel < currLv);
+    nextEscalations[id] = activeMeta.escalatedAt;
+    const unackedActive = !isItemAcknowledged(nextAckMap, id, ackStnIds, currLv)
+      && !coveredByFsm(item.alertSource, id, currLv, nextAckMap, nextDismissMap, nextStateMap);
+    const dismissedSame = isItemDismissedSameState(nextDismissMap, id, ackStnIds, currLv, activeMeta.escalatedAt);
     // 다른 탭/페이지에서 이미 확인(Ack)되었거나 동일 격상 상태가 자동 닫힘 처리된 경우 jumpedUp에서도 중복 팝업 차단
-    const isTriggered = Boolean(
-      unackedActive && !dismissedSame && (jumpedUp || !initialized || prevLv === null)
-    );
-
-    if (jumpedUp && unackedActive && !dismissedSame) {
-      escalatedIds.push(id);
-    }
-    if (isTriggered && !escalatedIds.includes(id)) {
-      escalatedIds.push(id);
-    }
+    const isTriggered = unackedActive && !dismissedSame && (jumpedUp || newEscalation || !initialized || prevLv === null);
+    if (isTriggered) escalatedIds.push(id);
 
     const weather = summarizeStationWeather(stnIds, roadStations);
     const enrichedItem = {
       id,
+      ackStnIds,
+      alertSource: item.alertSource,
       stnIds,
       sortOrder,
       label: item.label || id,
@@ -495,6 +521,7 @@ export function evaluateBranchIceEscalations({
   return {
     initialized: true,
     nextLevels,
+    nextEscalations,
     nextAckMap,
     nextDismissMap,
     nextStateMap,
@@ -583,8 +610,8 @@ function injectModalStylesOnce() {
     .kec-ice-backdrop[hidden] { display: none !important; }
     .kec-ice-modal {
       width: min(1240px, 96vw);
-      max-height: 90vh;
-      max-height: min(90dvh, calc(100dvh - 24px));
+      max-height: min(90vh, 100%);
+      max-height: min(90dvh, 100%);
       background: #ffffff;
       color: #0f172a;
       border-radius: 14px;
@@ -1106,8 +1133,6 @@ function injectModalStylesOnce() {
       }
       .kec-ice-modal {
         width: 100%;
-        max-height: 90vh;
-        max-height: min(90dvh, calc(100dvh - 24px));
         border-radius: 12px;
       }
       .kec-ice-head {
@@ -1125,6 +1150,8 @@ function injectModalStylesOnce() {
         padding: 2px 7px;
       }
       .kec-ice-close {
+        min-width: 44px;
+        min-height: 44px;
         font-size: 18px;
         padding: 2px 6px;
       }
@@ -1202,7 +1229,10 @@ function injectModalStylesOnce() {
       .kec-cor-name-pc { display: none; }
       .kec-cor-name-mob { display: inline; }
       .kec-cor-name {
-        font-size: 11px;
+        font-size: 13px;
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: anywhere;
         flex: 1 1 auto;
         min-width: 0;
       }
@@ -1337,13 +1367,14 @@ export function mountIceAlertModal({
   injectModalStylesOnce();
 
   let prevLevels = {};
+  let prevEscalations = {};
   let initialized = false;
   let activeEvaluation = null;
   let countdownTimer = null;
   let modalOpenedAtMs = 0;
   let lastBodyInteractionMs = null;
 
-  const DEFAULT_SCOPE_NOTE = '* 기상청 API허브(5분 주기) · 고령지사 관할 알림 · 1분 후 자동 닫힘 (제목·카드 클릭 시 닫힘/지도 포커스)';
+  const DEFAULT_SCOPE_NOTE = '* 기상청 RWIS · 결측 시 012 분석 · 고령지사 관할 알림 · 1분 후 자동 닫힘 (제목·카드 클릭 시 닫힘/지도 포커스)';
 
   let backdrop = document.getElementById('kecIceAlertBackdrop');
   if (!backdrop) {
@@ -1437,9 +1468,16 @@ export function mountIceAlertModal({
   }
 
   function getActiveItemsForClose() {
-    return activeEvaluation?.activeItems?.length
+    const items = activeEvaluation?.activeItems?.length
       ? activeEvaluation.activeItems
       : (activeEvaluation?.triggeredItems || []);
+    const states = readJsonStorage(ICE_ALERT_STATE_KEY);
+    return items.filter(item => {
+      if (!item.alertSource) return true;
+      const current = states[item.id];
+      // 이전 경보 화면을 닫아도 이후 격상의 확인·닫힘 이력은 변경하지 않는다.
+      return current?.level === item.toLevel && current.escalatedAt === item.escalatedAt;
+    });
   }
 
   function writeScopedEntries(storageKey, items, buildEntry) {
@@ -1447,7 +1485,7 @@ export function mountIceAlertModal({
     for (const t of items) {
       const next = buildEntry(t, map[t.id]);
       map[t.id] = next;
-      for (const sid of (t.stnIds || [])) {
+      for (const sid of (t.ackStnIds ?? t.stnIds ?? [])) {
         const sk = `stn:${sid}`;
         map[sk] = buildEntry(t, map[sk]);
       }
@@ -1472,7 +1510,7 @@ export function mountIceAlertModal({
       let dismissChanged = false;
       for (const t of itemsToAck) {
         if (dismiss[t.id]) { delete dismiss[t.id]; dismissChanged = true; }
-        for (const sid of (t.stnIds || [])) {
+        for (const sid of (t.ackStnIds ?? t.stnIds ?? [])) {
           if (dismiss[`stn:${sid}`]) { delete dismiss[`stn:${sid}`]; dismissChanged = true; }
         }
       }
@@ -1570,7 +1608,14 @@ export function mountIceAlertModal({
       : (activeEvaluation.activeItems || []);
     if (!checkList.length) return;
     const ack = readJsonStorage(ICE_ALERT_ACK_KEY);
-    const allAcked = checkList.every(t => isItemAcknowledged(ack, t.id, t.stnIds, t.toLevel));
+    const dismiss = readJsonStorage(ICE_ALERT_DISMISS_KEY);
+    const states = readJsonStorage(ICE_ALERT_STATE_KEY);
+    const allAcked = checkList.every(t => {
+      const aliases = t.ackStnIds ?? t.stnIds;
+      return isItemAcknowledged(ack, t.id, aliases, t.toLevel)
+        || isItemDismissedSameState(dismiss, t.id, aliases, t.toLevel, t.escalatedAt)
+        || coveredByFsm(t.alertSource, t.id, t.toLevel, ack, dismiss, states);
+    });
     if (allAcked) {
       stopCountdown();
       backdrop.hidden = true;
@@ -1578,7 +1623,7 @@ export function mountIceAlertModal({
   }
 
   window.addEventListener('storage', e => {
-    if (!e.key || e.key === ICE_ALERT_ACK_KEY) {
+    if (!e.key || e.key === ICE_ALERT_ACK_KEY || e.key === ICE_ALERT_DISMISS_KEY) {
       syncExternalAck();
     }
   });
@@ -1621,7 +1666,7 @@ export function mountIceAlertModal({
     const pill = document.createElement('span');
     pill.className = `kec-ice-lv-pill lv-${item.toLevel}`;
     const fromPart = item.fromLevel !== null && item.fromLevel !== undefined ? `${item.fromLevel}→` : '';
-    pill.textContent = `⬆ ${fromPart}${item.toLevel}단계 (${item.toLabel})`;
+    pill.textContent = `${item.alertSource === 'FRG' ? '012 분석 · ' : ''}⬆ ${fromPart}${item.toLevel}단계 (${item.toLabel})`;
     r1.append(titleWrap, pill);
 
     // Row 2: 3칸 센서 칩 (대기온도 | 노면온도 | 노면상태)
@@ -1631,13 +1676,13 @@ export function mountIceAlertModal({
     const airChip = document.createElement('span');
     airChip.className = 'kec-ice-chip' + (item.airTemp !== null && item.airTemp <= 4.0 ? ' is-cold' : '');
     const airSmall = document.createElement('small');
-    airSmall.textContent = '대기';
-    airChip.append(airSmall, document.createTextNode(item.airTemp !== null ? `${item.airTemp.toFixed(1)}°C` : '교량'));
+    airSmall.textContent = '대기 ';
+    airChip.append(airSmall, document.createTextNode(item.airTemp !== null ? `${item.airTemp.toFixed(1)}°C` : '—'));
 
     const roadChip = document.createElement('span');
     roadChip.className = 'kec-ice-chip' + (item.roadTemp !== null && item.roadTemp <= 2.0 ? ' is-cold' : '');
     const roadSmall = document.createElement('small');
-    roadSmall.textContent = '노면';
+    roadSmall.textContent = '노면 ';
     roadChip.append(roadSmall, document.createTextNode(item.roadTemp !== null ? `${item.roadTemp.toFixed(1)}°C` : '확인중'));
 
     const surfChip = document.createElement('span');
@@ -1776,6 +1821,7 @@ export function mountIceAlertModal({
       const stateMap = readJsonStorage(ICE_ALERT_STATE_KEY);
       const ev = evaluateBranchIceEscalations({
         prevLevels,
+        prevEscalations,
         ackMap,
         dismissMap,
         stateMap,
@@ -1785,6 +1831,7 @@ export function mountIceAlertModal({
         tmKst
       });
       prevLevels = ev.nextLevels;
+      prevEscalations = ev.nextEscalations;
       initialized = ev.initialized;
       writeJsonStorage(ICE_ALERT_ACK_KEY, ev.nextAckMap);
       writeJsonStorage(ICE_ALERT_DISMISS_KEY, ev.nextDismissMap);

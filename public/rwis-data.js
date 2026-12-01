@@ -107,11 +107,11 @@ export function formatRwisCalloutLines(stnMeta, obs) {
 export const ZONE_INTEGRATION_MAP = {
   '160': { county: '함양군', stnIds: ['14206'], regionIds: ['hamyang', 'jigok'] },
   '170': { county: '함양·거창군', stnIds: ['14409', '14207'], regionIds: ['sudong', 'namsang', 'geochang'] },
-  '180': { county: '거창군', stnIds: ['14207', '14208'], regionIds: ['geochang', 'namha', 'gajo'] },
+  '180': { county: '거창군', stnIds: [], regionIds: ['geochang', 'namha', 'gajo'] },
   '190': { county: '거창·합천군', stnIds: ['14208'], regionIds: ['gajo', 'gaya', 'yaro'] },
-  '200': { county: '합천·고령군', stnIds: ['14208', '14209'], regionIds: ['yaro', 'ssangnim'] },
+  '200': { county: '합천·고령군', stnIds: [], regionIds: ['yaro', 'ssangnim'] },
   '210': { county: '고령군', stnIds: ['14209'], regionIds: ['daegaya', 'seongsan'] },
-  '220': { county: '고령군', stnIds: ['14209', '14103'], regionIds: ['seongsan'] },
+  '220': { county: '고령군', stnIds: [], regionIds: ['seongsan'] },
   '230': { county: '달성군', stnIds: ['14103', '14410'], regionIds: ['okpo'] }
 };
 
@@ -204,21 +204,29 @@ export function buildFallbackZonesFromRoadRisk(roadRisk) {
  * 13개 단기예보 지역 1곳의 향후 12시간 핵심 지표 요약
  */
 export function summarizeShortRegion12h(region) {
-  const hours = Array.isArray(region?.hours) ? region.hours.slice(0, 12) : [];
+  const hours = Array.isArray(region?.hours) ? region.hours.slice(0, 12).filter(h => h && (h.offset == null || h.offset < 12)) : [];
+  const currentHour = hours[0]?.offset > 0 ? null : hours[0];
   let minTemp = null;
+  let maxTemp = null;
   let maxPop = 0;
   let firstWet = null;
   let firstFreeze = null;      // 엄격 영하 (< 0°C, hourly.html / 6H 표와 100% 통일)
   let firstZeroOrBelow = null; // 0°C 이하 결빙경계 (<= 0°C)
   let firstOverlap = null;
-  let curTemp = null;
+  const precipByType = new Map();
+  const drySkyLabels = { '1': '맑음', '3': '구름많음', '4': '흐림' };
+  let highestCloud = 0;
+  let knownSkyCount = 0;
 
-  for (let i = 0; i < hours.length; i++) {
-    const h = hours[i];
-    const t = Number(h?.temp);
+  for (const h of hours) {
+    const t = h?.temp == null ? NaN : Number(h.temp);
     if (Number.isFinite(t)) {
-      if (i === 0) curTemp = t;
       if (minTemp === null || t < minTemp) minTemp = t;
+      if (maxTemp === null || t > maxTemp) maxTemp = t;
+    }
+    if (drySkyLabels[h?.sky]) {
+      knownSkyCount++;
+      highestCloud = Math.max(highestCloud, Number(h.sky));
     }
     const pop = Number(h?.chance ?? h?.pop ?? 0);
     if (Number.isFinite(pop) && pop > maxPop) maxPop = pop;
@@ -226,12 +234,14 @@ export function summarizeShortRegion12h(region) {
     const isFreeze = Number.isFinite(t) && t < 0;
     const isZeroOrBelow = Number.isFinite(t) && t <= 0;
     const hourNum = Number.isFinite(h?.hourKst) ? h.hourKst : Number(String(h?.time || '').slice(11, 13));
-    if (isWet && !firstWet) {
-      firstWet = {
+    if (isWet) {
+      const event = {
         hour: hourNum,
         type: h?.type && h.type !== '없음' ? h.type : '강수',
         time: h?.time || ''
       };
+      firstWet ??= event;
+      if (!precipByType.has(event.type)) precipByType.set(event.type, event);
     }
     if (isFreeze && !firstFreeze) {
       firstFreeze = {
@@ -260,8 +270,12 @@ export function summarizeShortRegion12h(region) {
     id: region?.id || '',
     name: region?.name || '',
     group: region?.group || '',
-    curTemp,
+    curTemp: currentHour?.temp != null && Number.isFinite(Number(currentHour.temp)) ? Number(currentHour.temp) : null,
     minTemp,
+    maxTemp,
+    currentWeather: currentHour?.skyLabel || drySkyLabels[currentHour?.sky] || '',
+    drySky: knownSkyCount === 12 ? drySkyLabels[highestCloud] : '',
+    precipEvents: [...precipByType.values()],
     maxPop,
     firstWet,
     firstFreeze,
@@ -273,7 +287,25 @@ export function summarizeShortRegion12h(region) {
 /**
  * 8개 RWIS 구간에 기존 기상청 도로기상관측(/api/road-obs), 012 도로위험(/api/road-risk), 13개 단기예보(/api/short-term-12)를 통합 매핑
  */
-export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadRisk = null, shortTerm13 = null, rwisTm = null } = {}) {
+export function branchAlertItems(zones, { fsmTime, frgTime } = {}) {
+  return zones.map((zone, sortOrder) => {
+    const live = Number.isFinite(zone.fsm.liveLevel);
+    const source = live ? 'FSM' : 'FRG';
+    return {
+      id: live ? `zone:${zone.suffix}` : `frg-zone:${zone.suffix}`,
+      alertSource: source,
+      referenceTime: live ? fsmTime : frgTime,
+      sortOrder,
+      label: zone.name.replace('–', ' ↔ '),
+      kmLabel: `${zone.startKm.toFixed(1)}~${zone.endKm.toFixed(1)}k`,
+      stnIds: ZONE_INTEGRATION_MAP[zone.suffix].stnIds,
+      inBranch: true,
+      iceLevel: live ? zone.fsm.liveLevel : zone.fsm.analysisLevel
+    };
+  });
+}
+
+export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadRisk = null, shortTerm13 = null } = {}) {
   const stnById = new Map();
   for (const s of roadStations || []) {
     if (s && s.stnId) stnById.set(String(s.stnId), s);
@@ -284,16 +316,8 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
   }
   const stnMap = indexStationRisks(roadRisk);
 
-  const rwisFrDigits = String(typeof rwisTm === 'string' ? rwisTm : (rwisTm?.FR || '')).replace(/\D/g, '').slice(0, 12);
-  const roadRiskFrgDigits = String(roadRisk?.sources?.frgTmKst || roadRisk?.tmKst || '').replace(/\D/g, '').slice(0, 12);
-  const apiHubNotOlder = !rwisFrDigits || !roadRiskFrgDigits || roadRiskFrgDigits >= rwisFrDigits;
-
-  const effectiveZones = (rwisZones && rwisZones.length)
-    ? rwisZones
-    : (roadRisk ? buildFallbackZonesFromRoadRisk(roadRisk) : []);
-
   const rwisByKey = new Map();
-  for (const z of effectiveZones) {
+  for (const z of rwisZones || []) {
     const suffix = z.suffix || extractRwisZoneSuffix(z.id);
     const dir = z.dir || (String(z.id || '').includes('CZE') ? 'E' : String(z.id || '').includes('CZS') ? 'S' : '');
     if (suffix && dir) rwisByKey.set(`${suffix}:${dir}`, z);
@@ -304,12 +328,12 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
     const eZone = rwisByKey.get(`${zone.suffix}:E`) || null;
     const sZone = rwisByKey.get(`${zone.suffix}:S`) || null;
 
-    const fsmE = normalizeZoneGrade(eZone?.fsm?.level);
-    const fsmS = normalizeZoneGrade(sZone?.fsm?.level);
+    const fsmE = normalizeZoneGrade(eZone?.fromRoadRiskFallback ? null : eZone?.fsm?.level);
+    const fsmS = normalizeZoneGrade(sZone?.fromRoadRiskFallback ? null : sZone?.fsm?.level);
     const virE = normalizeZoneGrade(eZone?.vir?.level);
     const virS = normalizeZoneGrade(sZone?.vir?.level);
 
-    // 012 도로위험정보(5분 주기 API허브) 보조 확인 및 주의(2)·위험(3) 상향 즉시 반영
+    // 해당 구간에 속한 관측소의 012 분석을 양방향 FSM이 모두 결측일 때만 사용
     let fallbackIce = null;
     let fallbackFog = null;
     for (const stnId of mapInfo.stnIds) {
@@ -321,13 +345,10 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
       if (fog !== null) fallbackFog = fallbackFog === null ? fog : Math.max(fallbackFog, fog);
     }
 
-    const mergeIce = (rwisVal) => {
-      if (rwisVal === null) return fallbackIce;
-      if (fallbackIce !== null && fallbackIce >= 2 && apiHubNotOlder) return Math.max(rwisVal, fallbackIce);
-      return rwisVal;
-    };
-    const rawFsmE = mergeIce(fsmE);
-    const rawFsmS = mergeIce(fsmS);
+    const liveLevels = [fsmE, fsmS].filter(Number.isFinite);
+    const liveLevel = liveLevels.length ? Math.max(...liveLevels) : null;
+    const rawFsmE = liveLevel === null ? fallbackIce : fsmE;
+    const rawFsmS = liveLevel === null ? fallbackIce : fsmS;
     const rawFsmMax = (rawFsmE === null && rawFsmS === null)
       ? null
       : Math.max(rawFsmE ?? 0, rawFsmS ?? 0);
@@ -394,6 +415,9 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
         rawE: rawFsmE,
         rawS: rawFsmS,
         rawMax: rawFsmMax,
+        liveLevel,
+        analysisLevel: fallbackIce,
+        mergedFrom: fallbackIce !== null && liveLevel === null ? 'FRG' : null,
         missing: rawFsmMax === null,
         statusLabel: rawFsmMax === null ? '정보 없음' : (LEVEL_NAME[rawFsmMax] || '안전'),
         hasLive: fsmE !== null || fsmS !== null
@@ -1191,7 +1215,7 @@ function extractShortTermNearDelta(shortTerm13, regionIds = [], nowMs = Date.now
     let best = null;
     let bestDiff = Infinity;
     for (const h of hours) {
-      const t = Number(h?.temp);
+      const t = h?.temp == null ? NaN : Number(h.temp);
       if (!Number.isFinite(t)) continue;
       const hMs = Date.parse(h?.time || '');
       if (Number.isFinite(hMs)) {

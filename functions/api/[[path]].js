@@ -25,6 +25,10 @@ export async function onRequest(context) {
   }
   if (context.env?.API_WORKER && typeof context.env.API_WORKER.fetch === 'function') {
     const service = context.env.API_WORKER;
+    if (method === 'GET' && url.pathname === '/api/short-term-12' && url.searchParams.get('view') === 'aws') {
+      if (getServiceKey(context.env)) return worker.fetch(context.request, context.env, context);
+      return service.fetch(context.request);
+    }
     const comparison = url.pathname === '/api/short-term-12';
     const bundle = url.pathname === '/api/overview-bundle';
     if (method === 'GET' && (comparison || bundle || url.pathname === '/api/forecast')) {

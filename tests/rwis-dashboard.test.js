@@ -893,8 +893,7 @@ test('모바일 버그 수정 검증: diagnostics.js 개별 파이프라인 진�
     evaluateRoadRiskHealth,
     evaluateRwisHealth,
     evaluateShort13Health,
-    evaluateWarningsHealth,
-    computeBriefingEditionClient
+    evaluateWarningsHealth
   } = await import('../public/diagnostics.js');
   const { computeMobileBigMapLayout } = await import('../public/rwis-data.js');
 
@@ -948,7 +947,6 @@ test('모바일 버그 수정 검증: diagnostics.js 개별 파이프라인 진�
   );
   assert.equal(wrnOk.status, 'healthy');
   assert.equal(wrnOk.nationalActiveCount, 3);
-  assert.equal(computeBriefingEditionClient(nowMs).editionId, '2026-11-26-night');
 
   // 2) 모바일 세로(390x640) [지도 크게]: 기존 390px 고정 축소 대신 높이 채움 확대(>= 1100px 폭) 적용 검증
   const portraitPan = computeMobileBigMapLayout({ stageW: 390, stageH: 640, zoom: null, rotated: false });

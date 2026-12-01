@@ -7,6 +7,7 @@ import {
   DATA_GO_KR_BASE,
   APIHUB_FCST_BASE,
   SHORT_TERM_12_REGIONS,
+  fetchAwsRegions,
   SHORT_TERM_HARD_COOLDOWN_SEC,
   SHORT_TERM_HARD_META_URL,
   getServiceKey,
@@ -54,7 +55,6 @@ import {
   buildRoadTrendSlots,
   assembleRoadTrendPayload,
   CORRIDOR_WATCHED_PLACES,
-  resolveBriefingEditionMeta,
   buildRoadHistoryWindowSlots,
   assembleRoadHistoryChunk
 } from '../lib/bionda-core.js';
@@ -792,11 +792,10 @@ async function readEdgeCachedJson(pathWithQuery) {
 }
 
 /**
- * STEP 3: 일 2회(08:00 · 18:00 KST) 정시 채널과 호환되는 경량 라이브 브리핑 JSON
+ * 도로관측, 012 위험정보, 13개소 단기예보와 특보의 실시간 요약
  */
 async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
-  const edition = resolveBriefingEditionMeta(nowMs);
   const roadLine = getRoadLineCode(env);
   const [roadObsRes, roadRiskRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey(env)
@@ -861,10 +860,7 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
     mode: 'live-edge-cached',
     generatedAt: new Date(nowMs).toISOString(),
     generatedKst: isoKst(kst(nowMs)),
-    edition,
     corridor: '고속국도 제12호선 광주대구선 (고령지사 관할 함양IC 95.0k ~ 옥포JC 176.0k)',
-    shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
-    staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
     branchRoadRisk: branch ? {
       rangeLabel: branch.rangeLabel,
       maxIce: branch.maxIce,
@@ -889,7 +885,6 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
 async function buildDataHealthPayload(env, request, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
   const roadLine = getRoadLineCode(env);
-  const edition = resolveBriefingEditionMeta(nowMs);
 
   const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey(env)
@@ -1028,7 +1023,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       expectedRegions: 13,
       mixedGeneration: mixed,
       isFallback: isFb,
-      snapshotId: s12.sources?.snapshotId || null
+      snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
     };
   } else {
     short13Pipe = { status: 'critical', error: errMessage(short12Res.reason || '13개소 단기예보 미수신') };
@@ -1072,14 +1067,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       roadRisk012: roadRiskPipe,
       rwis: rwisPipe,
       shortTerm13: short13Pipe,
-      warnings: warningsPipe,
-      briefing: {
-        status: 'healthy',
-        ...edition,
-        shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
-        staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
-        liveBriefingUrl: 'https://bionda.pages.dev/api/briefing'
-      }
+      warnings: warningsPipe
     }
   };
 }
@@ -1563,6 +1551,17 @@ export default {
         'X-Cache': mode,
         'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
       });
+    }
+
+    if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
+      const key = getServiceKey(env);
+      if (!key) return jsonResponse(request, env, 503, { ok: false, code: 'KEY_MISSING' });
+      try {
+        const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
+        return jsonResponse(request, env, 200, data, { 'Cache-Control': 'no-store' });
+      } catch {
+        return jsonResponse(request, env, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
+      }
     }
 
     // Check Edge Cache API (normalized radar key unless force / hard / refresh / refreshShort / refreshUltra / revalidate)

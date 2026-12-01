@@ -1143,6 +1143,96 @@ const SHORT_TERM_12_REGIONS = [
   { id: 'okpo', admin: '대구', fullAdmin: '대구광역시', county: '달성군', name: '옥포읍', dongCode: '2771026200', group: '달성', color: '#c47b50', routeOrder: 13, lat: 35.7866, lon: 128.4660 }
 ].map(r => ({ ...r, grid: latlonToGrid(r.lat, r.lon) }));
 
+// 2026-12-01 KST API허브 stn_inf.php(inf=AWS)의 좌표와 13개 지역 대표 좌표를 대조한 최근접 지점.
+const SHORT_TERM_AWS_STATIONS = {
+  hamyang: ['264', '함양군'],
+  jigok: ['912', '백천'],
+  sudong: ['912', '백천'],
+  geochang: ['284', '거창'],
+  namsang: ['284', '거창'],
+  namha: ['284', '거창'],
+  gajo: ['284', '거창'],
+  gaya: ['311', '가야산'],
+  yaro: ['812', '고령'],
+  ssangnim: ['812', '고령'],
+  daegaya: ['812', '고령'],
+  seongsan: ['828', '달성'],
+  okpo: ['991', '옥포']
+};
+
+// API허브의 공백 또는 CSV 표에서 헤더 이름으로 열을 선택한다.
+function awsTable(text, required) {
+  const split = line => line.includes(',') ? line.split(',').map(v => v.trim()) : line.trim().split(/\s+/);
+  let columns;
+  const rows = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('#')) {
+      const names = split(trimmed.slice(1).trim()).map(v => v.toUpperCase().replaceAll('_', '-'));
+      const indices = required.map(aliases => names.findIndex(name => aliases.includes(name)));
+      if (indices.every(i => i >= 0)) columns = indices;
+    } else if (columns && /^\d/.test(trimmed)) {
+      const fields = split(trimmed);
+      rows.push(columns.map(index => fields[index]));
+    }
+  }
+  return rows;
+}
+
+async function fetchAwsRegions(key, { getCached, setCached, fetchImpl = fetch, now = Date.now() }) {
+  const day = datePart(kst(now));
+  const cacheKey = `aws-observations|${day}`;
+  const hit = getCached(cacheKey);
+  if (hit) return hit;
+  const url = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-aws2_min');
+  url.search = new URLSearchParams({ stn: '0', disp: '1', help: '1', authKey: deEncodedKey(key) });
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
+  if (!response.ok) throw new Error('AWS 자료 수신 실패');
+  const bytes = await response.arrayBuffer();
+  let table;
+  try { table = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { table = new TextDecoder('euc-kr').decode(bytes); }
+  const rows = awsTable(table, [
+    ['YYMMDDHHMI', 'YYYYMMDDHHMI', 'TM'], ['STN', 'STN-ID'], ['TA'], ['RN-DAY'], ['RE'], ['RN-15M']
+  ]);
+  if (!rows.length) throw new Error('AWS 자료 형식 또는 관측행 확인 필요');
+
+  const readRain = value => {
+    const mm = value ? Number(value) : NaN;
+    return Number.isFinite(mm) && mm >= 0 ? mm : null;
+  };
+  const latest = new Map();
+  for (const [tm, id, ta, rain, detected, rain15m] of rows) {
+    if (!/^\d{12}$/.test(tm) || !tm.startsWith(day) || tm <= (latest.get(id)?.tm || '')) continue;
+    const obsTimeKst = `${tm.slice(0, 4)}-${tm.slice(4, 6)}-${tm.slice(6, 8)}T${tm.slice(8, 10)}:${tm.slice(10)}:00+09:00`;
+    const age = now - Date.parse(obsTimeKst);
+    if (!(age >= 0 && age < 15 * 60000)) continue;
+    const temperature = ta ? Number(ta) : NaN;
+    latest.set(id, {
+      tm, obsTimeKst,
+      obsTemp: Number.isFinite(temperature) && temperature > -50 ? temperature : null,
+      obsDayRainMm: readRain(rain),
+      obsRainDetected: detected === '1' ? true : detected === '0' ? false : null,
+      obsRain15mMm: readRain(rain15m)
+    });
+  }
+  const regions = SHORT_TERM_12_REGIONS.map(({ id }) => {
+    const [obsStnId, obsStnName] = SHORT_TERM_AWS_STATIONS[id];
+    const obs = latest.get(obsStnId);
+    return {
+      id, obsStnId, obsStnName,
+      obsTemp: obs?.obsTemp ?? null,
+      obsDayRainMm: obs?.obsDayRainMm ?? null,
+      obsRainDetected: obs?.obsRainDetected ?? null,
+      obsRain15mMm: obs?.obsRain15mMm ?? null,
+      obsTimeKst: obs?.obsTimeKst ?? null
+    };
+  });
+  const payload = { ok: true, kind: 'aws-observations', regions };
+  setCached(cacheKey, payload, 120000);
+  return payload;
+}
+
 const KMA_SHORT_TERM_BASE_URL = 'https://www.weather.go.kr/w/forecast/overall/short-term.do';
 const ADMIN_FULL_NAME_MAP = {
   경남: '경상남도',
@@ -1625,29 +1715,6 @@ function assembleRoadTrendPayload({ line = '14', hours = 6, stepMin = 30, slotRe
     updatedAt: new Date(nowMs).toISOString(),
     times,
     stations
-  };
-}
-
-/**
- * 일 2회(08:00 아침판 / 18:00 저녁판 KST) 브리핑 회차 메타데이터 산출 (lib/share-status.js 규격 정렬)
- */
-function resolveBriefingEditionMeta(nowMs = Date.now()) {
-  const KST_OFF = 9 * 3600000;
-  const local = new Date(nowMs + KST_OFF);
-  const hour = local.getUTCHours();
-  const morning = hour >= 8 && hour < 18;
-  const slot = morning ? 'morning' : 'night';
-  if (hour < 8) local.setUTCDate(local.getUTCDate() - 1);
-  local.setUTCHours(morning ? 8 : 18, 0, 0, 0);
-  const startMs = local.getTime() - KST_OFF;
-  const nextMs = startMs + (morning ? 10 : 14) * 3600000;
-  const fmtIso = ms => new Date(ms + KST_OFF).toISOString().slice(0, 19) + '+09:00';
-  return {
-    editionId: `${local.toISOString().slice(0, 10)}-${slot}`,
-    slot,
-    collectFrom: fmtIso(startMs),
-    collectUntil: fmtIso(startMs + 3600000),
-    nextEditionAt: fmtIso(nextMs)
   };
 }
 
@@ -4570,11 +4637,10 @@ async function readEdgeCachedJson(pathWithQuery) {
 }
 
 /**
- * STEP 3: 일 2회(08:00 · 18:00 KST) 정시 채널과 호환되는 경량 라이브 브리핑 JSON
+ * 도로관측, 012 위험정보, 13개소 단기예보와 특보의 실시간 요약
  */
 async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
-  const edition = resolveBriefingEditionMeta(nowMs);
   const roadLine = getRoadLineCode(env);
   const [roadObsRes, roadRiskRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey(env)
@@ -4639,10 +4705,7 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
     mode: 'live-edge-cached',
     generatedAt: new Date(nowMs).toISOString(),
     generatedKst: isoKst(kst(nowMs)),
-    edition,
     corridor: '고속국도 제12호선 광주대구선 (고령지사 관할 함양IC 95.0k ~ 옥포JC 176.0k)',
-    shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
-    staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
     branchRoadRisk: branch ? {
       rangeLabel: branch.rangeLabel,
       maxIce: branch.maxIce,
@@ -4667,7 +4730,6 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
 async function buildDataHealthPayload(env, request, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
   const roadLine = getRoadLineCode(env);
-  const edition = resolveBriefingEditionMeta(nowMs);
 
   const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes] = await Promise.allSettled([
     getRoadKey(env)
@@ -4806,7 +4868,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       expectedRegions: 13,
       mixedGeneration: mixed,
       isFallback: isFb,
-      snapshotId: s12.sources?.snapshotId || null
+      snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
     };
   } else {
     short13Pipe = { status: 'critical', error: errMessage(short12Res.reason || '13개소 단기예보 미수신') };
@@ -4850,14 +4912,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       roadRisk012: roadRiskPipe,
       rwis: rwisPipe,
       shortTerm13: short13Pipe,
-      warnings: warningsPipe,
-      briefing: {
-        status: 'healthy',
-        ...edition,
-        shareStatusUrl: 'https://bionda.pages.dev/share/status.json',
-        staticBriefingUrl: 'https://bionda.pages.dev/api/briefing.json',
-        liveBriefingUrl: 'https://bionda.pages.dev/api/briefing'
-      }
+      warnings: warningsPipe
     }
   };
 }
@@ -5341,6 +5396,17 @@ export default {
         'X-Cache': mode,
         'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
       });
+    }
+
+    if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
+      const key = getServiceKey(env);
+      if (!key) return jsonResponse(request, env, 503, { ok: false, code: 'KEY_MISSING' });
+      try {
+        const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
+        return jsonResponse(request, env, 200, data, { 'Cache-Control': 'no-store' });
+      } catch {
+        return jsonResponse(request, env, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
+      }
     }
 
     // Check Edge Cache API (normalized radar key unless force / hard / refresh / refreshShort / refreshUltra / revalidate)
