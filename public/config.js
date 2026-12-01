@@ -9,7 +9,7 @@ import { readPageCache, writePageCache, clearPageCache } from './page-cache.js';
 
 export const DEFAULT_API_BASE = 'https://bionda.pages.dev';
 
-const API_BASE_STORAGE_KEY = 'weather-watch:api-base';
+export const API_BASE_STORAGE_KEY = 'weather-watch:api-base';
 const HEALTH_CACHE_KEY = 'weather-watch:cache:health:v1';
 
 export function sanitizeApiBase(raw) {

@@ -16,11 +16,15 @@ import {
 } from './page-cache.js';
 import { mountNetHealthMonitor, reportApiSuccess, reportApiFailure } from './net-health.js';
 import { mountTvGuard } from './tv-guard.js';
+import {
+  SHORT13_ROUTE_ORDER, forecastArea, freshAwsObservation, renderForecastObservation, watchAwsObservations
+} from './forecast-observations.js';
 
 const SETTINGS_KEY = 'weather-watch:settings:v2';
 const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
 export const HOURLY_LAST_GOOD_MAX_MS = 12 * 3600 * 1000; // 12시간: 직전 성공 스냅샷 0ms 즉시 표출 후 백그라운드 최신화
 const hourlyCacheScope = () => getApiBase() || '__same_origin__';
+const forecastRouteRank = new Map(SHORT13_ROUTE_ORDER.map((id, index) => [id, index + 1]));
 const CORRIDOR_WATCH_POINTS = [
   { name: '대구 달성군남부', lat: 35.697, lon: 128.447 },
   { name: '함양중부', lat: 35.566, lon: 127.774 },
@@ -40,6 +44,7 @@ let state = {
   mode: 'all',     // 'all' | 'pop' | 'temp' | 'pcp' | 'wind'
   sort: 'route',   // 'group' (고령·합천·거창·함양·달성) | 'route' (서->동)
   payload: null,
+  awsByRegion: new Map(),
   fromSnapshot: false,
   fromCache: false,
   fromLastGood: false,
@@ -48,6 +53,7 @@ let state = {
   lastLoadedAt: 0,
   selectedRegionId: null
 };
+let refreshHourlyAws;
 
 // Dark / Light Theme synced with 상황판 index.html
 function loadDarkMode() {
@@ -193,7 +199,8 @@ function summarizeRegionSlice(hours) {
 function orderedRegions() {
   const list = [...(state.payload?.regions || [])];
   if (state.sort === 'route') {
-    list.sort((a, b) => (a.routeOrder ?? 99) - (b.routeOrder ?? 99));
+    const rank = region => forecastRouteRank.get(region.id) ?? region.routeOrder ?? 99;
+    list.sort((a, b) => rank(a) - rank(b));
   }
   return list;
 }
@@ -365,6 +372,21 @@ function renderKPIs(regionsWithSlices) {
   ovPill.classList.toggle('has-hits', overlapRegions > 0);
 }
 
+function renderHourlyObservation(region) {
+  return renderForecastObservation(region, freshAwsObservation(state.awsByRegion.get(region.id)));
+}
+
+function updateHourlyObservations(rows) {
+  state.awsByRegion = rows;
+  const regions = new Map((state.payload?.regions || []).map(region => [region.id, region]));
+  for (const row of $('sheet').querySelectorAll('[data-region-id]')) {
+    const region = regions.get(row.dataset.regionId);
+    if (region) row.querySelector('.hr-geo-sub').innerHTML = renderHourlyObservation(region);
+  }
+  const selected = regions.get(state.selectedRegionId);
+  if (selected && $('detailDialog').open) $('dSubTag').innerHTML = renderHourlyObservation(selected);
+}
+
 function renderSheet() {
   const sheet = $('sheet');
   const regions = orderedRegions();
@@ -439,7 +461,7 @@ function renderSheet() {
     }
 
     html += `<div class="hr-datarow ${isGroupStart ? 'groupstart' : ''} ${allMissing ? 'is-missing-row' : ''}" tabindex="0" role="button" data-region-id="${esc(r.id)}" aria-label="${esc(r.county)} ${esc(r.name)} 1시간 상세예보 보기">`;
-    html += `<div class="hr-namecol"><span class="hr-groupbar" style="background:${esc(r.color)}"></span><div class="hr-geo"><div class="hr-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="hr-geo-sub">${esc(r.admin)} · ${state.sort === 'route' ? `노선 ${r.routeOrder}/${regions.length}` : `${esc(r.group)}권역`}</div></div></div>`;
+    html += `<div class="hr-namecol"><span class="hr-groupbar" style="background:${forecastArea(r).color}"></span><div class="hr-geo"><div class="hr-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="hr-geo-sub">${renderHourlyObservation(r)}</div></div></div>`;
     html += `<div class="hr-sumcol"><div class="hr-sum-top">${sumTopHtml}</div><div class="hr-sum-bot">${sumBotHtml}</div></div>`;
 
     for (let j = 0; j < headerHours.length; j++) {
@@ -510,7 +532,7 @@ function openRegionDetail(regionId) {
     ultra: region.sources?.ultra || state.payload?.sources?.ultraBase,
     vsrt10m: region.sources?.vsrt10m || state.payload?.sources?.vsrt10mBase
   });
-  $('dSubTag').textContent = `${region.admin} · ${region.group}권역 · 노선순 ${region.routeOrder}/${state.payload.regions.length}`;
+  $('dSubTag').innerHTML = renderHourlyObservation(region);
   $('dTitle').textContent = `${region.county} ${region.name}`;
   $('dMeta').textContent = `기상청 DFS 격자 (${region.grid.nx}, ${region.grid.ny}) · ${sharedText} · 단기 ${formatMdHm(region.sources?.short) || '-'} · 초단기 ${formatMdHm(effUltraIso) || '-'}`;
 
@@ -528,7 +550,7 @@ function openRegionDetail(regionId) {
     <div class="hr-mbox"><span>강수 시작 예상</span><strong>${sum.firstWetTime ? formatMdHm(sum.firstWetTime) : '강수 없음'}</strong></div>
     <div class="hr-mbox"><span>영하 진입 예상</span><strong>${sum.firstFreezingTime ? formatMdHm(sum.firstFreezingTime) : '영상 유지'}</strong></div>
     <div class="hr-mbox"><span>강수·영하 동시 겹침</span><strong>${sum.overlapHours > 0 ? `${sum.overlapHours}시간 (${formatHm(sum.firstOverlapTime)}~)` : '없음'}</strong></div>
-    <div class="hr-mbox"><span>최대 풍속 / 누적 강수</span><strong>${sum.maxWind} m/s · ${sum.totalRainMm} mm</strong></div>
+    <div class="hr-mbox"><span>최대 풍속 / 예보 누적 강수</span><strong>${sum.maxWind} m/s · ${sum.totalRainMm} mm</strong></div>
   `;
 
   // 기상청 날씨누리 short-term.do 형식 다행 상세표
@@ -1143,6 +1165,7 @@ function scheduleUltraPickupRefresh() {
 }
 
 function triggerSmartManualRefresh() {
+  refreshHourlyAws();
   clearTimeout(dwellRefreshTimer);
   dwellRefreshTimer = null;
   state.isRevalidating = false;
@@ -1235,12 +1258,14 @@ function bindEvents() {
   $('hourlyApiSaveBtn').addEventListener('click', () => {
     setApiBase($('hourlyApiInput').value.trim());
     clearPageCache(HOURLY_CACHE_KEY);
+    refreshHourlyAws();
     apiDlg.close();
     fetchShortTerm12Data(true);
   });
   $('hourlyApiResetBtn').addEventListener('click', () => {
     setApiBase('');
     clearPageCache(HOURLY_CACHE_KEY);
+    refreshHourlyAws();
     $('hourlyApiInput').value = getApiBase() || DEFAULT_API_BASE;
     apiDlg.close();
     fetchShortTerm12Data(true);
@@ -1325,6 +1350,7 @@ function restoreHourlyCacheAndBoot() {
 
 if (typeof document !== 'undefined') {
   bindEvents();
+  refreshHourlyAws = watchAwsObservations(updateHourlyObservations);
   mountNetHealthMonitor({ onRetry: () => triggerSmartManualRefresh() });
   mountTvGuard();
   restoreHourlyCacheAndBoot();

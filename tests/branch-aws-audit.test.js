@@ -51,6 +51,49 @@ test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점�
   assert.ok(stale.regions.every(r => r.obsDayRainMm === null && r.obsTemp === null));
 });
 
+test('두 예보 화면이 AWS 캐시를 공유하고 장애 중에도 관측시각과 자정 경계를 지킨다', async t => {
+  const { readPageCache } = await import('../public/page-cache.js');
+  const { freshAwsObservation, refreshAwsObservations } = await import('../public/forecast-observations.js');
+  const cacheKey = 'weather-watch:cache:rwis-aws:v1';
+  const scope = '__same_origin__';
+  const storage = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+
+  const obs = { id: 'hamyang', obsTimeKst: '2026-12-01T23:48:00+09:00', obsTemp: 8.5, obsDayRainMm: 1.2 };
+  let now = Date.parse('2026-12-01T23:50:00+09:00');
+  let calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, '/api/short-term-12?view=aws');
+    calls++;
+    if (calls === 1) return Response.json({ ok: true, kind: 'aws-observations', regions: [obs] });
+    return new Response(null, { status: 502 });
+  });
+  await Promise.all([refreshAwsObservations(), refreshAwsObservations()]);
+  assert.equal(calls, 1);
+  const otherPage = await import('../public/forecast-observations.js?other-page');
+  await otherPage.refreshAwsObservations();
+  assert.equal(calls, 1);
+
+  now += 5 * 60000;
+  await otherPage.refreshAwsObservations();
+  await refreshAwsObservations();
+  assert.equal(calls, 2);
+  const cached = readPageCache(cacheKey, { expectedScope: scope }).entry.data.regions[0];
+  assert.deepEqual(cached, obs);
+  assert.equal(freshAwsObservation(cached, now), cached);
+  assert.equal(freshAwsObservation(cached, Date.parse('2026-12-02T00:00:00+09:00')), null);
+  assert.equal(freshAwsObservation({ ...obs, obsTimeKst: '2026-12-01T18:00:00+09:00' }, Date.parse('2026-12-01T18:15:00+09:00')), null);
+});
+
 test('도로관측 카드는 12시간 안의 최고·최저와 비·눈 시점을 요약한다', async () => {
   const { summarizeShortRegion12h } = await import('../public/rwis-data.js');
   const hours = Array.from({ length: 13 }, (_, offset) => ({ offset, hourKst: offset + 7, sky: '1', temp: 8 }));

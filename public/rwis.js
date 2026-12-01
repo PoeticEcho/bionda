@@ -26,6 +26,9 @@ import {
 import { mountTvGuard } from './tv-guard.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 import {
+  forecastArea, formatAwsSource, freshAwsObservation, renderForecastObservation, watchAwsObservations
+} from './forecast-observations.js';
+import {
   RWIS_MASTER,
   RWIS_ROUTE_GEO,
   LEVEL_NAME,
@@ -52,14 +55,12 @@ import {
 } from './rwis-data.js';
 
 const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v1';
-const AWS_CACHE_KEY = 'weather-watch:cache:rwis-aws:v1';
 const RWIS_UI_KEY = 'weather-watch:rwis-ui:v1';
 const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
 const OVERVIEW_CACHE_KEY = 'weather-watch:cache:overview:v2';
 const WARN_HISTORY_KEY = 'weather-watch:rwis-warn-history:v1';
 const CCTV_CLIENT_TTL_MS = 15 * 60 * 1000; // 서버 /api/cctv 15분 캐시와 정렬 (5분 루프 중복 호출 절감)
 const ROAD_TREND_CLIENT_TTL_MS = 10 * 60 * 1000; // 서버 /api/road-obs-trend 10분 Edge 캐시와 정렬
-const AWS_MAX_AGE_MS = 15 * 60000;
 const rwisCacheScope = () => getApiBase() || '__same_origin__';
 
 const $ = id => document.getElementById(id);
@@ -1015,23 +1016,6 @@ function renderZoneCards(enriched) {
 const SHORT13_ROAD_LABELS = {
   hamyang: '함양IC', seongsan: '동고령IC', gajo: '가조IC', yaro: '해인사IC', okpo: '옥포JC'
 };
-const SHORT6_AREA_LABELS = {
-  hamyang: '함양', jigok: '함양', sudong: '함양',
-  namsang: '거창', geochang: '거창', namha: '거창', gajo: '가조',
-  gaya: '해인사', yaro: '해인사', ssangnim: '고령', daegaya: '고령',
-  seongsan: '동고령', okpo: '대구'
-};
-
-function getFreshAwsObservation(regionId, nowMs) {
-  const obs = state.awsByRegion.get(regionId);
-  const obsMs = Date.parse(obs?.obsTimeKst);
-  const localDay = ms => Math.floor((ms + 9 * 3600000) / 86400000);
-  return obsMs <= nowMs && nowMs - obsMs < AWS_MAX_AGE_MS && localDay(obsMs) === localDay(nowMs) ? obs : null;
-}
-
-function formatAwsSource(obs) {
-  return obs ? `AWS ${obs.obsStnName} · ${obs.obsTimeKst.slice(11, 16)} KST` : '';
-}
 
 function formatObservedRain(mm) {
   if (!Number.isFinite(mm)) return '—';
@@ -1148,8 +1132,9 @@ function renderSidePanel(enriched) {
       s13Grid.innerHTML = enriched.short13List.map(r => {
         const cls = r.firstOverlap ? 'is-overlap' : r.firstFreeze ? 'is-freeze' : r.firstWet ? 'is-wet' : '';
         const tempCls = r.minTemp !== null && r.minTemp <= 0 ? 'is-subzero' : '';
-        const place = SHORT13_ROAD_LABELS[r.id] || r.group;
-        const obs = getFreshAwsObservation(r.id, now);
+        const area = forecastArea(r);
+        const place = SHORT13_ROAD_LABELS[r.id] || area.label;
+        const obs = freshAwsObservation(state.awsByRegion.get(r.id), now);
         const hasObservedTemp = Number.isFinite(obs?.obsTemp);
         const current = hasObservedTemp ? `현재 ${obs.obsTemp.toFixed(1)}°C` : '현재 —';
         const high = Number.isFinite(r.maxTemp) ? `${r.maxTemp.toFixed(0)}°C` : '—';
@@ -1169,7 +1154,7 @@ function renderSidePanel(enriched) {
         return `
           <div class="rwis-s13-card ${cls}">
             <div class="s13-top">
-              <span class="s13-place"><span class="s13-name">${esc(r.name)}</span> <span class="s13-grp">${esc(place)}</span></span>
+              <span class="s13-place"><span class="s13-cbar" style="background:${area.color}"></span><span class="s13-name">${esc(r.name)}</span> <span class="s13-grp">${esc(place)}</span></span>
               <span class="s13-current" title="${hasObservedTemp ? esc(station) : '기상청 AWS 최신 기온 관측값 없음'}">${esc(current)}</span>
               <span class="s13-temps ${tempCls}" title="향후 12시간 예보 최고·최저">(최고 ${high} / 최저 ${low})</span>
             </div>
@@ -1267,13 +1252,8 @@ function renderShort6Tab(enriched = null) {
 
   for (const row of rows) {
     const { region: r, cells6, sum24 } = row;
-    const obs = getFreshAwsObservation(r.id, now);
-    const source = formatAwsSource(obs);
-    const area = SHORT6_AREA_LABELS[r.id] || r.group || r.county;
-    const temperature = Number.isFinite(obs?.obsTemp) ? `${obs.obsTemp.toFixed(1)}°` : '—';
-    const rain = obs?.obsDayRainMm;
-    const rainHtml = Number.isFinite(rain) && rain >= 0.1
-      ? `<span class="s6-current-rain" title="일누적 강수량 · ${esc(source)}" aria-label="일누적 강수량 ${rain.toFixed(1)} mm">💧${rain.toFixed(1)}mm</span>` : '';
+    const obs = freshAwsObservation(state.awsByRegion.get(r.id), now);
+    const observation = renderForecastObservation(r, obs, { tempClass: 's6-current-temp', rainClass: 's6-current-rain' });
     const wetTxt = sum24.firstWetTime ? `강수 ${fmtHm(sum24.firstWetTime)}` : '무강수';
     const frzTxt = sum24.firstFreezingTime ? `영하 ${fmtHm(sum24.firstFreezingTime)}↓` : '영상';
     const rangeTxt = sum24.minTemp !== null ? `${sum24.minTemp}~${sum24.maxTemp}°` : '—';
@@ -1282,7 +1262,7 @@ function renderShort6Tab(enriched = null) {
       : `<span class="s6-tag-dry">최대 ${sum24.maxPop}%</span>`;
 
     html += `<a class="rwis-s6-row" href="./hourly.html" title="${esc(r.county)} ${esc(r.name)} 1시간 상세 시간표 보기">`;
-    html += `<div class="s6-name"><span class="s6-cbar" style="background:${esc(r.color || '#38dbf8')}"></span><div class="s6-geo"><div class="s6-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="s6-geo-sub"><span>${esc(area)}</span><span class="s6-current-temp" title="${esc(source || '기상청 AWS 최신 기온 관측값 없음')}">현재 ${temperature}</span>${rainHtml}</div></div></div>`;
+    html += `<div class="s6-name"><span class="s6-cbar" style="background:${forecastArea(r).color}"></span><div class="s6-geo"><div class="s6-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="s6-geo-sub">${observation}</div></div></div>`;
     html += `<div class="s6-sum"><div class="s6-sum-line"><span class="${sum24.wetHours > 0 ? 's6-tag-wet' : 's6-tag-dry'}">${esc(wetTxt)}</span><span class="${sum24.freezingHours > 0 ? 's6-tag-frz' : 's6-tag-dry'}">${esc(frzTxt)}</span></div><div class="s6-sum-line"><span style="color:#dbeafe;">${esc(rangeTxt)}</span>${botRight}</div></div>`;
 
     for (let j = 0; j < headerHours.length; j++) {
@@ -1773,10 +1753,6 @@ function countCompleteShort13Regions(payload = state.shortTerm13) {
 
 function hydrateFromCache() {
   const scope = rwisCacheScope();
-  const awsHit = readPageCache(AWS_CACHE_KEY, { expectedScope: scope, maxStaleMs: AWS_MAX_AGE_MS });
-  if (Array.isArray(awsHit?.entry.data)) {
-    state.awsByRegion = new Map(awsHit.entry.data.map(obs => [obs.id, obs]));
-  }
   const rwisHit = readPageCache(RWIS_CACHE_KEY, { expectedScope: scope });
   if (rwisHit?.entry?.data) {
     const d = rwisHit.entry.data;
@@ -1857,30 +1833,6 @@ async function fetchJsonSafe(path, timeoutMs = 11000, retries = 1) {
     }
   }
   throw lastErr || new Error('API fetch failed');
-}
-
-let awsInFlight = null;
-function loadAwsObservations() {
-  if (awsInFlight) return awsInFlight;
-  awsInFlight = fetchJsonSafe('/api/short-term-12?view=aws', 15000, 0)
-    .then(value => {
-      if (value?.kind !== 'aws-observations' || !Array.isArray(value.regions)) return;
-      const now = Date.now();
-      for (const obs of value.regions) {
-        const current = getFreshAwsObservation(obs.id, now);
-        if (!current || Date.parse(obs.obsTimeKst) >= Date.parse(current.obsTimeKst)) {
-          state.awsByRegion.set(obs.id, obs);
-        }
-      }
-      const fresh = Array.from(state.awsByRegion.keys(), id => getFreshAwsObservation(id, now)).filter(Boolean);
-      if (fresh.length) writePageCache(AWS_CACHE_KEY, { scope: rwisCacheScope(), data: fresh });
-    })
-    .catch(() => {})
-    .finally(() => {
-      awsInFlight = null;
-      renderSidePanel(getEnriched());
-    });
-  return awsInFlight;
 }
 
 function buildFiveCountyWarningsQuery() {
@@ -2032,7 +1984,6 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
         syncBranchIceAlertModal();
       }),
       roadObsTask,
-      loadAwsObservations(),
       ...(needTrend ? [
         // P2.5: 6시간 노면·기온 추세 스파크라인 — 실시간 road-obs 완료 직후 출발하여 KMA 연결 경합 방지 및 최신 슬롯 캐시 재사용!
         roadObsTask.finally(() => {
@@ -2569,6 +2520,10 @@ $('rwisBurnInBtn')?.addEventListener('click', () => {
   tvGuard?.toggle();
 });
 
+watchAwsObservations(rows => {
+  state.awsByRegion = rows;
+  if (state.shortTerm13) renderSidePanel(getEnriched());
+});
 const policy = hydrateFromCache();
 if (!state.rwisStatus && !state.roadStations.length) {
   renderAll();
@@ -2576,7 +2531,6 @@ if (!state.rwisStatus && !state.roadStations.length) {
 if (policy.shouldFetchNow) {
   loadAllData({ force: false, silent: state.fromCache });
 } else {
-  loadAwsObservations();
   if (policy.backgroundDwellDelayMs != null) {
     state.dwellTimer = setTimeout(() => {
       if (!document.hidden) loadAllData({ force: false, silent: true });

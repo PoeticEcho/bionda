@@ -1,6 +1,6 @@
 /* 관심 읍면동 1시간 단기예보 상황판 전용 스타일 (styles.css 라이트/다크 토큰과 완전 통합) */
 :root {
-  --hr-label: 154px;
+  --hr-label: 180px;
   --hr-sum: 140px;
   --hr-cols: 24;
   --hr-min-col: 58px;
@@ -414,11 +414,21 @@ body.dark-mode .hr-datarow.groupstart {
   text-overflow: ellipsis;
 }
 .hr-geo-sub {
-  font-size: 9.8px;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
   color: var(--muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+.forecast-aws-temp,
+.forecast-aws-rain {
+  color: #075985;
+  font-variant-numeric: tabular-nums;
+}
+body.dark-mode :is(.forecast-aws-temp, .forecast-aws-rain) {
+  color: #7dd3fc;
 }
 
 .hr-sumcol {
@@ -938,7 +948,7 @@ body.dark-mode .hr-link-btn.is-primary {
 
 @media (max-width: 640px) {
   :root {
-    --hr-label: 106px;
+    --hr-label: 170px;
     --hr-sum: 84px;
     --hr-min-col: 58px;
   }
@@ -947,6 +957,8 @@ body.dark-mode .hr-link-btn.is-primary {
   .hr-title { font-size: 15.5px; }
   .hr-toolbar { padding: 7px 9px; gap: 6px; }
   .hr-geo-main { font-size: 11px; }
+  .hr-namecol { gap: 5px; padding-inline: 5px; }
+  .hr-geo-sub { font-size: 10.5px; gap: 4px; }
   .hr-sumcol { padding: 3px 5px; }
   .hr-sum-top, .hr-sum-bot { font-size: 9px; }
   .hr-modal-boxes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
