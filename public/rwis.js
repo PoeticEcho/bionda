@@ -1016,6 +1016,23 @@ function renderZoneCards(enriched) {
 const SHORT13_ROAD_LABELS = {
   hamyang: '함양IC', seongsan: '동고령IC', gajo: '가조IC', yaro: '해인사IC', okpo: '옥포JC'
 };
+const SHORT6_AREA_LABELS = {
+  hamyang: '함양', jigok: '함양', sudong: '함양',
+  namsang: '거창', geochang: '거창', namha: '거창', gajo: '가조',
+  gaya: '해인사', yaro: '해인사', ssangnim: '고령', daegaya: '고령',
+  seongsan: '동고령', okpo: '대구'
+};
+
+function getFreshAwsObservation(regionId, nowMs) {
+  const obs = state.awsByRegion.get(regionId);
+  const obsMs = Date.parse(obs?.obsTimeKst);
+  const localDay = ms => Math.floor((ms + 9 * 3600000) / 86400000);
+  return obsMs <= nowMs && nowMs - obsMs < 15 * 60000 && localDay(obsMs) === localDay(nowMs) ? obs : null;
+}
+
+function formatAwsSource(obs) {
+  return obs ? `AWS ${obs.obsStnName} · ${obs.obsTimeKst.slice(11, 16)} KST` : '';
+}
 
 function formatObservedRain(mm) {
   if (!Number.isFinite(mm)) return '—';
@@ -1128,29 +1145,25 @@ function renderSidePanel(enriched) {
       s13Grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7c9dbe;padding:14px;">13개소 단기예보 수신 중…</div>';
     } else {
       const now = Date.now();
-      const localDay = ms => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
-      const today = localDay(now);
       const precipitationIcon = renderKmaIconSvg({ pty: '2' }, 16);
       s13Grid.innerHTML = enriched.short13List.map(r => {
         const cls = r.firstOverlap ? 'is-overlap' : r.firstFreeze ? 'is-freeze' : r.firstWet ? 'is-wet' : '';
         const tempCls = r.minTemp !== null && r.minTemp <= 0 ? 'is-subzero' : '';
         const place = SHORT13_ROAD_LABELS[r.id] || r.group;
-        const obs = state.awsByRegion.get(r.id);
-        const obsMs = Date.parse(obs?.obsTimeKst);
-        const fresh = Number.isFinite(obsMs) && obsMs <= now && now - obsMs < 15 * 60000 && localDay(obsMs) === today;
-        const hasObservedTemp = fresh && Number.isFinite(obs.obsTemp);
+        const obs = getFreshAwsObservation(r.id, now);
+        const hasObservedTemp = Number.isFinite(obs?.obsTemp);
         const current = hasObservedTemp ? `현재 ${obs.obsTemp.toFixed(1)}°C` : '현재 —';
         const high = Number.isFinite(r.maxTemp) ? `${r.maxTemp.toFixed(0)}°C` : '—';
         const low = Number.isFinite(r.minTemp) ? `${r.minTemp.toFixed(0)}°C` : '—';
-        const rainDetected = fresh ? obs.obsRainDetected : null;
+        const rainDetected = obs?.obsRainDetected;
         const observedDry = rainDetected === false && (!r.currentWeather || r.currentHour?.wet);
         const weatherLabel = rainDetected === true ? '강수' : observedDry ? '무강수' : r.currentWeather;
         const weatherIcon = rainDetected === true ? precipitationIcon : !observedDry && weatherLabel
           ? renderKmaIconSvg(r.currentHour, 16) : '';
         const weatherSource = rainDetected === true || observedDry ? 'AWS 강수 감지 센서' : '기상청 시간별 예보';
         const showRain = rainDetected === true && obs.obsRain15mMm >= 0.1;
-        const rain = fresh ? obs.obsDayRainMm : null;
-        const station = fresh ? `AWS ${obs.obsStnName} · ${obs.obsTimeKst.slice(11, 16)} KST` : '';
+        const rain = obs?.obsDayRainMm;
+        const station = formatAwsSource(obs);
         const future = r.precipEvents.length
           ? `12h ${r.precipEvents.map(event => Number.isFinite(event.hour) ? `${event.hour}시 ${event.type}` : event.type).join(' · ')}`
           : r.drySky ? `12h ${r.drySky}·무강수` : '12h 예보 일부 수신';
@@ -1237,7 +1250,8 @@ function renderShort6Tab(enriched = null) {
     return;
   }
 
-  const nowKstH = new Date(Date.now() + 9 * 3600000).getUTCHours();
+  const now = Date.now();
+  const nowKstH = new Date(now + 9 * 3600000).getUTCHours();
   const fmtHm = iso => (iso ? String(iso).slice(11, 16) : '');
 
   let html = '<div class="rwis-s6-head">';
@@ -1253,7 +1267,14 @@ function renderShort6Tab(enriched = null) {
   html += '</div>';
 
   for (const row of rows) {
-    const { region: r, routeIndex, cells6, sum24 } = row;
+    const { region: r, cells6, sum24 } = row;
+    const obs = getFreshAwsObservation(r.id, now);
+    const source = formatAwsSource(obs);
+    const area = SHORT6_AREA_LABELS[r.id] || r.group || r.county;
+    const temperature = Number.isFinite(obs?.obsTemp) ? `${obs.obsTemp.toFixed(1)}°` : '—';
+    const rain = obs?.obsDayRainMm;
+    const rainHtml = Number.isFinite(rain) && rain >= 0.1
+      ? `<span class="s6-current-rain" title="일누적 강수량 · ${esc(source)}" aria-label="일누적 강수량 ${rain.toFixed(1)} mm">💧${rain.toFixed(1)}mm</span>` : '';
     const wetTxt = sum24.firstWetTime ? `강수 ${fmtHm(sum24.firstWetTime)}` : '무강수';
     const frzTxt = sum24.firstFreezingTime ? `영하 ${fmtHm(sum24.firstFreezingTime)}↓` : '영상';
     const rangeTxt = sum24.minTemp !== null ? `${sum24.minTemp}~${sum24.maxTemp}°` : '—';
@@ -1262,7 +1283,7 @@ function renderShort6Tab(enriched = null) {
       : `<span class="s6-tag-dry">최대 ${sum24.maxPop}%</span>`;
 
     html += `<a class="rwis-s6-row" href="./hourly.html" title="${esc(r.county)} ${esc(r.name)} 1시간 상세 시간표 보기">`;
-    html += `<div class="s6-name"><span class="s6-cbar" style="background:${esc(r.color || '#38dbf8')}"></span><div class="s6-geo"><div class="s6-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="s6-geo-sub">${esc(r.admin)} · ${routeIndex}/${rows.length}</div></div></div>`;
+    html += `<div class="s6-name"><span class="s6-cbar" style="background:${esc(r.color || '#38dbf8')}"></span><div class="s6-geo"><div class="s6-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="s6-geo-sub"><span>${esc(area)}</span><span class="s6-current-temp" title="${esc(source || '기상청 AWS 최신 기온 관측값 없음')}">현재 ${temperature}</span>${rainHtml}</div></div></div>`;
     html += `<div class="s6-sum"><div class="s6-sum-line"><span class="${sum24.wetHours > 0 ? 's6-tag-wet' : 's6-tag-dry'}">${esc(wetTxt)}</span><span class="${sum24.freezingHours > 0 ? 's6-tag-frz' : 's6-tag-dry'}">${esc(frzTxt)}</span></div><div class="s6-sum-line"><span style="color:#dbeafe;">${esc(rangeTxt)}</span>${botRight}</div></div>`;
 
     for (let j = 0; j < headerHours.length; j++) {
