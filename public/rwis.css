@@ -794,6 +794,7 @@ body.rwis-page .top-header {
 .s6-tag-frz { color: #a5b4fc; font-weight: 900; }
 .s6-tag-ovl { color: #fb7185; font-weight: 900; }
 .s6-tag-dry { color: #82a0be; }
+.s6-range-temp { color: #dbeafe; }
 .s6-cell {
   border-left: 1px solid rgba(31, 53, 80, 0.55);
   padding: 3px 2px;
@@ -1404,6 +1405,53 @@ body.rwis-page .top-header {
     scrollbar-color: rgba(125, 165, 204, 0.28) transparent;
   }
   .rwis-side-body > * { flex: none; }
+
+  /* 우측 기본 탭(6H 단기예보): 특이사항 속보 높이에 반응하여 13개 읍·면·동 셀이 패널 하단까지 1/13 균등 비례로 가득 차도록 동적 신축 */
+  .rwis-short6-body {
+    overflow-y: hidden;
+  }
+  .rwis-short6-body > .rwis-bulletin-box {
+    flex: 0 0 auto;
+    max-height: 28%;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .rwis-short6-body > .rwis-short6-wrap {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .rwis-short6-wrap > .rwis-sec-head {
+    flex: 0 0 auto;
+  }
+  .rwis-short6-wrap > .rwis-s6-matrix {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .rwis-s6-matrix > .rwis-s6-head {
+    flex: 0 0 auto;
+  }
+  .rwis-s6-matrix > .rwis-s6-row {
+    flex: 1 1 0;
+    min-height: 31px;
+  }
+  .rwis-s6-matrix > .rwis-s6-row .s6-cbar {
+    align-self: stretch;
+    height: auto;
+    min-height: 20px;
+    margin: 2px 0;
+  }
+  .rwis-s6-matrix > .rwis-s6-loading {
+    flex: 1 1 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
 }
 
 /* 주소창·북마크바가 있는 일반 최대화 창(높이 860~990px)에서도 노선도 공간과 우측 13개 행이 여유롭게 한 화면에 들어오도록 미세 조율 */
@@ -1649,6 +1697,7 @@ body.rwis-page:not(.dark-mode) .s6-current-temp,
 body.rwis-page:not(.dark-mode) .s6-current-rain { color: #0369a1; }
 body.rwis-page:not(.dark-mode) .s6-sum { border-left-color: #dde8e5; }
 body.rwis-page:not(.dark-mode) .s6-tag-dry { color: #496b6e; }
+body.rwis-page:not(.dark-mode) .s6-range-temp { color: #0f292c; font-weight: 800; }
 body.rwis-page:not(.dark-mode) .s6-tag-wet { color: #0284c7; }
 body.rwis-page:not(.dark-mode) .s6-tag-frz { color: #4338ca; }
 body.rwis-page:not(.dark-mode) .s6-tag-ovl { color: #be123c; }

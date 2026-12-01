@@ -1360,7 +1360,7 @@ function renderShort6Tab(enriched = null) {
 
     html += `<a class="rwis-s6-row" href="./hourly.html" title="${esc(r.county)} ${esc(r.name)} 1시간 상세 시간표 보기">`;
     html += `<div class="s6-name"><span class="s6-cbar" style="background:${forecastArea(r).color}"></span><div class="s6-geo"><div class="s6-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="s6-geo-sub">${observation}</div></div></div>`;
-    html += `<div class="s6-sum"><div class="s6-sum-line"><span class="${sum24.wetHours > 0 ? 's6-tag-wet' : 's6-tag-dry'}">${esc(wetTxt)}</span><span class="${sum24.freezingHours > 0 ? 's6-tag-frz' : 's6-tag-dry'}">${esc(frzTxt)}</span></div><div class="s6-sum-line"><span style="color:#dbeafe;">${esc(rangeTxt)}</span>${botRight}</div></div>`;
+    html += `<div class="s6-sum"><div class="s6-sum-line"><span class="${sum24.wetHours > 0 ? 's6-tag-wet' : 's6-tag-dry'}">${esc(wetTxt)}</span><span class="${sum24.freezingHours > 0 ? 's6-tag-frz' : 's6-tag-dry'}">${esc(frzTxt)}</span></div><div class="s6-sum-line"><span class="s6-range-temp">${esc(rangeTxt)}</span>${botRight}</div></div>`;
 
     for (let j = 0; j < headerHours.length; j++) {
       const h = cells6[j];
