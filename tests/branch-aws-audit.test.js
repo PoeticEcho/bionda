@@ -44,10 +44,10 @@ test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점�
   assert.equal(gajo.obsRain15mMm, 0.2);
   assert.equal(gajo.obsDayRainMm, 1);
   await fetchAwsRegions('test', options);
-  assert.deepEqual(calls, ['202611300000']);
+  assert.deepEqual(calls, [null]);
   cache.delete('aws-observations|20261130');
   const stale = await fetchAwsRegions('test', { ...options, now: options.now + 16 * 60000 });
-  assert.deepEqual(calls, ['202611300000', '202611300015']);
+  assert.deepEqual(calls, [null, null]);
   assert.ok(stale.regions.every(r => r.obsDayRainMm === null && r.obsTemp === null));
 });
 

@@ -126,7 +126,7 @@ body.rwis-page .top-header {
 .rwis-map-heading {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 2px 8px;
   flex-wrap: wrap;
 }
 .rwis-map-heading h1 {
@@ -191,6 +191,11 @@ body.rwis-page .top-header {
   border-color: #2dd4bf;
   color: #ccfbf1;
 }
+#rwisDirectionBtn {
+  min-width: 68px;
+  background: #1d4e78;
+  border-color: #3a678b;
+}
 
 .rwis-map-stage {
   position: relative;
@@ -252,10 +257,10 @@ body.rwis-page .top-header {
 .rwis-zone-card.lv-3 { border-color: rgba(244, 63, 94, 0.85); background: rgba(74, 14, 29, 0.45); }
 
 .rzc-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1px 6px;
 }
 .rzc-name {
   font-size: clamp(14px, 0.92vw, 17px);
@@ -265,10 +270,10 @@ body.rwis-page .top-header {
   line-height: 1.2;
 }
 .rzc-county {
+  grid-column: 1 / -1;
   font-size: 11.5px;
   font-weight: 700;
   color: #88a9cb;
-  margin-top: 1px;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1295,8 +1300,6 @@ body.rwis-page .top-header {
   #rwisBurnInBtn, #rwisTvBtn, #rwisPngBtn { display: none; }
 }
 
-.rwis-zones-title { margin: 0; font-size: 1rem; }
-
 /* Fit the TV dashboard to the fullscreen viewport while keeping the map proportional. */
 @media (min-width: 1321px) {
   :root:fullscreen body.rwis-page {
@@ -1327,7 +1330,7 @@ body.rwis-page .top-header {
     flex-direction: column;
     min-height: 0;
   }
-  :root:fullscreen :is(.rwis-map-toolbar, .rwis-zones-title, .rwis-zones-grid, .rwis-kpi-strip, .rwis-side-tabs) {
+  :root:fullscreen :is(.rwis-map-toolbar, .rwis-zones-grid, .rwis-kpi-strip, .rwis-side-tabs) {
     flex: none;
   }
   :root:fullscreen .rwis-main-col > .rwis-panel,
@@ -1340,4 +1343,9 @@ body.rwis-page .top-header {
     overflow-y: auto;
   }
   :root:fullscreen .rwis-side-body > * { flex: none; }
+}
+
+@media (min-width: 1700px) {
+  :root:fullscreen .s6-geo-main { font-size: 14px; }
+  :root:fullscreen .s6-geo-sub { font-size: 11.5px; }
 }
