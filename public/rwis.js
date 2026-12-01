@@ -1137,8 +1137,7 @@ function renderSidePanel(enriched) {
         const obsMs = Date.parse(obs?.obsTimeKst);
         const fresh = Number.isFinite(obsMs) && obsMs <= now && now - obsMs < 15 * 60000 && localDay(obsMs) === today;
         const hasObservedTemp = fresh && Number.isFinite(obs.obsTemp);
-        const current = hasObservedTemp ? `현재 ${obs.obsTemp.toFixed(1)}°C`
-          : Number.isFinite(r.curTemp) ? `예보 ${r.curTemp.toFixed(1)}°C` : '현재 —';
+        const current = hasObservedTemp ? `현재 ${obs.obsTemp.toFixed(1)}°C` : '현재 —';
         const high = Number.isFinite(r.maxTemp) ? `${r.maxTemp.toFixed(0)}°C` : '—';
         const low = Number.isFinite(r.minTemp) ? `${r.minTemp.toFixed(0)}°C` : '—';
         const rainDetected = fresh ? obs.obsRainDetected : null;
@@ -1157,7 +1156,7 @@ function renderSidePanel(enriched) {
           <div class="rwis-s13-card ${cls}">
             <div class="s13-top">
               <span class="s13-place"><span class="s13-name">${esc(r.name)}</span> <span class="s13-grp">${esc(place)}</span></span>
-              <span class="s13-current" title="${hasObservedTemp ? esc(station) : '기상청 시간별 예보'}">${esc(current)}</span>
+              <span class="s13-current" title="${hasObservedTemp ? esc(station) : '기상청 AWS 최신 기온 관측값 없음'}">${esc(current)}</span>
               <span class="s13-temps ${tempCls}" title="향후 12시간 예보 최고·최저">(최고 ${high} / 최저 ${low})</span>
             </div>
             <div class="s13-bottom">
