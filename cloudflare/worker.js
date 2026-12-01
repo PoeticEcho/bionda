@@ -1556,9 +1556,26 @@ export default {
     if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
       const key = getServiceKey(env);
       if (!key) return jsonResponse(request, env, 503, { ok: false, code: 'KEY_MISSING' });
+      const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
+        || requestUrl.searchParams.get('refresh') === '1'
+        || requestUrl.searchParams.get('hard') === '1';
+      const awsCacheReq = new Request('https://bionda-edge-cache.internal/api/short-term-12?view=aws', { method: 'GET' });
+      if (!bypassAwsEdge) {
+        const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
+        if (awsEdgeHit) return awsEdgeHit;
+      }
       try {
         const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
-        return jsonResponse(request, env, 200, data, { 'Cache-Control': 'no-store' });
+        const hasValidAws = data?.ok !== false
+          && Array.isArray(data?.regions)
+          && data.regions.some(r => Boolean(r?.obsTimeKst));
+        const res = jsonResponse(request, env, 200, data, {
+          'Cache-Control': hasValidAws
+            ? 'public, max-age=0, s-maxage=90'
+            : 'no-store'
+        });
+        if (hasValidAws) putEdgeCache(ctx, awsCacheReq, res);
+        return res;
       } catch {
         return jsonResponse(request, env, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
       }

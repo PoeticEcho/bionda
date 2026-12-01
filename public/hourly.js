@@ -69,7 +69,7 @@ function loadDarkMode() {
 function applyDarkMode(on, persist = false) {
   document.body.classList.toggle('dark-mode', !!on);
   const lbl = $('themeToggleLabel');
-  if (lbl) lbl.textContent = on ? '라이트모드' : '다크모드';
+  if (lbl) lbl.textContent = on ? '주간모드' : '야간모드';
   if (persist) {
     try {
       const prev = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {};
@@ -791,6 +791,7 @@ let hourlyCooldownTickTimer = null;
 let lastLoadedHourKst = null;
 let topOfHourTimer = null;
 let ultraPickupTimer = null;
+let shortPickupTimer = null;
 let dwellRefreshTimer = null;
 let lastGoodRevalidateTimer = null;
 
@@ -909,10 +910,17 @@ export function alignClientHourlyPayload(payload, nowMs = Date.now()) {
 }
 
 function buildBackgroundHourlyOpts(sources, nowMs = Date.now()) {
-  const due = sources ? isUltraUpdateDue(sources, nowMs) : false;
-  return due
-    ? { ...computeManualRefreshFlags(sources, nowMs), silent: !!state.payload }
-    : { force: false, silent: !!state.payload };
+  const shortDue = sources ? isShortUpdateDue(sources, nowMs) : false;
+  const ultraDue = sources ? isUltraUpdateDue(sources, nowMs) : false;
+  if (shortDue || ultraDue) {
+    return {
+      force: true,
+      refreshShort: shortDue,
+      refreshUltra: ultraDue,
+      silent: !!state.payload
+    };
+  }
+  return { force: false, silent: !!state.payload };
 }
 
 function scheduleHourlyDwellRefresh(delayMs) {
@@ -921,14 +929,36 @@ function scheduleHourlyDwellRefresh(delayMs) {
   if (!Number.isFinite(delayMs) || delayMs === null) return;
   dwellRefreshTimer = setTimeout(() => {
     dwellRefreshTimer = null;
-    if (typeof document !== 'undefined' && document.hidden) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     fetchShortTerm12Data(buildBackgroundHourlyOpts(state.payload?.sources, Date.now()));
   }, Math.max(5000, delayMs));
 }
 
+export function expectedLatestShortBaseMs(nowMs = Date.now(), readyDelaySec = 675) {
+  const k = new Date(nowMs + 9 * 3600000 - readyDelaySec * 1000);
+  const slots = [2, 5, 8, 11, 14, 17, 20, 23];
+  const curH = k.getUTCHours();
+  let pickedH = -1;
+  for (const s of slots) {
+    if (s <= curH) pickedH = s;
+  }
+  const baseDay = new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate()));
+  if (pickedH < 0) {
+    baseDay.setUTCDate(baseDay.getUTCDate() - 1);
+    pickedH = 23;
+  }
+  return baseDay.getTime() + (pickedH - 9) * 3600000;
+}
+
+export function isShortUpdateDue(sources = {}, nowMs = Date.now()) {
+  const shortMs = Date.parse(sources?.shortBase || '');
+  if (!Number.isFinite(shortMs)) return true;
+  return shortMs < expectedLatestShortBaseMs(nowMs);
+}
+
 /**
  * 상단 [새로고침] 버튼 클릭 시 사용자 지정 강제 재조회 규칙:
- * - 단기예보: 기존 기준시각(shortBase)으로부터 3시간(180분) 이상 경과 시 강제 갱신
+ * - 단기예보: 새 발표 회차(+11분) 도래 또는 기준시각으로부터 3시간 이상 경과 시 강제 갱신
  * - 초단기예보: 기존 기준시각(ultraBase)으로부터 10분 초과 경과 시 강제 갱신
  */
 export function computeManualRefreshFlags(sources = {}, nowMs = Date.now()) {
@@ -936,7 +966,7 @@ export function computeManualRefreshFlags(sources = {}, nowMs = Date.now()) {
   const ultraMs = Date.parse(sources?.ultraBase || '');
   return {
     force: true,
-    refreshShort: !Number.isFinite(shortMs) || (nowMs - shortMs) >= 3 * 3600000,
+    refreshShort: !Number.isFinite(shortMs) || (nowMs - shortMs) >= 3 * 3600000 || isShortUpdateDue(sources, nowMs),
     refreshUltra: !Number.isFinite(ultraMs) || (nowMs - ultraMs) > 10 * 60000
   };
 }
@@ -1147,11 +1177,88 @@ export function msUntilNextUltraRelease(nowMs = Date.now(), minute = 36, second 
   return target - nowMs;
 }
 
+export function msUntilNextShortRelease(nowMs = Date.now(), minute = 11, second = 20) {
+  const k = new Date(nowMs + 9 * 3600000);
+  const slots = [2, 5, 8, 11, 14, 17, 20, 23];
+  for (let dayOff = 0; dayOff <= 1; dayOff++) {
+    for (const sh of slots) {
+      const targetUtc = Date.UTC(
+        k.getUTCFullYear(),
+        k.getUTCMonth(),
+        k.getUTCDate() + dayOff,
+        sh - 9,
+        minute,
+        second
+      );
+      if (targetUtc > nowMs) return targetUtc - nowMs;
+    }
+  }
+  return 3 * 3600000;
+}
+
+function isHourlyPageVisible() {
+  return typeof document === 'undefined' || document.visibilityState === 'visible';
+}
+
+/**
+ * 정각(HH:00)에는 기상청 새 발표 전 불필요한 원천 강제 조회(force=1)를 보내지 않고,
+ * 보유 예보를 새 시간축으로 즉시 이동(alignClientHourlyPayload)한 뒤 실제로 도래한 회차만 요청한다.
+ */
+function applyTopOfHourShiftOrFetch(nowMs = Date.now()) {
+  if (state.payload && !state.fromSnapshot) {
+    const shifted = alignClientHourlyPayload(state.payload, nowMs);
+    if (shifted) {
+      state.payload = shifted;
+      lastLoadedHourKst = cacheHourKey(nowMs);
+      updateSourceStatus();
+      renderSheet();
+      const shortDue = isShortUpdateDue(shifted.sources, nowMs);
+      const ultraDue = isUltraUpdateDue(shifted.sources, nowMs);
+      const stale10m = state.lastLoadedAt > 0 && (nowMs - state.lastLoadedAt) >= HOURLY_REFRESH_MS;
+      if (shortDue || ultraDue) {
+        return fetchShortTerm12Data({
+          force: true,
+          refreshShort: shortDue,
+          refreshUltra: ultraDue,
+          silent: true
+        });
+      }
+      if (stale10m) {
+        return fetchShortTerm12Data({ force: false, silent: true });
+      }
+      return Promise.resolve();
+    }
+  }
+  return fetchShortTerm12Data({ force: false, silent: !!state.payload });
+}
+
 function scheduleTopOfHourRefresh() {
   clearTimeout(topOfHourTimer);
   const waitMs = msUntilNextTopOfHour(Date.now(), 1500);
   topOfHourTimer = setTimeout(() => {
-    fetchShortTerm12Data({ force: true, refreshShort: true, refreshUltra: true }).finally(scheduleTopOfHourRefresh);
+    if (!isHourlyPageVisible()) {
+      scheduleTopOfHourRefresh();
+      return;
+    }
+    applyTopOfHourShiftOrFetch(Date.now()).finally(scheduleTopOfHourRefresh);
+  }, waitMs);
+}
+
+function scheduleShortPickupRefresh() {
+  clearTimeout(shortPickupTimer);
+  const waitMs = msUntilNextShortRelease(Date.now(), 11, 20);
+  shortPickupTimer = setTimeout(() => {
+    if (!isHourlyPageVisible()) {
+      scheduleShortPickupRefresh();
+      return;
+    }
+    const nowMs = Date.now();
+    const shortDue = isShortUpdateDue(state.payload?.sources, nowMs);
+    const ultraDue = isUltraUpdateDue(state.payload?.sources, nowMs);
+    const task = shortDue
+      ? fetchShortTerm12Data({ force: true, refreshShort: true, refreshUltra: ultraDue, silent: !!state.payload })
+      : Promise.resolve();
+    task.finally(scheduleShortPickupRefresh);
   }, waitMs);
 }
 
@@ -1159,8 +1266,14 @@ function scheduleUltraPickupRefresh() {
   clearTimeout(ultraPickupTimer);
   const waitMs = msUntilNextUltraRelease(Date.now(), 36, 15);
   ultraPickupTimer = setTimeout(() => {
-    const flags = computeManualRefreshFlags(state.payload?.sources, Date.now());
-    fetchShortTerm12Data({ ...flags, refreshUltra: true }).finally(scheduleUltraPickupRefresh);
+    if (!isHourlyPageVisible()) {
+      scheduleUltraPickupRefresh();
+      return;
+    }
+    const nowMs = Date.now();
+    const shortDue = isShortUpdateDue(state.payload?.sources, nowMs);
+    fetchShortTerm12Data({ force: true, refreshShort: shortDue, refreshUltra: true, silent: !!state.payload })
+      .finally(scheduleUltraPickupRefresh);
   }, waitMs);
 }
 
@@ -1271,23 +1384,27 @@ function bindEvents() {
     fetchShortTerm12Data(true);
   });
 
-  // 1) 매 정시(HH:00:01.5 KST) 및 매시 36분(KMA 초단기 발표 직후) 자동 새로고침 스케줄링
+  // 1) 매 정시(시간축 즉시 시프트), 단기 발표 직후(+11분20초), 초단기 발표 직후(:36분15초) 스케줄링
   scheduleTopOfHourRefresh();
+  scheduleShortPickupRefresh();
   scheduleUltraPickupRefresh();
 
-  // 2) 백그라운드 스로틀/절전 복귀로 정시·초단기 또는 10분 주기가 지난 경우 즉시 보정 새로고침
+  // 2) 백그라운드 스로틀/절전 복귀로 정시·단기·초단기 또는 10분 주기가 지난 경우 즉시 보정 새로고침 (숨김 탭에서는 네트워크 요청 생략)
   const checkHourOrStale = () => {
+    if (!isHourlyPageVisible()) return;
     const nowMs = Date.now();
     const hourChanged = lastLoadedHourKst && cacheHourKey(nowMs) !== lastLoadedHourKst;
+    const shortDue = state.payload?.sources ? isShortUpdateDue(state.payload.sources, nowMs) : false;
     const ultraDue = state.payload?.sources ? isUltraUpdateDue(state.payload.sources, nowMs) : false;
     const stale10m = state.lastLoadedAt > 0 && (nowMs - state.lastLoadedAt) >= HOURLY_REFRESH_MS;
-    if (hourChanged || ultraDue || stale10m) {
-      if (hourChanged) {
-        scheduleTopOfHourRefresh();
-        scheduleUltraPickupRefresh();
-        fetchShortTerm12Data({ ...computeManualRefreshFlags(state.payload?.sources, nowMs), force: true, silent: !!state.payload });
-        return;
-      }
+    if (hourChanged) {
+      scheduleTopOfHourRefresh();
+      scheduleShortPickupRefresh();
+      scheduleUltraPickupRefresh();
+      applyTopOfHourShiftOrFetch(nowMs);
+      return;
+    }
+    if (shortDue || ultraDue || stale10m) {
       fetchShortTerm12Data(buildBackgroundHourlyOpts(state.payload?.sources, nowMs));
     }
   };
@@ -1312,12 +1429,13 @@ function restoreHourlyCacheAndBoot() {
   });
   const alignedCached = hit?.entry?.data ? alignClientHourlyPayload(hit.entry.data, nowMs) : null;
   const validPayload = Boolean(alignedCached);
+  const shortDue = validPayload ? isShortUpdateDue(alignedCached.sources, nowMs) : false;
   const ultraDue = validPayload ? isUltraUpdateDue(alignedCached.sources, nowMs) : false;
   const policy = evaluateCachePolicy({
     cacheHit: validPayload ? hit : null,
     freshMs: DEFAULT_FRESH_MS,
     dwellMs: DEFAULT_DWELL_MS,
-    forceImmediate: ultraDue
+    forceImmediate: shortDue || ultraDue
   });
 
   if (policy.hasUsableCache && validPayload) {

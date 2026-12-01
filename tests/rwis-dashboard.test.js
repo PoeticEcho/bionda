@@ -1168,3 +1168,109 @@ test('RWIS 미수신·빈칸 핫픽스: 무관측소 구간(180·200·220) 인�
   });
   assert.deepEqual(normalBits, ['노면실측 15:06', 'RWIS 15:00']);
 });
+
+test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API 호출 최적화(1~4순위: 정각·발표시각 분리, AWS Edge 캐시)를 검증한다', async () => {
+  const pubDir = path.join(__dirname, '..', 'public');
+  const rwisHtml = fs.readFileSync(path.join(pubDir, 'rwis.html'), 'utf8');
+  const rwisCss = fs.readFileSync(path.join(pubDir, 'rwis.css'), 'utf8');
+  const rwisJs = fs.readFileSync(path.join(pubDir, 'rwis.js'), 'utf8');
+  const tvGuardJs = fs.readFileSync(path.join(pubDir, 'tv-guard.js'), 'utf8');
+
+  // 1) rwis.html 기본 야간모드(dark-mode) + 주간모드 토글 버튼 + SETTINGS_KEY 동기화 + 주간모드 CSS 검증
+  assert.ok(rwisHtml.includes('<body class="rwis-page dark-mode">'), 'rwis.html 기본 테마는 야간모드(dark-mode)여야 함');
+  assert.ok(rwisHtml.includes('id="rwisThemeBtn"') && rwisHtml.includes('id="rwisThemeLabel"'), '주간/야간 전환 버튼이 존재해야 함');
+  assert.ok(rwisJs.includes("const SETTINGS_KEY = 'weather-watch:settings:v2';"), '전 상황판 공통 테마 설정 키와 동기화되어야 함');
+  assert.ok(rwisCss.includes('body.rwis-page:not(.dark-mode)'), '주간모드 전용 라이트 테마 스타일이 정의되어야 함');
+  assert.ok(!tvGuardJs.includes("classList.contains('rwis-page')"), 'tv-guard가 rwis 주간모드에서도 밝기 감쇠 없이 정상 동작해야 함');
+
+  const { renderMicroSparklineSvg } = await import('../public/rwis-data.js');
+  const sampleSeries = {
+    obs: [{ ratio: 0, v: 12.0 }, { ratio: 1, v: 14.0 }],
+    pred: [{ h: 1, v: 13.5 }, { h: 2, v: 13.0 }],
+    minFuture: 13.0
+  };
+  const lightSpark = renderMicroSparklineSvg(sampleSeries, { kind: 'road', uid: 'lt', lightMode: true });
+  const darkSpark = renderMicroSparklineSvg(sampleSeries, { kind: 'road', uid: 'dk', lightMode: false });
+  assert.ok(lightSpark.includes('#0284c7') && lightSpark.includes('fill="#ffffff"'), '주간모드 스파크라인은 고대비 청색과 흰색 링을 사용해야 함');
+  assert.ok(darkSpark.includes('#38dbf8') && darkSpark.includes('fill="#07111e"'), '야간모드 스파크라인은 시안색과 다크 링을 유지해야 함');
+
+  // 2) 우선순위 2: 정각(17:00:02)에는 아직 17:00 단기예보 미발표이므로 isShortUpdateDue === false, 발표 직후(17:11:20)에만 true 전환 검증
+  const {
+    expectedLatestShortBaseMs,
+    isShortUpdateDue,
+    msUntilNextShortRelease
+  } = await import('../public/hourly.js');
+
+  const sources14 = { shortBase: '2026-12-01T14:00:00+09:00', ultraBase: '2026-12-01T16:30:00+09:00' };
+  const at1700 = Date.parse('2026-12-01T17:00:02+09:00');
+  const at1711 = Date.parse('2026-12-01T17:11:20+09:00');
+  const at0130 = Date.parse('2026-12-02T01:30:00+09:00');
+
+  assert.equal(isShortUpdateDue(sources14, at1700), false, '17:00 정각에는 아직 14:00 발표분이 최신이므로 원천 강제 조회 불필요');
+  assert.equal(isShortUpdateDue(sources14, at1711), true, '17:11:20 이후에는 17:00 신규 발표분 조회 대상이어야 함');
+  assert.equal(expectedLatestShortBaseMs(at0130), Date.parse('2026-12-01T23:00:00+09:00'), '자정~02:11 사이에는 전일 23:00 회차를 기대해야 함');
+  assert.equal(msUntilNextShortRelease(at1700, 11, 20), (11 * 60 + 18) * 1000, '17:00:02에서 다음 단기 픽업(17:11:20)까지 남은 시간 계산');
+
+  // 3) 우선순위 3: Worker /api/short-term-12?view=aws 공유 Edge 캐시 적중 및 빈/오류 응답 미캐시 검증
+  const workerMod = await import('../cloudflare/worker.js');
+  const worker = workerMod.default;
+  const edgeStore = new Map();
+  const prevCaches = globalThis.caches;
+  const prevFetch = globalThis.fetch;
+  let upstreamAwsCalls = 0;
+  let returnEmpty = false;
+
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        const hit = edgeStore.get(req.url || String(req));
+        return hit ? hit.clone() : null;
+      },
+      async put(req, res) {
+        edgeStore.set(req.url || String(req), res.clone());
+      }
+    }
+  };
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('nph-aws2_min')) {
+      upstreamAwsCalls++;
+      if (returnEmpty) {
+        return new Response('# empty\n', { status: 200 });
+      }
+      const k = new Date(Date.now() + 9 * 3600000 - 60000);
+      const p2 = n => String(n).padStart(2, '0');
+      const stamp = `${k.getUTCFullYear()}${p2(k.getUTCMonth() + 1)}${p2(k.getUTCDate())}${p2(k.getUTCHours())}${p2(k.getUTCMinutes())}`;
+      return new Response([
+        '# YYMMDDHHMI STN WD1 WS1 WDS WSS WD10 WS10 TA RE RN-15m RN-60m RN-12H RN-DAY HM PA PS TD',
+        `${stamp},264,0,0,0,0,0,0,12.4,0,0.0,0.0,0.0,0.0,55,1000,1000,3,=`
+      ].join('\n'), { status: 200 });
+    }
+    throw new Error('unexpected fetch: ' + s);
+  };
+
+  try {
+    const env = { KMA_SERVICE_KEY: 'test-aws-edge-key-' + Date.now() };
+    // 빈 응답은 Edge 캐시에 저장되면 안 됨
+    returnEmpty = true;
+    const emptyRes = await worker.fetch(new Request('https://example.com/api/short-term-12?view=aws&force=1'), env, {});
+    assert.equal(emptyRes.headers.get('Cache-Control'), 'no-store');
+    assert.equal(edgeStore.size, 0, '유효 관측시각이 없는 빈 응답은 Edge 캐시에 저장 금지');
+
+    // 정상 응답은 Edge 캐시에 s-maxage=90으로 저장되고, 다른 키(다른 인스턴스 시뮬레이션)로 조회해도 Edge 캐시가 즉시 응답해야 함
+    returnEmpty = false;
+    const okRes1 = await worker.fetch(new Request('https://example.com/api/short-term-12?view=aws&force=1'), env, {});
+    assert.equal(okRes1.status, 200);
+    assert.ok((okRes1.headers.get('Cache-Control') || '').includes('s-maxage=90'));
+    assert.equal(edgeStore.size, 1);
+
+    const callsBeforeHit = upstreamAwsCalls;
+    const envOtherIsolate = { KMA_SERVICE_KEY: 'other-isolate-key-' + Date.now() };
+    const okRes2 = await worker.fetch(new Request('https://example.com/api/short-term-12?view=aws'), envOtherIsolate, {});
+    assert.equal(okRes2.status, 200);
+    assert.equal(upstreamAwsCalls, callsBeforeHit, 'Edge 캐시 적중 시 다른 인스턴스에서도 원천 AWS 재호출이 발생하지 않아야 함');
+  } finally {
+    globalThis.caches = prevCaches;
+    globalThis.fetch = prevFetch;
+  }
+});

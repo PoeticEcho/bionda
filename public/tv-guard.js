@@ -182,7 +182,7 @@ export function mountTvGuard({
 
   const isReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false;
   const isDesktop = () => window.innerWidth >= TV_MIN_WIDTH;
-  const isLightMode = () => !document.body.classList.contains('dark-mode') && !document.body.classList.contains('rwis-page');
+  const isLightMode = () => !document.body.classList.contains('dark-mode');
   let lastLightMode = isLightMode();
 
   const getMain = () => document.querySelector(mainSelector);

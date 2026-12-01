@@ -57,6 +57,7 @@ import {
 
 const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v1';
 const RWIS_UI_KEY = 'weather-watch:rwis-ui:v1';
+const SETTINGS_KEY = 'weather-watch:settings:v2';
 const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
 const OVERVIEW_CACHE_KEY = 'weather-watch:cache:overview:v2';
 const WARN_HISTORY_KEY = 'weather-watch:rwis-warn-history:v1';
@@ -75,6 +76,46 @@ const PROV_FILL = {
   '대구광역시': '#1a3754',
   '전라남도': '#10253a'
 };
+const PROV_FILL_LIGHT = {
+  '경상남도': '#f5faf9',
+  '경상북도': '#eff6f4',
+  '전라북도': '#eaf3f1',
+  '대구광역시': '#e3eeec',
+  '전라남도': '#eef5f3'
+};
+
+function isRwisLightMode() {
+  return typeof document !== 'undefined' && !document.body.classList.contains('dark-mode');
+}
+
+function loadRwisDarkMode() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (raw && typeof raw.darkMode === 'boolean') return raw.darkMode;
+    return true; // 3개 상황판 공통 기본 모드: 야간모드(dark-mode)
+  } catch {
+    return true;
+  }
+}
+
+function applyRwisDarkMode(on, { persist = false, rerender = true } = {}) {
+  const isDark = Boolean(on);
+  document.body.classList.toggle('dark-mode', isDark);
+  const lbl = $('rwisThemeLabel');
+  if (lbl) lbl.textContent = isDark ? '주간모드' : '야간모드';
+  const btn = $('rwisThemeBtn');
+  if (btn) btn.setAttribute('aria-pressed', String(!isDark));
+  if (persist) {
+    try {
+      const prev = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {};
+      prev.darkMode = isDark;
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(prev));
+    } catch {}
+  }
+  if (rerender && (state.lastEnriched || state.rwisStatus || state.roadStations.length)) {
+    renderAll();
+  }
+}
 
 function readWarnHistory() {
   try {
@@ -404,27 +445,28 @@ function renderCorridorMap(enriched) {
     ? '기상청 RWIS 실시간'
     : (state.roadRisk?.ok ? '기상청 012 도로위험 연동' : '기상청 도로기상');
 
+  const isLight = isRwisLightMode();
   const out = [];
   out.push('<div id="rwisSvgSizer" class="rwis-svg-sizer">');
   out.push(`<svg id="rwisCorridorSvg" xmlns="http://www.w3.org/2000/svg" width="${G.w}" height="${G.h}" viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="광주대구선 ${metricLabel} 노선 지도">`);
   out.push(`<defs>
     <linearGradient id="rwPaper" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0b1829"/><stop offset="100%" stop-color="#081322"/>
+      <stop offset="0%" stop-color="${isLight ? '#eef5f4' : '#0b1829'}"/><stop offset="100%" stop-color="${isLight ? '#e2eeec' : '#081322'}"/>
     </linearGradient>
     <linearGradient id="rwSea" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#081424"/><stop offset="55%" stop-color="#0c1d33"/><stop offset="100%" stop-color="#091628"/>
+      <stop offset="0%" stop-color="${isLight ? '#e4f0ee' : '#081424'}"/><stop offset="55%" stop-color="${isLight ? '#ecf5f3' : '#0c1d33'}"/><stop offset="100%" stop-color="${isLight ? '#dfece9' : '#091628'}"/>
     </linearGradient>
     <radialGradient id="rwAmbient" cx="52%" cy="46%" r="58%">
-      <stop offset="0%" stop-color="#1d446e" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#081424" stop-opacity="0"/>
+      <stop offset="0%" stop-color="${isLight ? '#ffffff' : '#1d446e'}" stop-opacity="${isLight ? '0.52' : '0.22'}"/>
+      <stop offset="100%" stop-color="${isLight ? '#dfece9' : '#081424'}" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="rwCalloutBg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0f333d" stop-opacity="0.97"/>
-      <stop offset="100%" stop-color="#071b24" stop-opacity="0.99"/>
+      <stop offset="0%" stop-color="${isLight ? '#ffffff' : '#0f333d'}" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="${isLight ? '#f2f8f7' : '#071b24'}" stop-opacity="0.99"/>
     </linearGradient>
     <linearGradient id="rwWeatherPillBg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0f2540" stop-opacity="0.96"/>
-      <stop offset="100%" stop-color="#081628" stop-opacity="0.98"/>
+      <stop offset="0%" stop-color="${isLight ? '#ffffff' : '#0f2540'}" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="${isLight ? '#f3f8f7' : '#081628'}" stop-opacity="0.99"/>
     </linearGradient>
     <clipPath id="rwClip"><rect x="0" y="${G.rect.y}" width="${G.rect.w}" height="${G.rect.h}"/></clipPath>
     <filter id="rwGlow" x="-20%" y="-20%" width="140%" height="140%">
@@ -432,7 +474,7 @@ function renderCorridorMap(enriched) {
       <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
     <filter id="rwShadow" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="2.5" stdDeviation="3" flood-color="#020813" flood-opacity="0.88"/>
+      <feDropShadow dx="0" dy="${isLight ? '2' : '2.5'}" stdDeviation="${isLight ? '2.5' : '3'}" flood-color="${isLight ? '#0f3436' : '#020813'}" flood-opacity="${isLight ? '0.18' : '0.88'}"/>
     </filter>
   </defs>`);
 
@@ -441,11 +483,11 @@ function renderCorridorMap(enriched) {
 
   // Header strip inside SVG (TV crisp + PNG report ready · 상단 실시간 스탬프와 분 단위 완전 일치)
   const headerDotCol = missingZones === enriched.zones.length ? '#64748b' : LEVEL_COLORS[maxLv];
-  out.push(`<rect x="0" y="0" width="${G.w}" height="${G.head}" fill="#0a1626"/>`);
-  out.push(`<line x1="0" y1="${G.head}" x2="${G.w}" y2="${G.head}" stroke="#1d3552" stroke-width="1.5"/>`);
+  out.push(`<rect x="0" y="0" width="${G.w}" height="${G.head}" fill="${isLight ? '#eef5f4' : '#0a1626'}"/>`);
+  out.push(`<line x1="0" y1="${G.head}" x2="${G.w}" y2="${G.head}" stroke="${isLight ? '#bfd3cf' : '#1d3552'}" stroke-width="1.5"/>`);
   out.push(`<circle cx="30" cy="24" r="5.5" fill="${headerDotCol}"/>`);
-  out.push(`<text x="46" y="30" fill="#e8f3ff" font-size="19.5" font-weight="800" letter-spacing="-0.3">${esc(srcName)} · ${esc(metricLabel)}</text>`);
-  out.push(`<text x="46" y="53" fill="#8fb2d4" font-size="14.5" font-weight="650">${esc(stampHeadline)} · 함양IC 95.0 → 옥포JC 176.0km · 8개 구간 · ${esc(dirLabel)}</text>`);
+  out.push(`<text x="46" y="30" fill="${isLight ? '#0b2427' : '#e8f3ff'}" font-size="19.5" font-weight="800" letter-spacing="-0.3">${esc(srcName)} · ${esc(metricLabel)}</text>`);
+  out.push(`<text x="46" y="53" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="14.5" font-weight="650">${esc(stampHeadline)} · 함양IC 95.0 → 옥포JC 176.0km · 8개 구간 · ${esc(dirLabel)}</text>`);
 
   // Right-side TV level count pills inside SVG header
   const allMissing = missingZones === enriched.zones.length;
@@ -460,14 +502,14 @@ function renderCorridorMap(enriched) {
     const cs = chipSpecs[i];
     const cw = 124;
     cx -= cw;
-    const col = cs.muted ? '#64748b' : LEVEL_COLORS[cs.lv];
+    const col = cs.muted ? '#64748b' : (isLight && cs.lv === 0 ? '#0284c7' : isLight && cs.lv === 1 ? '#ca8a04' : LEVEL_COLORS[cs.lv]);
     const active = cs.count > 0 && !cs.muted;
     const blinkCls = active && cs.lv >= 3 ? ' class="rwis-zone-blink-danger"' : active && cs.lv === 2 ? ' class="rwis-zone-blink-caution"' : '';
     out.push(`<g${blinkCls}>`);
-    out.push(`<rect x="${cx}" y="12" width="${cw}" height="42" rx="10" fill="${active ? col : '#0f2035'}" fill-opacity="${active ? '0.2' : '0.85'}" stroke="${active ? col : '#263f5d'}" stroke-width="${active ? '2' : '1.2'}"/>`);
+    out.push(`<rect x="${cx}" y="12" width="${cw}" height="42" rx="10" fill="${active ? col : (isLight ? '#ffffff' : '#0f2035')}" fill-opacity="${active ? (isLight ? '0.16' : '0.2') : (isLight ? '0.96' : '0.85')}" stroke="${active ? col : (isLight ? '#c2d5d1' : '#263f5d')}" stroke-width="${active ? '2' : '1.2'}"/>`);
     out.push(`<circle cx="${cx + 20}" cy="33" r="5" fill="${col}"/>`);
-    out.push(`<text x="${cx + 32}" y="39" fill="#d9e8f8" font-size="16" font-weight="800">${cs.label}</text>`);
-    out.push(`<text x="${cx + cw - 14}" y="40" text-anchor="end" fill="${active ? col : '#7896b6'}" font-size="20" font-weight="900">${cs.count}</text>`);
+    out.push(`<text x="${cx + 32}" y="39" fill="${isLight ? '#0f292c' : '#d9e8f8'}" font-size="16" font-weight="800">${cs.label}</text>`);
+    out.push(`<text x="${cx + cw - 14}" y="40" text-anchor="end" fill="${active ? col : (isLight ? '#5d7b7e' : '#7896b6')}" font-size="20" font-weight="900">${cs.count}</text>`);
     out.push(`</g>`);
     cx -= 9;
   }
@@ -537,8 +579,12 @@ function renderCorridorMap(enriched) {
 
       const isWet = Boolean(curH.wet || Number(curH.rainMm) > 0 || Number(curH.snowCm) > 0);
       const isSnow = Number(curH.snowCm) > 0 || String(curH.pty) === '3' || String(curH.pty) === '2';
-      const strokeCol = isSnow ? '#818cf8' : isWet ? '#38dbf8' : tVal < 0 ? '#fb7185' : tVal === 0 ? '#60a5fa' : '#4674a3';
-      const tempCol = tVal < 0 ? '#fda4af' : tVal === 0 ? '#93c5fd' : isWet ? '#7ee8ff' : '#ffffff';
+      const strokeCol = isLight
+        ? (isSnow ? '#4f46e5' : isWet ? '#0284c7' : tVal < 0 ? '#e11d48' : tVal === 0 ? '#2563eb' : '#648f8c')
+        : (isSnow ? '#818cf8' : isWet ? '#38dbf8' : tVal < 0 ? '#fb7185' : tVal === 0 ? '#60a5fa' : '#4674a3');
+      const tempCol = isLight
+        ? (tVal < 0 ? '#be123c' : tVal === 0 ? '#1d4ed8' : isWet ? '#0369a1' : '#0b2427')
+        : (tVal < 0 ? '#fda4af' : tVal === 0 ? '#93c5fd' : isWet ? '#7ee8ff' : '#ffffff');
       const tempTxt = `${tVal}°`;
       const pillW = tempTxt.length >= 4 ? 92 : 86;
       const pillH = 38;
@@ -568,25 +614,25 @@ function renderCorridorMap(enriched) {
       const tr = Number.isFinite(obs?.roadTemp) ? obs.roadTemp : null;
       const iceLv = normalizeZoneGrade(stnRisks.get(stn.stnId)?.iceLevel) ?? 0;
       const surfCode = Number(obs?.surfaceCode) || 0;
-      let barCol = '#38dbf8';
-      let subCol = '#a7e8dc';
-      let strokeCol = 'rgba(56, 219, 248, 0.42)';
+      let barCol = isLight ? '#0284c7' : '#38dbf8';
+      let subCol = isLight ? '#155e59' : '#a7e8dc';
+      let strokeCol = isLight ? 'rgba(2, 132, 199, 0.42)' : 'rgba(56, 219, 248, 0.42)';
       if (isFault) {
-        barCol = '#f59e0b';
-        subCol = '#fde68a';
-        strokeCol = 'rgba(245, 158, 11, 0.72)';
+        barCol = '#d97706';
+        subCol = isLight ? '#92400e' : '#fde68a';
+        strokeCol = 'rgba(217, 119, 6, 0.72)';
       } else if (iceLv >= 3 || [4, 5, 13, 15].includes(surfCode) || (tr !== null && tr <= 0.5)) {
-        barCol = '#f43f5e';
-        subCol = '#fecaca';
-        strokeCol = '#f43f5e';
+        barCol = '#e11d48';
+        subCol = isLight ? '#9f1239' : '#fecaca';
+        strokeCol = '#e11d48';
       } else if (iceLv === 2 || [3, 6, 11].includes(surfCode) || (tr !== null && tr <= 2.5)) {
-        barCol = '#fb923c';
-        subCol = '#fed7aa';
-        strokeCol = '#fb923c';
+        barCol = isLight ? '#ea580c' : '#fb923c';
+        subCol = isLight ? '#9a3412' : '#fed7aa';
+        strokeCol = isLight ? '#ea580c' : '#fb923c';
       } else if (iceLv === 1 || [2, 7, 12].includes(surfCode) || (tr !== null && tr <= 4.0)) {
-        barCol = '#facc15';
-        subCol = '#fde68a';
-        strokeCol = 'rgba(250, 204, 21, 0.58)';
+        barCol = isLight ? '#ca8a04' : '#facc15';
+        subCol = isLight ? '#854d0e' : '#fde68a';
+        strokeCol = isLight ? 'rgba(202, 138, 4, 0.58)' : 'rgba(250, 204, 21, 0.58)';
       }
 
       rwisRenderList.push({ stn, q, dcx, dcy, anchorY, barCol, subCol, strokeCol, lines, iceLv, isFault });
@@ -602,12 +648,13 @@ function renderCorridorMap(enriched) {
   out.push(`<g transform="${G.matrix}">`);
   out.push('<g class="provinces">');
   for (const prov of GEO.provinces || []) {
-    out.push(`<path d="${prov.d}" fill="${PROV_FILL[prov.name] || '#122840'}" stroke="#4877a8" stroke-width="2.6" stroke-opacity="0.62"/>`);
+    const pFill = isLight ? (PROV_FILL_LIGHT[prov.name] || '#eff6f4') : (PROV_FILL[prov.name] || '#122840');
+    out.push(`<path d="${prov.d}" fill="${pFill}" stroke="${isLight ? '#7ea7a4' : '#4877a8'}" stroke-width="2.6" stroke-opacity="${isLight ? '0.68' : '0.62'}"/>`);
   }
   out.push('</g>');
   out.push('<g class="counties">');
   for (const county of GEO.counties || []) {
-    out.push(`<path d="${county.d}" fill="none" stroke="#3c628a" stroke-width="1.25" stroke-opacity="0.58" stroke-dasharray="4 3"/>`);
+    out.push(`<path d="${county.d}" fill="none" stroke="${isLight ? '#8eb3b0' : '#3c628a'}" stroke-width="1.25" stroke-opacity="${isLight ? '0.68' : '0.58'}" stroke-dasharray="4 3"/>`);
   }
   out.push('</g>');
   out.push('</g>');
@@ -618,7 +665,7 @@ function renderCorridorMap(enriched) {
     const q = G.map(pos.x, pos.y);
     const px = Math.max(58, Math.min(G.w - 58, q.x));
     const py = Math.max(G.rect.y + 42, Math.min(G.rect.y + G.rect.h - 22, q.y));
-    out.push(`<text x="${n1(px)}" y="${n1(py)}" text-anchor="middle" fill="#6390bc" fill-opacity="0.48" font-size="34" font-weight="900" letter-spacing="10">${esc(name)}</text>`);
+    out.push(`<text x="${n1(px)}" y="${n1(py)}" text-anchor="middle" fill="${isLight ? '#4b7876' : '#6390bc'}" fill-opacity="${isLight ? '0.38' : '0.48'}" font-size="34" font-weight="900" letter-spacing="10">${esc(name)}</text>`);
   }
   out.push('</g>');
 
@@ -626,13 +673,13 @@ function renderCorridorMap(enriched) {
   out.push('<g class="map-leader-underlay" aria-hidden="true">');
   for (const item of rwisRenderList) {
     const dashAttr = item.isFault ? ' stroke-dasharray="4 3"' : '';
-    out.push(`<line x1="${n1(item.q.x)}" y1="${n1(item.q.y)}" x2="${n1(item.dcx)}" y2="${n1(item.anchorY)}" stroke="${item.barCol}" stroke-width="1.35"${dashAttr} opacity="0.48"/>`);
+    out.push(`<line x1="${n1(item.q.x)}" y1="${n1(item.q.y)}" x2="${n1(item.dcx)}" y2="${n1(item.anchorY)}" stroke="${item.barCol}" stroke-width="1.35"${dashAttr} opacity="${isLight ? '0.62' : '0.48'}"/>`);
   }
   for (const s13 of short13RenderList) {
-    out.push(`<line x1="${n1(s13.q.x)}" y1="${n1(s13.q.y)}" x2="${n1(s13.px)}" y2="${n1(s13.py)}" stroke="${s13.strokeCol}" stroke-width="1.15" stroke-dasharray="2.5 3" opacity="0.42"/>`);
+    out.push(`<line x1="${n1(s13.q.x)}" y1="${n1(s13.q.y)}" x2="${n1(s13.px)}" y2="${n1(s13.py)}" stroke="${s13.strokeCol}" stroke-width="1.15" stroke-dasharray="2.5 3" opacity="${isLight ? '0.58' : '0.42'}"/>`);
   }
   for (const nd of nodeRenderList) {
-    out.push(`<line x1="${n1(nd.q.x)}" y1="${n1(nd.q.y)}" x2="${n1(nd.lx)}" y2="${n1(nd.ly)}" stroke="#6e98c2" stroke-width="1.4" opacity="0.56"/>`);
+    out.push(`<line x1="${n1(nd.q.x)}" y1="${n1(nd.q.y)}" x2="${n1(nd.lx)}" y2="${n1(nd.ly)}" stroke="${isLight ? '#537e7c' : '#6e98c2'}" stroke-width="1.4" opacity="0.56"/>`);
   }
   out.push('</g>');
 
@@ -645,7 +692,7 @@ function renderCorridorMap(enriched) {
     const len = 84;
     const q1 = G.map(pb.x + Math.cos((a1 * Math.PI) / 180) * len, pb.y + Math.sin((a1 * Math.PI) / 180) * len);
     const q2 = G.map(pb.x + Math.cos((a2 * Math.PI) / 180) * len, pb.y + Math.sin((a2 * Math.PI) / 180) * len);
-    out.push(`<path d="M${n1(q1.x)} ${n1(q1.y)}L${n1(q2.x)} ${n1(q2.y)}" fill="none" stroke="#081322" stroke-width="13" stroke-linecap="round" opacity="0.9"/>`);
+    out.push(`<path d="M${n1(q1.x)} ${n1(q1.y)}L${n1(q2.x)} ${n1(q2.y)}" fill="none" stroke="${isLight ? '#18363a' : '#081322'}" stroke-width="13" stroke-linecap="round" opacity="0.9"/>`);
     out.push(`<path d="M${n1(q1.x)} ${n1(q1.y)}L${n1(q2.x)} ${n1(q2.y)}" fill="none" stroke="#2d8a68" stroke-width="7.5" stroke-linecap="round"/>`);
   }
   out.push('</g>');
@@ -659,15 +706,15 @@ function renderCorridorMap(enriched) {
     const centerPath = polyPath(rawPts);
 
     // Outer casing
-    out.push(`<path d="${centerPath}" fill="none" stroke="${selected ? '#ffffff' : '#050d18'}" stroke-width="${selected ? 34 : 29}" stroke-linecap="round" stroke-linejoin="round" opacity="${selected ? '0.95' : '0.92'}"/>`);
+    out.push(`<path d="${centerPath}" fill="none" stroke="${selected ? (isLight ? '#0f766e' : '#ffffff') : (isLight ? '#163138' : '#050d18')}" stroke-width="${selected ? 34 : 29}" stroke-linecap="round" stroke-linejoin="round" opacity="${selected ? '0.96' : '0.92'}"/>`);
 
     if (state.dir === 'both') {
       const topPts = offsetPolyline(rawPts, -6.5);  // 위: 대구방향 상행 (E)
       const botPts = offsetPolyline(rawPts, 6.5);   // 아래: 광주방향 하행 (S)
       const rawE = bucket.rawE;
       const rawS = bucket.rawS;
-      const colE = rawE === null ? '#475569' : (LEVEL_COLORS[rawE] || LEVEL_COLORS[0]);
-      const colS = rawS === null ? '#475569' : (LEVEL_COLORS[rawS] || LEVEL_COLORS[0]);
+      const colE = rawE === null ? '#64748b' : (LEVEL_COLORS[rawE] || LEVEL_COLORS[0]);
+      const colS = rawS === null ? '#64748b' : (LEVEL_COLORS[rawS] || LEVEL_COLORS[0]);
       const blinkE = rawE >= 3 ? ' class="rwis-zone-blink-danger"' : rawE === 2 ? ' class="rwis-zone-blink-caution"' : '';
       const blinkS = rawS >= 3 ? ' class="rwis-zone-blink-danger"' : rawS === 2 ? ' class="rwis-zone-blink-caution"' : '';
       if (rawE !== null && rawE >= 2) {
@@ -680,7 +727,7 @@ function renderCorridorMap(enriched) {
       out.push(`<path${blinkS} d="${polyPath(botPts)}" fill="none" stroke="${colS}" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round"/>`);
     } else {
       const rawLv = state.dir === 'E' ? bucket.rawE : bucket.rawS;
-      const col = rawLv === null ? '#475569' : (LEVEL_COLORS[rawLv] || LEVEL_COLORS[0]);
+      const col = rawLv === null ? '#64748b' : (LEVEL_COLORS[rawLv] || LEVEL_COLORS[0]);
       const blinkCls = rawLv >= 3 ? ' class="rwis-zone-blink-danger"' : rawLv === 2 ? ' class="rwis-zone-blink-caution"' : '';
       if (rawLv !== null && rawLv >= 2) {
         out.push(`<path${blinkCls} d="${centerPath}" fill="none" stroke="${col}" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" opacity="0.36" filter="url(#rwGlow)"/>`);
@@ -700,14 +747,14 @@ function renderCorridorMap(enriched) {
     const q = G.map(p.x, p.y);
     const nx = -Math.sin(p.tangent || 0);
     const ny = Math.cos(p.tangent || 0);
-    out.push(`<text x="${n1(q.x - nx * 24)}" y="${n1(q.y - ny * 24 + 4)}" text-anchor="middle" fill="#7da3c8" font-size="13.5" font-weight="750">${km}k</text>`);
+    out.push(`<text x="${n1(q.x - nx * 24)}" y="${n1(q.y - ny * 24 + 4)}" text-anchor="middle" fill="${isLight ? '#2c585a' : '#7da3c8'}" font-size="13.5" font-weight="750">${km}k</text>`);
   }
   out.push('</g>');
 
   // 7. On-Map Origin Anchors (13개 읍·면·동 원점 도트 & 7개 RWIS 관측소 노선 위 센서 비콘)
   out.push('<g class="corridor-anchors" aria-hidden="true">');
   for (const s13 of short13RenderList) {
-    out.push(`<circle cx="${n1(s13.q.x)}" cy="${n1(s13.q.y)}" r="3.2" fill="${s13.strokeCol}" stroke="#071322" stroke-width="1.3"/>`);
+    out.push(`<circle cx="${n1(s13.q.x)}" cy="${n1(s13.q.y)}" r="3.2" fill="${s13.strokeCol}" stroke="${isLight ? '#ffffff' : '#071322'}" stroke-width="1.3"/>`);
   }
   for (const item of rwisRenderList) {
     out.push(`<circle cx="${n1(item.q.x)}" cy="${n1(item.q.y)}" r="9.5" fill="${item.barCol}" fill-opacity="0.22"/>`);
@@ -722,8 +769,8 @@ function renderCorridorMap(enriched) {
     const px = Math.max(54, Math.min(G.w - 54, q.x));
     const py = Math.max(G.rect.y + 28, Math.min(G.rect.y + G.rect.h - 18, q.y));
     const w = c.name.length * 16 + 22;
-    out.push(`<rect x="${n1(px - w / 2)}" y="${n1(py - 20)}" width="${w}" height="28" rx="8" fill="#091729" fill-opacity="0.90" stroke="#3c628a" stroke-opacity="0.62" stroke-width="1.1"/>`);
-    out.push(`<text x="${n1(px)}" y="${n1(py)}" text-anchor="middle" fill="#a5cbf0" font-size="16.5" font-weight="800" letter-spacing="1">${esc(c.name)}</text>`);
+    out.push(`<rect x="${n1(px - w / 2)}" y="${n1(py - 20)}" width="${w}" height="28" rx="8" fill="${isLight ? '#ffffff' : '#091729'}" fill-opacity="${isLight ? '0.92' : '0.90'}" stroke="${isLight ? '#89b0ad' : '#3c628a'}" stroke-opacity="0.72" stroke-width="1.1"/>`);
+    out.push(`<text x="${n1(px)}" y="${n1(py)}" text-anchor="middle" fill="${isLight ? '#174244' : '#a5cbf0'}" font-size="16.5" font-weight="800" letter-spacing="1">${esc(c.name)}</text>`);
   }
   out.push('</g>');
 
@@ -748,19 +795,22 @@ function renderCorridorMap(enriched) {
     const { node, q, lx, ly, isTn, isJc, fontSize, pillW, pillH } = nd;
     out.push(`<g class="node-hit" data-point="${esc(node.point || '')}" data-nodename="${esc(node.name)}" data-km="${node.km}">`);
     if (isTn) {
-      out.push(`<rect x="${n1(q.x - 10)}" y="${n1(q.y - 7)}" width="20" height="14" rx="5" fill="#0b1a2d" stroke="#cbd5e1" stroke-width="2.2"/>`);
+      out.push(`<rect x="${n1(q.x - 10)}" y="${n1(q.y - 7)}" width="20" height="14" rx="5" fill="${isLight ? '#17383c' : '#0b1a2d'}" stroke="#f8fafc" stroke-width="2.2"/>`);
     } else if (isJc) {
-      out.push(`<polygon points="${n1(q.x)},${n1(q.y - 12)} ${n1(q.x + 12)},${n1(q.y)} ${n1(q.x)},${n1(q.y + 12)} ${n1(q.x - 12)},${n1(q.y)}" fill="#34d399" stroke="#061423" stroke-width="3"/>`);
+      out.push(`<polygon points="${n1(q.x)},${n1(q.y - 12)} ${n1(q.x + 12)},${n1(q.y)} ${n1(q.x)},${n1(q.y + 12)} ${n1(q.x - 12)},${n1(q.y)}" fill="${isLight ? '#10b981' : '#34d399'}" stroke="${isLight ? '#0f292c' : '#061423'}" stroke-width="3"/>`);
     } else {
-      out.push(`<circle cx="${n1(q.x)}" cy="${n1(q.y)}" r="9.5" fill="#f8fbff" stroke="#091525" stroke-width="3.2"/>`);
+      out.push(`<circle cx="${n1(q.x)}" cy="${n1(q.y)}" r="9.5" fill="#f8fbff" stroke="${isLight ? '#123136' : '#091525'}" stroke-width="3.2"/>`);
     }
 
-    out.push(`<rect x="${n1(lx - pillW / 2)}" y="${n1(ly - pillH / 2)}" width="${n1(pillW)}" height="${pillH}" rx="8" fill="#0b192c" fill-opacity="0.96" stroke="${isJc ? '#34d399' : isTn ? '#47688a' : '#7ba6d1'}" stroke-width="${isTn ? '1.35' : '1.9'}" filter="url(#rwShadow)"/>`);
+    const nodeStroke = isLight
+      ? (isJc ? '#059669' : isTn ? '#6c9390' : '#4a7c7a')
+      : (isJc ? '#34d399' : isTn ? '#47688a' : '#7ba6d1');
+    out.push(`<rect x="${n1(lx - pillW / 2)}" y="${n1(ly - pillH / 2)}" width="${n1(pillW)}" height="${pillH}" rx="8" fill="${isLight ? '#ffffff' : '#0b192c'}" fill-opacity="0.97" stroke="${nodeStroke}" stroke-width="${isTn ? '1.35' : '1.9'}" filter="url(#rwShadow)"/>`);
     if (node.sub) {
-      out.push(`<text x="${n1(lx)}" y="${n1(ly - 3)}" text-anchor="middle" fill="#f8fbff" font-size="${fontSize}" font-weight="850">${esc(node.name)}</text>`);
-      out.push(`<text x="${n1(lx)}" y="${n1(ly + 16)}" text-anchor="middle" fill="#8fb5d9" font-size="13.5" font-weight="700">${esc(node.sub)}</text>`);
+      out.push(`<text x="${n1(lx)}" y="${n1(ly - 3)}" text-anchor="middle" fill="${isLight ? '#0b2427' : '#f8fbff'}" font-size="${fontSize}" font-weight="850">${esc(node.name)}</text>`);
+      out.push(`<text x="${n1(lx)}" y="${n1(ly + 16)}" text-anchor="middle" fill="${isLight ? '#386164' : '#8fb5d9'}" font-size="13.5" font-weight="700">${esc(node.sub)}</text>`);
     } else {
-      out.push(`<text x="${n1(lx)}" y="${n1(ly + (isTn ? 6 : 8))}" text-anchor="middle" fill="${isTn ? '#cfe2f5' : '#f8fbff'}" font-size="${fontSize}" font-weight="850">${esc(node.name)}</text>`);
+      out.push(`<text x="${n1(lx)}" y="${n1(ly + (isTn ? 6 : 8))}" text-anchor="middle" fill="${isLight ? (isTn ? '#285255' : '#0b2427') : (isTn ? '#cfe2f5' : '#f8fbff')}" font-size="${fontSize}" font-weight="850">${esc(node.name)}</text>`);
     }
     out.push('</g>');
   }
@@ -780,15 +830,15 @@ function renderCorridorMap(enriched) {
       out.push(`<circle cx="${n1(dcx)}" cy="${n1(anchorY)}" r="2.6" fill="${barCol}" opacity="0.88"/>`);
       out.push(`<g transform="translate(${n1(dcx)}, ${n1(dcy)})" filter="url(#rwShadow)">`);
       out.push(`<rect x="${-CARD_W / 2}" y="${-CARD_H / 2}" width="${CARD_W}" height="${CARD_H}" rx="11" fill="url(#rwCalloutBg)" stroke="${strokeCol}" stroke-width="1.45"/>`);
-      out.push(`<line x1="${-CARD_W / 2 + 12}" y1="${-CARD_H / 2 + 1}" x2="${CARD_W / 2 - 12}" y2="${-CARD_H / 2 + 1}" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>`);
+      out.push(`<line x1="${-CARD_W / 2 + 12}" y1="${-CARD_H / 2 + 1}" x2="${CARD_W / 2 - 12}" y2="${-CARD_H / 2 + 1}" stroke="#ffffff" stroke-opacity="${isLight ? '0.6' : '0.09'}" stroke-width="1"/>`);
       out.push(`<rect x="${-CARD_W / 2 + 7}" y="${-CARD_H / 2 + 8}" width="4.5" height="${CARD_H - 16}" rx="2.25" fill="${barCol}"/>`);
-      out.push(`<text x="${-CARD_W / 2 + 18}" y="-4.5" fill="#eefcf9" font-size="15.5" font-weight="850" letter-spacing="-0.3">${esc(lines.titleLeft)}</text>`);
+      out.push(`<text x="${-CARD_W / 2 + 18}" y="-4.5" fill="${isLight ? '#0b2427' : '#eefcf9'}" font-size="15.5" font-weight="850" letter-spacing="-0.3">${esc(lines.titleLeft)}</text>`);
       if (lines.hasAir) {
-        out.push(`<text x="${CARD_W / 2 - 12}" y="-3" text-anchor="end" fill="#ffffff" font-size="18.5" font-weight="900">${esc(lines.titleRight)}</text>`);
+        out.push(`<text x="${CARD_W / 2 - 12}" y="-3" text-anchor="end" fill="${isLight ? '#0b1e21' : '#ffffff'}" font-size="18.5" font-weight="900">${esc(lines.titleRight)}</text>`);
       } else if (lines.isFault) {
-        out.push(`<text x="${CARD_W / 2 - 12}" y="-4.5" text-anchor="end" fill="#fbbf24" font-size="13.5" font-weight="850">${esc(lines.titleRight)}</text>`);
+        out.push(`<text x="${CARD_W / 2 - 12}" y="-4.5" text-anchor="end" fill="${isLight ? '#b45309' : '#fbbf24'}" font-size="13.5" font-weight="850">${esc(lines.titleRight)}</text>`);
       } else {
-        out.push(`<text x="${CARD_W / 2 - 12}" y="-5" text-anchor="end" fill="#8db4d9" font-size="12.5" font-weight="750">${esc(lines.titleRight)}</text>`);
+        out.push(`<text x="${CARD_W / 2 - 12}" y="-5" text-anchor="end" fill="${isLight ? '#466f73' : '#8db4d9'}" font-size="12.5" font-weight="750">${esc(lines.titleRight)}</text>`);
       }
       out.push(`<text x="${-CARD_W / 2 + 18}" y="17.5" fill="${subCol}" font-size="13.5" font-weight="750" letter-spacing="-0.2">${esc(lines.subLine)}</text>`);
       out.push('</g>');
@@ -800,8 +850,8 @@ function renderCorridorMap(enriched) {
 
   // Footer Legend inside SVG
   const footY = G.h - G.foot;
-  out.push(`<rect x="0" y="${footY}" width="${G.w}" height="${G.foot}" fill="#0a1626"/>`);
-  out.push(`<line x1="0" y1="${footY}" x2="${G.w}" y2="${footY}" stroke="#1d3552" stroke-width="1.5"/>`);
+  out.push(`<rect x="0" y="${footY}" width="${G.w}" height="${G.foot}" fill="${isLight ? '#eef5f4' : '#0a1626'}"/>`);
+  out.push(`<line x1="0" y1="${footY}" x2="${G.w}" y2="${footY}" stroke="${isLight ? '#bfd3cf' : '#1d3552'}" stroke-width="1.5"/>`);
 
   const legItems = [
     { lv: 0, text: '0단계 안전' },
@@ -812,13 +862,14 @@ function renderCorridorMap(enriched) {
   ];
   let lx = 28;
   for (const li of legItems) {
-    out.push(`<rect x="${lx}" y="${footY + 13}" width="30" height="9" rx="4.5" fill="${li.col || LEVEL_COLORS[li.lv]}"/>`);
-    out.push(`<text x="${lx + 38}" y="${footY + 23}" fill="#e2eefb" font-size="16" font-weight="800">${li.text}</text>`);
+    const legCol = li.col || (isLight && li.lv === 0 ? '#0284c7' : isLight && li.lv === 1 ? '#eab308' : LEVEL_COLORS[li.lv]);
+    out.push(`<rect x="${lx}" y="${footY + 13}" width="30" height="9" rx="4.5" fill="${legCol}"/>`);
+    out.push(`<text x="${lx + 38}" y="${footY + 23}" fill="${isLight ? '#0b2427' : '#e2eefb'}" font-size="16" font-weight="800">${li.text}</text>`);
     lx += 146;
   }
-  out.push(`<text x="28" y="${footY + 48}" fill="#8fb2d4" font-size="14" font-weight="650">방향 · 양방향(위: 대구방향 상행 / 아래: 광주방향 하행) · 이정 95.0–176.0km · 지명: 전북·경남·경북·대구 (함양·거창·합천·고령·달성군)</text>`);
-  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="#9bb8d6" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(13개소) · CCTV 62지점</text>`);
-  out.push(`<text x="${G.w - 28}" y="${footY + 48}" text-anchor="end" fill="#6f91b4" font-size="13.5" font-weight="600">구간 클릭: 필터 · IC/터널 클릭: 인근 실시간 CCTV 재생</text>`);
+  out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="14" font-weight="650">방향 · 양방향(위: 대구방향 상행 / 아래: 광주방향 하행) · 이정 95.0–176.0km · 지명: 전북·경남·경북·대구 (함양·거창·합천·고령·달성군)</text>`);
+  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(13개소) · CCTV 62지점</text>`);
+  out.push(`<text x="${G.w - 28}" y="${footY + 48}" text-anchor="end" fill="${isLight ? '#4f7477' : '#6f91b4'}" font-size="13.5" font-weight="600">구간 클릭: 필터 · IC/터널 클릭: 인근 실시간 CCTV 재생</text>`);
 
   out.push('</svg>');
   out.push('</div>');
@@ -951,8 +1002,9 @@ function renderZoneCards(enriched) {
       return segs.join(' · ');
     };
 
-    const roadSparkSvg = renderMicroSparklineSvg(trend.tr, { kind: 'road', uid: `z${z.suffix}-tr` });
-    const airSparkSvg = renderMicroSparklineSvg(trend.ta, { kind: 'air', uid: `z${z.suffix}-ta` });
+    const isLightSpark = isRwisLightMode();
+    const roadSparkSvg = renderMicroSparklineSvg(trend.tr, { kind: 'road', uid: `z${z.suffix}-tr`, lightMode: isLightSpark });
+    const airSparkSvg = renderMicroSparklineSvg(trend.ta, { kind: 'air', uid: `z${z.suffix}-ta`, lightMode: isLightSpark });
     const stnRoleLabel = isNearbyRef ? '인접 참고 관측소' : '관측소';
     const roadTitle = formatTrendTitle('노면 TR1', trend.tr, trend.stationName ? `${stnRoleLabel}: ${trend.stationName}` : '');
     const airTitle = formatTrendTitle('기온 TA', trend.ta, surfLabel ? `노면상태: ${surfLabel}` : '13개소 단기예보 연동');
@@ -1888,8 +1940,23 @@ function buildFiveCountyWarningsQuery() {
 
 let rwisLoadGen = 0;
 let roadObsRealtimeInFlight = null;
+let roadObsSharedFetchPromise = null;
 let roadObsRetryTimer = null;
 let short13RetryTimer = null;
+
+/**
+ * 2분 실시간 도로관측 폴링과 5분 전체 조회가 같은 시점에 겹칠 때 동일 진행 중 요청(Promise)을 공유한다.
+ */
+function fetchRoadObsShared({ force = false, hard = false, timeoutMs = 12000 } = {}) {
+  const bypass = Boolean(force || hard);
+  if (!bypass && roadObsSharedFetchPromise) return roadObsSharedFetchPromise;
+  const forceQs = `${bypass ? '&force=1' : ''}${hard ? '&hard=1' : ''}`;
+  const req = fetchJsonSafe(`/api/road-obs?line=14${forceQs}`, timeoutMs, 1).finally(() => {
+    if (roadObsSharedFetchPromise === req) roadObsSharedFetchPromise = null;
+  });
+  if (!bypass) roadObsSharedFetchPromise = req;
+  return req;
+}
 
 async function pollRoadObsRealtime({ force = false } = {}) {
   if (roadObsRealtimeInFlight) return roadObsRealtimeInFlight;
@@ -1897,8 +1964,7 @@ async function pollRoadObsRealtime({ force = false } = {}) {
   roadObsRetryTimer = null;
   roadObsRealtimeInFlight = (async () => {
     try {
-      const qs = force ? '&force=1' : '';
-      const v = await fetchJsonSafe(`/api/road-obs?line=14${qs}`, 10000, 1);
+      const v = await fetchRoadObsShared({ force, timeoutMs: 10000 });
       const list = Array.isArray(v) ? v : (Array.isArray(v?.stations) ? v.stations : []);
       if (list.length) {
         const changed = applyIncomingRoadObs(list, v?.tm1 || '', { isLive: true });
@@ -1974,8 +2040,9 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
     const warnQuery = encodeURIComponent(buildFiveCountyWarningsQuery());
     const needCctv = hard || force || !state.cctvPayload?.cctvs?.length || (Date.now() - state.cctvFetchedAt >= CCTV_CLIENT_TTL_MS);
     const needTrend = hard || force || !state.roadTrend?.times?.length || (Date.now() - state.roadTrendFetchedAt >= ROAD_TREND_CLIENT_TTL_MS);
+    const staggerAux = Boolean(silent && !bypass);
 
-    const roadObsTask = fetchJsonSafe(`/api/road-obs?line=14${forceQs}`, 12000, 1)
+    const roadObsTask = fetchRoadObsShared({ force, hard, timeoutMs: 12000 })
       .then(v => {
         if (gen !== rwisLoadGen) return;
         const list = Array.isArray(v) ? v : (Array.isArray(v?.stations) ? v.stations : []);
@@ -2030,9 +2097,13 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       }),
       roadObsTask,
       ...(needTrend ? [
-        // P2.5: 6시간 노면·기온 추세 스파크라인 — 실시간 road-obs 완료 직후 출발하여 KMA 연결 경합 방지 및 최신 슬롯 캐시 재사용!
-        roadObsTask.finally(() => {
+        // P2.5 + P4: 6시간 노면·기온 추세 스파크라인 — 실시간 road-obs 완료 직후 출발(자동 배경 주기에서는 1.5~5.5초 분산해 5분 경계 순간 집중 완화)
+        roadObsTask.finally(async () => {
           if (gen !== rwisLoadGen) return null;
+          if (staggerAux) {
+            await new Promise(res => setTimeout(res, 1500 + Math.floor(Math.random() * 4000)));
+            if (gen !== rwisLoadGen || document.hidden) return null;
+          }
           return fetchJsonSafe(`/api/road-obs-trend?line=14&hours=6${forceQs}`, 14000, 0)
             .then(v => {
               if (gen !== rwisLoadGen) return;
@@ -2057,11 +2128,16 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
           }
         })
         .catch(e => { errors.push(`기상특보(${e?.message || 'err'})`); }),
-      ...(needCctv ? [loadCameraDirectory(bypass).then(loaded => {
+      ...(needCctv ? [(async () => {
+        if (staggerAux) {
+          await new Promise(res => setTimeout(res, 2500 + Math.floor(Math.random() * 5000)));
+          if (gen !== rwisLoadGen || document.hidden) return;
+        }
+        const loaded = await loadCameraDirectory(bypass);
         if (gen !== rwisLoadGen) return;
         if (loaded) markAuxLive();
         else if (state.cctvError) errors.push(`CCTV(${state.cctvError})`);
-      })] : []),
+      })()] : []),
       fetchJsonSafe(`/api/short-term-12?roster=13${forceQs}${hard ? '&refreshShort=1&refreshUltra=1' : ''}`, 30000)
         .then(v => {
           if (gen !== rwisLoadGen) return;
@@ -2558,6 +2634,11 @@ if (typeof window !== 'undefined') {
   window.__biondaIceAlertModal = iceAlertModal;
 }
 
+applyRwisDarkMode(loadRwisDarkMode(), { persist: false, rerender: false });
+$('rwisThemeBtn')?.addEventListener('click', () => {
+  applyRwisDarkMode(!document.body.classList.contains('dark-mode'), { persist: true, rerender: true });
+});
+
 tvGuard = mountTvGuard({
   onStateChange: updateBurnInBtnUI
 });
@@ -2583,8 +2664,12 @@ if (policy.shouldFetchNow) {
   }
 }
 
-// 타 탭(도로기상 상황판 index.html)에서 더 최신 분(tm1) 도로관측 수신 시 0ms 실시간 미러링
+// 타 탭(도로기상 상황판 index.html / 단기예보 hourly.html)에서 설정 테마 또는 최신 분(tm1) 도로관측 수신 시 실시간 동기화
 window.addEventListener('storage', e => {
+  if (e.key === SETTINGS_KEY) {
+    applyRwisDarkMode(loadRwisDarkMode(), { persist: false, rerender: true });
+    return;
+  }
   if (e.key === SHARED_ROAD_OBS_KEY) {
     const shared = readSharedRoadObs({ line: '14' });
     const curTm = state.roadObsTm || extractRoadObsTm(state.roadStations);
@@ -2610,13 +2695,14 @@ setInterval(() => {
   }
 }, 2 * 60000);
 
-// 50인치 TV 24시간 무인 표출용 정각 5분 슬롯(:01, :06, :11...) 동기화 갱신 + 백업 인터벌
+// 50인치 TV 24시간 무인 표출용 정각 5분 슬롯(:01, :06, :11...) 동기화 갱신 + 미세 지터(0~3.5초, 다수 접속 시 Edge 캐시 선적중 유도)
 function scheduleAlignedFiveMinRefresh() {
   const now = Date.now();
   const fiveMin = 5 * 60 * 1000;
-  // 매 5분 슬롯 직후 +65초(:01:05, :06:05...)에 맞춰 기상청 5분 자료 생성 직후 동기화
+  // 매 5분 슬롯 직후 +65초(:01:05, :06:05...) 기준 + 0~3.5초 분산으로 순간 동시 폭주 완화
   const targetOffset = 65 * 1000;
-  let nextMs = Math.floor((now - targetOffset) / fiveMin + 1) * fiveMin + targetOffset;
+  const microJitter = Math.floor(Math.random() * 3500);
+  const nextMs = Math.floor((now - targetOffset) / fiveMin + 1) * fiveMin + targetOffset + microJitter;
   const waitMs = Math.max(15000, nextMs - now);
   setTimeout(() => {
     if (!document.hidden) loadAllData({ force: false, silent: true });

@@ -1385,3 +1385,339 @@ body.rwis-page .top-header {
   :root:fullscreen .s6-geo-main { font-size: 14px; }
   :root:fullscreen .s6-geo-sub { font-size: 11.5px; }
 }
+
+/* ─── 주간모드 (Light Mode · 도로기상 상황판 / 1시간 단기예보 theme.css와 100% 동일 톤 연동) ─── */
+body.rwis-page:not(.dark-mode) {
+  background: var(--bg);
+  color: var(--ink);
+}
+body.rwis-page:not(.dark-mode) .top-header {
+  background: var(--header-bg);
+  border-bottom: 1px solid rgba(199, 237, 148, 0.24);
+}
+body.rwis-page:not(.dark-mode) .rwis-panel {
+  background: var(--card-bg);
+  border-color: var(--border);
+  box-shadow: 0 2px 10px rgba(16, 46, 48, 0.06);
+}
+body.rwis-page:not(.dark-mode) .rwis-map-toolbar {
+  background: #eef4f3;
+  border-bottom-color: #d3e1dd;
+}
+body.rwis-page:not(.dark-mode) .rwis-map-heading h1 {
+  color: #0b2427;
+}
+body.rwis-page:not(.dark-mode) .rwis-map-sub {
+  color: #3a5d60;
+}
+body.rwis-page:not(.dark-mode) .rwis-seg {
+  background: #dfeae8;
+  border-color: #c2d4d0;
+}
+body.rwis-page:not(.dark-mode) .rwis-seg button {
+  color: #35585b;
+}
+body.rwis-page:not(.dark-mode) .rwis-seg button[aria-pressed="true"] {
+  background: #103c3e;
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(16, 60, 62, 0.2);
+}
+body.rwis-page:not(.dark-mode) .rwis-tool-btn {
+  background: #ffffff;
+  border-color: #bdd0cc;
+  color: #0f2c2f;
+}
+body.rwis-page:not(.dark-mode) .rwis-tool-btn:hover {
+  background: #e6f0ee;
+}
+body.rwis-page:not(.dark-mode) .rwis-tool-btn[aria-pressed="true"] {
+  background: #114e4c;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+body.rwis-page:not(.dark-mode) #rwisDirectionBtn {
+  background: #103c3e;
+  border-color: #103c3e;
+  color: #ffffff;
+}
+body.rwis-page:not(.dark-mode) .rwis-map-stage {
+  background: #e4f0ee;
+}
+
+/* 8개 구간 카드 (주간모드) */
+body.rwis-page:not(.dark-mode) .rwis-zone-card {
+  background: #ffffff;
+  border-color: var(--border);
+  box-shadow: 0 1px 4px rgba(16, 46, 48, 0.05);
+}
+body.rwis-page:not(.dark-mode) .rwis-zone-card:hover {
+  border-color: #0284c7;
+  background: #f8fcfb;
+}
+body.rwis-page:not(.dark-mode) .rwis-zone-card.is-selected {
+  border-color: #0284c7;
+  background: #f0f9ff;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.22);
+}
+body.rwis-page:not(.dark-mode) .rwis-zone-card.lv-1 { border-color: #eab308; background: #fefce8; }
+body.rwis-page:not(.dark-mode) .rwis-zone-card.lv-2 { border-color: #ea580c; background: #fff7ed; }
+body.rwis-page:not(.dark-mode) .rwis-zone-card.lv-3 { border-color: #e11d48; background: #fff1f2; }
+body.rwis-page:not(.dark-mode) .rzc-name { color: #0b1e21; }
+body.rwis-page:not(.dark-mode) .rzc-county { color: #3a5c60; }
+body.rwis-page:not(.dark-mode) .rzc-surf-chip {
+  background: #e8f1ef;
+  color: #1d494c;
+}
+body.rwis-page:not(.dark-mode) .rzc-surf-chip.is-wet {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-color: #7dd3fc;
+}
+body.rwis-page:not(.dark-mode) .rzc-surf-chip.is-fault {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+body.rwis-page:not(.dark-mode) .rzc-stn-basis { color: #46696d; }
+body.rwis-page:not(.dark-mode) .rzc-stn-basis.is-nearby {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+body.rwis-page:not(.dark-mode) .rzc-stn-basis.is-fault { color: #b45309; }
+body.rwis-page:not(.dark-mode) .rzc-badge.lv-0 { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
+body.rwis-page:not(.dark-mode) .rzc-badge.lv-1 { background: #fef9c3; color: #854d0e; border-color: #eab308; }
+body.rwis-page:not(.dark-mode) .rzc-badge.lv-2 { background: #ffedd5; color: #c2410c; border-color: #fb923c; }
+body.rwis-page:not(.dark-mode) .rzc-badge.lv-3 { background: #ffe4e6; color: #be123c; border-color: #f43f5e; }
+body.rwis-page:not(.dark-mode) .rzc-telemetry {
+  background: #f4f9f8;
+  border-color: #d4e3df;
+}
+body.rwis-page:not(.dark-mode) .rzc-tcol-road { border-right-color: #d4e3df; }
+body.rwis-page:not(.dark-mode) .rzc-tlabel { color: #46696d; }
+body.rwis-page:not(.dark-mode) .rzc-road-temp { color: #0284c7; }
+body.rwis-page:not(.dark-mode) .rzc-road-temp.is-cold { color: #ea580c; }
+body.rwis-page:not(.dark-mode) .rzc-road-temp.is-freeze { color: #e11d48; }
+body.rwis-page:not(.dark-mode) .rzc-road-temp.is-fault { color: #b45309; }
+body.rwis-page:not(.dark-mode) .rzc-air-val { color: #0f292c; }
+body.rwis-page:not(.dark-mode) .rzc-air-val.is-cold { color: #2563eb; }
+body.rwis-page:not(.dark-mode) .rzc-air-val.is-freeze { color: #e11d48; }
+body.rwis-page:not(.dark-mode) .rzc-air-val.is-fault { color: #b45309; }
+body.rwis-page:not(.dark-mode) .rzc-pred-chip { color: #46696d; }
+body.rwis-page:not(.dark-mode) .rzc-pred-chip.is-drop { color: #0369a1; }
+body.rwis-page:not(.dark-mode) .rzc-pred-chip.is-cold { color: #c2410c; }
+body.rwis-page:not(.dark-mode) .rzc-pred-chip.is-freeze { color: #be123c; }
+body.rwis-page:not(.dark-mode) .rzc-fcst { color: #2d4e52; }
+body.rwis-page:not(.dark-mode) .rzc-fcst.is-warn { color: #b45309; }
+body.rwis-page:not(.dark-mode) .rzc-fcst.is-overlap { color: #be123c; }
+body.rwis-page:not(.dark-mode) .rzc-foot {
+  border-top-color: #d6e4e0;
+  color: #4a6d70;
+}
+body.rwis-page:not(.dark-mode) .rzc-cctv-btn {
+  background: #e8f4f2;
+  border-color: #9bcfca;
+  color: #0f4c4a;
+}
+body.rwis-page:not(.dark-mode) .rzc-cctv-btn:hover { background: #d2ebe6; }
+
+/* 우측 KPI · 탭 · 속보 · 6H 예보표 · 도로관측표 · CCTV (주간모드) */
+body.rwis-page:not(.dark-mode) .rwis-kpi {
+  background: #ffffff;
+  border-color: var(--border);
+  box-shadow: 0 1px 4px rgba(16, 46, 48, 0.04);
+}
+body.rwis-page:not(.dark-mode) .rwis-kpi.lv-1 { border-color: #eab308; background: #fefce8; }
+body.rwis-page:not(.dark-mode) .rwis-kpi.lv-2 { border-color: #ea580c; background: #fff7ed; }
+body.rwis-page:not(.dark-mode) .rwis-kpi.lv-3 { border-color: #e11d48; background: #fff1f2; }
+body.rwis-page:not(.dark-mode) .rk-label { color: #3d6063; }
+body.rwis-page:not(.dark-mode) .rk-val { color: #0b1e21; }
+body.rwis-page:not(.dark-mode) .rk-val.c-0 { color: #0284c7; }
+body.rwis-page:not(.dark-mode) .rk-val.c-1 { color: #b45309; }
+body.rwis-page:not(.dark-mode) .rk-val.c-2 { color: #ea580c; }
+body.rwis-page:not(.dark-mode) .rk-val.c-3 { color: #e11d48; }
+body.rwis-page:not(.dark-mode) .rk-sub { color: #486b6e; }
+
+body.rwis-page:not(.dark-mode) .rwis-side-tabs {
+  background: #eef4f3;
+  border-bottom-color: #d3e1dd;
+}
+body.rwis-page:not(.dark-mode) .rwis-side-tab {
+  background: #ffffff;
+  border-color: #c2d4d0;
+  color: #2d4e52;
+}
+body.rwis-page:not(.dark-mode) .rwis-side-tab[aria-selected="true"] {
+  background: #103c3e;
+  border-color: #103c3e;
+  color: #ffffff;
+}
+
+body.rwis-page:not(.dark-mode) .rwis-bulletin-box {
+  background: #f5f9f8;
+  border-color: #c7d9d4;
+}
+body.rwis-page:not(.dark-mode) .rwis-bulletin-head h2 { color: #0b2427; }
+body.rwis-page:not(.dark-mode) .rwis-bulletin-meta { color: #45686b; }
+body.rwis-page:not(.dark-mode) .rwis-bulletin-empty {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+body.rwis-page:not(.dark-mode) .rwis-bcard {
+  background: #ffffff;
+  border-color: #bdd1cd;
+}
+body.rwis-page:not(.dark-mode) .rwis-bcard.tone-crit { background: #fff1f2; border-color: #f43f5e; }
+body.rwis-page:not(.dark-mode) .rwis-bcard.tone-warn { background: #fff7ed; border-color: #fb923c; }
+body.rwis-page:not(.dark-mode) .rwis-bcard.tone-wet { background: #f0f9ff; border-color: #38bdf8; }
+body.rwis-page:not(.dark-mode) .rwis-bcard.tone-freeze { background: #eef2ff; border-color: #818cf8; }
+body.rwis-page:not(.dark-mode) .rwis-bcard.tone-cold { background: #eff6ff; border-color: #60a5fa; }
+body.rwis-page:not(.dark-mode) .rwis-bcard.tone-clear { background: #ecfdf5; border-color: #34d399; }
+body.rwis-page:not(.dark-mode) .rwis-bcard.tone-info { background: #f0f9ff; border-color: #7dd3fc; }
+body.rwis-page:not(.dark-mode) .rwis-bcard-title { color: #0b1e21; }
+body.rwis-page:not(.dark-mode) .rwis-bcard-detail { color: #334e52; }
+
+body.rwis-page:not(.dark-mode) .rwis-sec-head h2 { color: #0b2427; }
+body.rwis-page:not(.dark-mode) .rwis-sec-link { color: #0f766e; }
+
+body.rwis-page:not(.dark-mode) .rwis-s6-matrix {
+  background: #ffffff;
+  border-color: #c7d8d4;
+}
+body.rwis-page:not(.dark-mode) .rwis-s6-head {
+  background: #eef4f3;
+  border-bottom-color: #c5d7d3;
+  color: #1e4346;
+}
+body.rwis-page:not(.dark-mode) .rwis-s6-th { border-left-color: #d7e3df; }
+body.rwis-page:not(.dark-mode) .rwis-s6-th.is-now {
+  background: #dff2fe;
+  color: #0369a1;
+}
+body.rwis-page:not(.dark-mode) .rwis-s6-row { border-bottom-color: #e2ece9; }
+body.rwis-page:not(.dark-mode) .rwis-s6-row:hover { background: #f1f8f7; }
+body.rwis-page:not(.dark-mode) .s6-geo-main { color: #0b1e21; }
+body.rwis-page:not(.dark-mode) .s6-geo-sub { color: #486b6e; }
+body.rwis-page:not(.dark-mode) .s6-current-temp,
+body.rwis-page:not(.dark-mode) .s6-current-rain { color: #0369a1; }
+body.rwis-page:not(.dark-mode) .s6-sum { border-left-color: #dde8e5; }
+body.rwis-page:not(.dark-mode) .s6-tag-dry { color: #496b6e; }
+body.rwis-page:not(.dark-mode) .s6-tag-wet { color: #0284c7; }
+body.rwis-page:not(.dark-mode) .s6-tag-frz { color: #4338ca; }
+body.rwis-page:not(.dark-mode) .s6-tag-ovl { color: #be123c; }
+body.rwis-page:not(.dark-mode) .s6-cell { border-left-color: #e2ece9; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-night { background: #f6faf9; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-highpop { background: #eff6ff; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-subzero { background: #eef2ff; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-wet { background: #e0f2fe; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-snow { background: #e0e7ff; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-overlap { background: #ffe4e6; }
+body.rwis-page:not(.dark-mode) .s6-temp { color: #0b1e21; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-subzero .s6-temp { color: #3730a3; }
+body.rwis-page:not(.dark-mode) .s6-cell.is-overlap .s6-temp { color: #be123c; }
+body.rwis-page:not(.dark-mode) .s6-c2 { color: #45686b; }
+body.rwis-page:not(.dark-mode) .s6-c2.is-quiet { color: #648285; opacity: 0.72; }
+body.rwis-page:not(.dark-mode) .s6-c2.is-highpop { color: #0369a1; }
+body.rwis-page:not(.dark-mode) .s6-c2.has-amt { color: #b45309; }
+
+body.rwis-page:not(.dark-mode) .rwis-obs-table th {
+  color: #35585b;
+  border-bottom-color: #c7d8d4;
+}
+body.rwis-page:not(.dark-mode) .rwis-obs-table td {
+  color: #0f292c;
+  border-bottom-color: #e2ece9;
+}
+body.rwis-page:not(.dark-mode) .rwis-obs-table .td-cold { color: #ea580c; }
+body.rwis-page:not(.dark-mode) .rwis-obs-table .td-freeze { color: #e11d48; }
+body.rwis-page:not(.dark-mode) .rwis-obs-table .td-fault { color: #b45309; }
+body.rwis-page:not(.dark-mode) .rwis-stn-fault {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+body.rwis-page:not(.dark-mode) .rwis-stn-type { background: #ffedd5; color: #c2410c; }
+body.rwis-page:not(.dark-mode) .rwis-stn-type.hub { background: #ccfbf1; color: #0f766e; }
+
+body.rwis-page:not(.dark-mode) .rwis-s13-card {
+  background: #f8fbfb;
+  border-color: #c7d9d4;
+}
+body.rwis-page:not(.dark-mode) .rwis-s13-card.is-overlap { background: #fff1f2; border-color: #f43f5e; }
+body.rwis-page:not(.dark-mode) .s13-name { color: #0b1e21; }
+body.rwis-page:not(.dark-mode) .s13-grp { color: #4a6d70; }
+body.rwis-page:not(.dark-mode) .s13-current { color: #0284c7; }
+body.rwis-page:not(.dark-mode) .s13-temps,
+body.rwis-page:not(.dark-mode) .s13-weather-now,
+body.rwis-page:not(.dark-mode) .s13-meta { color: #35585b; }
+body.rwis-page:not(.dark-mode) .s13-temps.is-subzero,
+body.rwis-page:not(.dark-mode) .s13-meta.is-overlap { color: #be123c; }
+body.rwis-page:not(.dark-mode) .s13-meta.is-wet { color: #0284c7; }
+
+body.rwis-page:not(.dark-mode) .rwis-cctv-search {
+  background: #ffffff;
+  border-color: #bdd0cc;
+  color: #0b1e21;
+}
+body.rwis-page:not(.dark-mode) .rwis-fchip {
+  background: #f2f7f6;
+  border-color: #c4d5cf;
+  color: #35585b;
+}
+body.rwis-page:not(.dark-mode) .rwis-fchip[aria-pressed="true"] {
+  background: #103c3e;
+  border-color: #103c3e;
+  color: #ffffff;
+}
+body.rwis-page:not(.dark-mode) .rwis-cctv-row {
+  background: #f8fbfb;
+  border-color: #c9dad6;
+}
+body.rwis-page:not(.dark-mode) .rwis-cctv-row:hover {
+  background: #eef6f5;
+  border-color: #0284c7;
+}
+body.rwis-page:not(.dark-mode) .rcr-title { color: #0b1e21; }
+body.rwis-page:not(.dark-mode) .rcr-km { color: #0284c7; }
+body.rwis-page:not(.dark-mode) .rcr-addr { color: #4a6d70; }
+body.rwis-page:not(.dark-mode) .rcr-play {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #0369a1;
+}
+body.rwis-page:not(.dark-mode) .rcr-play:hover {
+  background: #0284c7;
+  color: #ffffff;
+}
+
+body.rwis-page:not(.dark-mode) .rwis-map-zoom-bar {
+  background: #eef4f3;
+  border-top-color: #c7d8d4;
+}
+body.rwis-page:not(.dark-mode) .rzb-btn {
+  background: #ffffff;
+  border-color: #bdd0cc;
+  color: #0b2427;
+}
+body.rwis-page:not(.dark-mode) .rzb-scale { color: #0284c7; border-color: #7dd3fc; }
+body.rwis-page:not(.dark-mode) .rzb-close { background: #ffe4e6; border-color: #f43f5e; color: #be123c; }
+@media (max-width: 1320px) {
+  body.rwis-page:not(.dark-mode).rwis-map-big .rwis-main-col > .rwis-panel,
+  body.rwis-page:not(.dark-mode).rwis-map-big .rwis-map-stage {
+    background: #e4f0ee;
+  }
+}
+
+body.rwis-page:not(.dark-mode) .rwis-modal {
+  background: #ffffff;
+  border-color: #b7ccc7;
+  box-shadow: 0 24px 60px rgba(16, 46, 48, 0.28);
+}
+body.rwis-page:not(.dark-mode) .rwis-modal-head,
+body.rwis-page:not(.dark-mode) .rwis-modal-foot {
+  background: #eef4f3;
+  border-color: #d3e1dd;
+  color: #35585b;
+}
+body.rwis-page:not(.dark-mode) .rwis-modal-title { color: #0b2427; }
+body.rwis-page:not(.dark-mode) .rwis-modal-sub { color: #46696d; }

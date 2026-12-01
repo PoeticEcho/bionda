@@ -1528,7 +1528,7 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
 /**
  * 초소형 인라인 SVG 스파크라인 (좌 75% 6h 실측 실선 + 현재점 ● + 우 25% +2h 점선 예측 + 조건부 0°C 기준선)
  */
-export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp' } = {}) {
+export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp', lightMode = false } = {}) {
   const W = 122;
   const H = 28;
   const X_LEFT = 2;
@@ -1547,8 +1547,8 @@ export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp' } = 
 
   if (!allVals.length) {
     return `<svg class="rzc-spark-svg is-empty" viewBox="0 0 ${W} ${H}" aria-hidden="true">`
-      + `<rect x="${X_NOW}" y="1" width="${W - X_NOW - 1}" height="${H - 2}" rx="2" fill="rgba(148,163,184,0.05)"/>`
-      + `<line x1="${X_LEFT}" y1="${(H / 2).toFixed(1)}" x2="${X_P2}" y2="${(H / 2).toFixed(1)}" stroke="rgba(148,163,184,0.22)" stroke-width="1" stroke-dasharray="2 3"/>`
+      + `<rect x="${X_NOW}" y="1" width="${W - X_NOW - 1}" height="${H - 2}" rx="2" fill="${lightMode ? 'rgba(16,60,62,0.05)' : 'rgba(148,163,184,0.05)'}"/>`
+      + `<line x1="${X_LEFT}" y1="${(H / 2).toFixed(1)}" x2="${X_P2}" y2="${(H / 2).toFixed(1)}" stroke="${lightMode ? 'rgba(45,73,78,0.28)' : 'rgba(148,163,184,0.22)'}" stroke-width="1" stroke-dasharray="2 3"/>`
       + `</svg>`;
   }
 
@@ -1573,16 +1573,17 @@ export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp' } = 
   const xObs = (ratio) => Number((X_LEFT + clampNum(ratio, 0, 1) * (X_NOW - X_LEFT)).toFixed(1));
 
   const minKey = series?.minFuture;
-  let stroke = '#38dbf8';
+  let stroke = lightMode ? '#0284c7' : '#38dbf8';
   if (kind === 'road') {
-    stroke = (minKey !== null && minKey <= 0.5) ? '#fb7185'
-      : (minKey !== null && minKey <= 2.5) ? '#fb923c'
-      : '#38dbf8';
+    stroke = (minKey !== null && minKey <= 0.5) ? (lightMode ? '#e11d48' : '#fb7185')
+      : (minKey !== null && minKey <= 2.5) ? (lightMode ? '#ea580c' : '#fb923c')
+      : (lightMode ? '#0284c7' : '#38dbf8');
   } else {
-    stroke = (minKey !== null && minKey < 0) ? '#fb7185'
-      : (minKey !== null && minKey <= 0.5) ? '#60a5fa'
-      : '#9bc4e6';
+    stroke = (minKey !== null && minKey < 0) ? (lightMode ? '#e11d48' : '#fb7185')
+      : (minKey !== null && minKey <= 0.5) ? (lightMode ? '#2563eb' : '#60a5fa')
+      : (lightMode ? '#356674' : '#9bc4e6');
   }
+  const ringBg = lightMode ? '#ffffff' : '#07111e';
 
   const obsCoords = obs.map(p => [xObs(p.ratio), yOf(p.v)]);
   const anchor = obsCoords.length ? obsCoords[obsCoords.length - 1] : [X_NOW, yOf(pred[0].v)];
@@ -1593,18 +1594,18 @@ export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp' } = 
 
   const gradId = `spg-${String(uid).replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const parts = [];
-  parts.push(`<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${stroke}" stop-opacity="0.24"/><stop offset="100%" stop-color="${stroke}" stop-opacity="0.01"/></linearGradient></defs>`);
+  parts.push(`<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${stroke}" stop-opacity="${lightMode ? '0.20' : '0.24'}"/><stop offset="100%" stop-color="${stroke}" stop-opacity="0.01"/></linearGradient></defs>`);
 
   // 우측 +2h 예측 영역 음영 및 현재 시각 경계선
-  parts.push(`<rect x="${X_NOW}" y="1" width="${W - X_NOW - 1}" height="${H - 2}" rx="2" fill="rgba(148,163,184,0.06)"/>`);
-  parts.push(`<line x1="${X_NOW}" y1="2" x2="${X_NOW}" y2="${H - 2}" stroke="rgba(148,163,184,0.22)" stroke-width="0.8" stroke-dasharray="1.5 2"/>`);
+  parts.push(`<rect x="${X_NOW}" y="1" width="${W - X_NOW - 1}" height="${H - 2}" rx="2" fill="${lightMode ? 'rgba(16,60,62,0.05)' : 'rgba(148,163,184,0.06)'}"/>`);
+  parts.push(`<line x1="${X_NOW}" y1="2" x2="${X_NOW}" y2="${H - 2}" stroke="${lightMode ? 'rgba(45,73,78,0.26)' : 'rgba(148,163,184,0.22)'}" stroke-width="0.8" stroke-dasharray="1.5 2"/>`);
 
   // 0°C 결빙 기준선 (영상 3.5°C 이하 접근 시 표시)
   if (yMin <= 0 && yMax >= 0) {
     const y0 = yOf(0);
-    parts.push(`<line x1="${X_LEFT}" y1="${y0}" x2="${X_P2}" y2="${y0}" stroke="rgba(96,165,250,0.48)" stroke-width="0.9" stroke-dasharray="2 2"/>`);
+    parts.push(`<line x1="${X_LEFT}" y1="${y0}" x2="${X_P2}" y2="${y0}" stroke="${lightMode ? 'rgba(37,99,235,0.45)' : 'rgba(96,165,250,0.48)'}" stroke-width="0.9" stroke-dasharray="2 2"/>`);
     const lblY = y0 > H - 7 ? y0 - 2 : y0 + 7;
-    parts.push(`<text x="${X_LEFT + 1}" y="${lblY.toFixed(1)}" font-size="7" font-weight="700" fill="rgba(147,197,253,0.75)">0°</text>`);
+    parts.push(`<text x="${X_LEFT + 1}" y="${lblY.toFixed(1)}" font-size="7" font-weight="700" fill="${lightMode ? 'rgba(29,78,216,0.82)' : 'rgba(147,197,253,0.75)'}">0°</text>`);
   }
 
   // 6h 실측 영역 그라데이션 채우기 + 실선
@@ -1622,12 +1623,12 @@ export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp' } = 
     const pPts = predCoords.map(([x, y]) => `${x},${y}`).join(' ');
     const endPt = predCoords[predCoords.length - 1];
     parts.push(`<polyline class="sp-pred" points="${pPts}" fill="none" stroke="${stroke}" stroke-width="1.45" stroke-opacity="0.88" stroke-dasharray="2.6 2" stroke-linecap="round" stroke-linejoin="round"/>`);
-    parts.push(`<circle cx="${endPt[0]}" cy="${endPt[1]}" r="1.7" fill="#07111e" stroke="${stroke}" stroke-width="1.1"/>`);
+    parts.push(`<circle cx="${endPt[0]}" cy="${endPt[1]}" r="1.7" fill="${ringBg}" stroke="${stroke}" stroke-width="1.1"/>`);
   }
 
   // 현재 시점 앵커 점
   if (obsCoords.length >= 1) {
-    parts.push(`<circle class="sp-now" cx="${anchor[0]}" cy="${anchor[1]}" r="2.3" fill="${stroke}" stroke="#07111e" stroke-width="1"/>`);
+    parts.push(`<circle class="sp-now" cx="${anchor[0]}" cy="${anchor[1]}" r="2.3" fill="${stroke}" stroke="${ringBg}" stroke-width="1"/>`);
   }
 
   return `<svg class="rzc-spark-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">${parts.join('')}</svg>`;
