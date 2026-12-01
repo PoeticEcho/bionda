@@ -1531,6 +1531,8 @@ export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp' } = 
   return `<svg class="rzc-spark-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">${parts.join('')}</svg>`;
 }
 
+export const RWIS_MAP_SIZE = { width: 1600, height: 805 };
+
 /**
  * 모바일·태블릿(<= 1320px) [지도 크게] 전체화면 모드의 SVG 확대·슬라이드 및 90° 가로회전 레이아웃 계산
  */
@@ -1540,8 +1542,8 @@ export function computeMobileBigMapLayout({
   zoom = null,
   rotZoom = 1,
   rotated = false,
-  svgW = 1600,
-  svgH = 745
+  svgW = RWIS_MAP_SIZE.width,
+  svgH = RWIS_MAP_SIZE.height
 } = {}) {
   const ar = svgW / svgH;
   const sw = Math.max(240, Number(stageW) || 390);

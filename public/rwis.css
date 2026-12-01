@@ -196,17 +196,15 @@ body.rwis-page .top-header {
   position: relative;
   width: 100%;
   background: #081322;
-  aspect-ratio: 16 / 6.75;
   overflow: hidden;
 }
 .rwis-svg-sizer {
   width: 100%;
-  height: 100%;
   position: relative;
 }
-.rwis-map-stage svg {
+.rwis-svg-sizer > svg {
   width: 100%;
-  height: 100%;
+  height: auto;
   display: block;
 }
 .rwis-map-stage .zone-hit {
@@ -1132,9 +1130,6 @@ body.rwis-page .top-header {
   body.rwis-map-big .rwis-side-col {
     display: none;
   }
-  body.rwis-map-big .rwis-map-stage {
-    aspect-ratio: 16 / 8.2;
-  }
 }
 
 @media (max-width: 1320px) {
@@ -1186,7 +1181,6 @@ body.rwis-page .top-header {
     flex: 1 1 auto;
     min-height: 0;
     height: auto;
-    aspect-ratio: auto !important;
     overflow: auto;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-x pan-y;
@@ -1287,7 +1281,6 @@ body.rwis-page .top-header {
   .rwis-wrap { padding: 8px 10px 24px; }
   .rwis-zones-grid { grid-template-columns: 1fr; }
   .rwis-kpi-strip { grid-template-columns: 1fr; }
-  .rwis-map-stage { aspect-ratio: 16 / 10.5; }
   .rwis-stamp-pill { padding: 6px 10px; }
   .rwis-stamp-pill .dot-live,
   #rwisStampText { display: none; }
