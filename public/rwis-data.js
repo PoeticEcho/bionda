@@ -112,7 +112,8 @@ export function formatRwisCalloutLines(stnMeta, obs) {
     };
   }
 
-  const titleRight = hasAir ? `${obs.temp.toFixed(1)}°` : '교량';
+  const isBridgeStn = stnMeta?.type === '결빙' || String(obs?.stationType || '').includes('결빙');
+  const titleRight = hasAir ? `${obs.temp.toFixed(1)}°` : (isBridgeStn ? '교량' : '기온 —');
   const trTxt = hasRoad ? `노면 ${obs.roadTemp.toFixed(1)}°` : '노면 결측';
   const surfTxt = (obs?.surfaceState && obs.surfaceState !== '관측중')
     ? obs.surfaceState

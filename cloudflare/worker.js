@@ -582,9 +582,13 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
         const text = new TextDecoder('euc-kr').decode(bytes);
         const parsed = parseRoadStations(text);
         if (parsed.length) {
-          lastStations = parsed;
-          lastTm1 = tm1;
-          if (parsed.some(s => s.temp !== null || s.roadTemp !== null)) {
+          if (!lastStations.length) {
+            lastStations = parsed;
+            lastTm1 = tm1;
+          }
+          const hasRoad = parsed.some(s => s.roadTemp !== null);
+          const hasAir = parsed.some(s => s.temp !== null);
+          if ((hasRoad && (hasAir || off > 1 || parsed.length < 3)) || (!hasRoad && hasAir)) {
             const result = { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed };
             // 45초 단기 캐시로 도로기상상황판(index)과 도로살얼음상황판(rwis) 모두 실시간 정합성 보장
             setCached(cacheKey, result, 45000);
