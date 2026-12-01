@@ -204,21 +204,29 @@ export function buildFallbackZonesFromRoadRisk(roadRisk) {
  * 13개 단기예보 지역 1곳의 향후 12시간 핵심 지표 요약
  */
 export function summarizeShortRegion12h(region) {
-  const hours = Array.isArray(region?.hours) ? region.hours.slice(0, 12) : [];
+  const hours = Array.isArray(region?.hours) ? region.hours.slice(0, 12).filter(h => h && (h.offset == null || h.offset < 12)) : [];
+  const currentHour = hours[0]?.offset > 0 ? null : hours[0];
   let minTemp = null;
+  let maxTemp = null;
   let maxPop = 0;
   let firstWet = null;
   let firstFreeze = null;      // 엄격 영하 (< 0°C, hourly.html / 6H 표와 100% 통일)
   let firstZeroOrBelow = null; // 0°C 이하 결빙경계 (<= 0°C)
   let firstOverlap = null;
-  let curTemp = null;
+  const precipByType = new Map();
+  const drySkyLabels = { '1': '맑음', '3': '구름많음', '4': '흐림' };
+  let highestCloud = 0;
+  let knownSkyCount = 0;
 
-  for (let i = 0; i < hours.length; i++) {
-    const h = hours[i];
+  for (const h of hours) {
     const t = h?.temp == null ? NaN : Number(h.temp);
     if (Number.isFinite(t)) {
-      if (i === 0) curTemp = t;
       if (minTemp === null || t < minTemp) minTemp = t;
+      if (maxTemp === null || t > maxTemp) maxTemp = t;
+    }
+    if (drySkyLabels[h?.sky]) {
+      knownSkyCount++;
+      highestCloud = Math.max(highestCloud, Number(h.sky));
     }
     const pop = Number(h?.chance ?? h?.pop ?? 0);
     if (Number.isFinite(pop) && pop > maxPop) maxPop = pop;
@@ -226,12 +234,14 @@ export function summarizeShortRegion12h(region) {
     const isFreeze = Number.isFinite(t) && t < 0;
     const isZeroOrBelow = Number.isFinite(t) && t <= 0;
     const hourNum = Number.isFinite(h?.hourKst) ? h.hourKst : Number(String(h?.time || '').slice(11, 13));
-    if (isWet && !firstWet) {
-      firstWet = {
+    if (isWet) {
+      const event = {
         hour: hourNum,
         type: h?.type && h.type !== '없음' ? h.type : '강수',
         time: h?.time || ''
       };
+      firstWet ??= event;
+      if (!precipByType.has(event.type)) precipByType.set(event.type, event);
     }
     if (isFreeze && !firstFreeze) {
       firstFreeze = {
@@ -260,8 +270,12 @@ export function summarizeShortRegion12h(region) {
     id: region?.id || '',
     name: region?.name || '',
     group: region?.group || '',
-    curTemp,
+    curTemp: currentHour?.temp != null && Number.isFinite(Number(currentHour.temp)) ? Number(currentHour.temp) : null,
     minTemp,
+    maxTemp,
+    currentWeather: currentHour?.skyLabel || drySkyLabels[currentHour?.sky] || '',
+    drySky: knownSkyCount === 12 ? drySkyLabels[highestCloud] : '',
+    precipEvents: [...precipByType.values()],
     maxPop,
     firstWet,
     firstFreeze,

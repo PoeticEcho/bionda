@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { fetchAwsRegions } = require('../lib/bionda-core');
 
-test('AWS 13개소는 지점목록을 재사용하고 전국 관측을 한 번만 조회한다', async () => {
+test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점에 매핑한다', async () => {
   const cache = new Map();
   const calls = [];
   const options = {
@@ -11,16 +11,15 @@ test('AWS 13개소는 지점목록을 재사용하고 전국 관측을 한 번�
     now: Date.parse('2026-11-30T00:04:00+09:00'),
     fetchImpl: async url => {
       calls.push(url.pathname);
-      if (url.pathname.endsWith('/stn_inf.php')) {
-        return new Response('# STN_ID LON LAT STN_KO\n900 127.729 35.517 서쪽\n901 128.467 35.787 동쪽');
-      }
+      assert.ok(url.pathname.endsWith('/nph-aws2_min'));
       assert.equal(url.searchParams.get('stn'), '0');
       return new Response([
-        '# YYMMDDHHMI STN TA RE RN-DAY',
-        '202611292359,900,3.1,0,15.0',
-        '202611300003,900,-1.2,0,0.0',
-        '202611300001,900,3.2,0,1.0',
-        '202611300004,901,-99.9,0,-999.0'
+        '# YYMMDDHHMI STN WD1 WS1 WDS WSS WD10 WS10 TA RE RN-15m RN-60m RN-12H RN-DAY HM PA PS TD',
+        '202611292359,264,0,0,0,0,0,0,3.1,0,0.2,0.2,15.0,15.0,90,1000,1000,2,=',
+        '202611300003,264,0,0,0,0,0,0,-1.2,0,0.0,0.0,0.0,0.0,90,1000,1000,-2,=',
+        '202611300001,264,0,0,0,0,0,0,3.2,1,0.1,1.0,1.0,1.0,90,1000,1000,2,=',
+        '202611300004,991,0,0,0,0,0,0,-99.9,-99.9,-999.0,-999.0,-999.0,-999.0,90,1000,1000,-99.9,=',
+        '202611300004,284,0,0,0,0,0,0,5.7,1,0.2,0.5,1.0,1.0,90,1000,1000,2,='
       ].join('\n'));
     }
   };
@@ -28,19 +27,44 @@ test('AWS 13개소는 지점목록을 재사용하고 전국 관측을 한 번�
   assert.equal(result.kind, 'aws-observations');
   assert.equal(result.regions.length, 13);
   const west = result.regions.find(r => r.id === 'hamyang');
-  assert.equal(west.obsStnName, '서쪽');
+  assert.equal(west.obsStnId, '264');
+  assert.equal(west.obsStnName, '함양군');
   assert.equal(west.obsTimeKst, '2026-11-30T00:03:00+09:00');
   assert.equal(west.obsTemp, -1.2);
   assert.equal(west.obsDayRainMm, 0);
+  assert.equal(west.obsRainDetected, false);
+  assert.equal(west.obsRain15mMm, 0);
   const east = result.regions.find(r => r.id === 'okpo');
   assert.equal(east.obsTemp, null);
   assert.equal(east.obsDayRainMm, null);
+  assert.equal(east.obsRainDetected, null);
+  assert.equal(east.obsRain15mMm, null);
+  const gajo = result.regions.find(r => r.id === 'gajo');
+  assert.equal(gajo.obsRainDetected, true);
+  assert.equal(gajo.obsRain15mMm, 0.2);
+  assert.equal(gajo.obsDayRainMm, 1);
   await fetchAwsRegions('test', options);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   cache.delete('aws-observations|20261130');
   const stale = await fetchAwsRegions('test', { ...options, now: options.now + 16 * 60000 });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
   assert.ok(stale.regions.every(r => r.obsDayRainMm === null && r.obsTemp === null));
+});
+
+test('도로관측 카드는 12시간 안의 최고·최저와 비·눈 시점을 요약한다', async () => {
+  const { summarizeShortRegion12h } = await import('../public/rwis-data.js');
+  const hours = Array.from({ length: 13 }, (_, offset) => ({ offset, hourKst: offset + 7, sky: '1', temp: 8 }));
+  hours[4] = { ...hours[4], sky: '3', temp: 18, wet: true, type: '비' };
+  hours[9] = { ...hours[9], sky: '4', temp: 6, wet: true, type: '눈' };
+  hours[12] = { ...hours[12], temp: -10 };
+  const summary = summarizeShortRegion12h({ hours });
+  assert.equal(summary.maxTemp, 18);
+  assert.equal(summary.minTemp, 6);
+  assert.deepEqual(summary.precipEvents.map(({ hour, type }) => [hour, type]), [[11, '비'], [16, '눈']]);
+  assert.equal(summarizeShortRegion12h({ hours: hours.slice(0, 5) }).drySky, '');
+  const incomplete = summarizeShortRegion12h({ hours: hours.slice(4).filter(h => h.offset !== 9) });
+  assert.equal(incomplete.curTemp, null);
+  assert.equal(incomplete.minTemp, 8);
 });
 
 test('거창휴 분석은 190에 한정되고 분석 확인 뒤에도 실제 FSM 격상을 알린다', async () => {
