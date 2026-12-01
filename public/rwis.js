@@ -52,12 +52,14 @@ import {
 } from './rwis-data.js';
 
 const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v1';
+const AWS_CACHE_KEY = 'weather-watch:cache:rwis-aws:v1';
 const RWIS_UI_KEY = 'weather-watch:rwis-ui:v1';
 const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
 const OVERVIEW_CACHE_KEY = 'weather-watch:cache:overview:v2';
 const WARN_HISTORY_KEY = 'weather-watch:rwis-warn-history:v1';
 const CCTV_CLIENT_TTL_MS = 15 * 60 * 1000; // 서버 /api/cctv 15분 캐시와 정렬 (5분 루프 중복 호출 절감)
 const ROAD_TREND_CLIENT_TTL_MS = 10 * 60 * 1000; // 서버 /api/road-obs-trend 10분 Edge 캐시와 정렬
+const AWS_MAX_AGE_MS = 15 * 60000;
 const rwisCacheScope = () => getApiBase() || '__same_origin__';
 
 const $ = id => document.getElementById(id);
@@ -846,7 +848,6 @@ function renderZoneCards(enriched) {
   if (!grid) return;
   const isVir = state.metric === 'vir';
   const title = isVir ? '8개 구간별 가시거리(VIR) · 시정 현황' : '8개 구간별 도로살얼음 · 노면 현황';
-  $('rwisZonesTitle').textContent = title;
   grid.setAttribute('aria-label', title);
   grid.innerHTML = enriched.zones.map(z => {
     const bucket = state.metric === 'vir' ? z.vir : z.fsm;
@@ -960,11 +961,9 @@ function renderZoneCards(enriched) {
     return `
       <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}" role="button" tabindex="0">
         <div class="rzc-top">
-          <div>
-            <div class="rzc-name">${esc(z.name.replace('–', ' ↔ '))}</div>
-            <div class="rzc-county">${esc(z.county)}${!isVir && z.fsm.mergedFrom ? ' · 012 분석 보완' : ''}${surfChip}${basisHtml}</div>
-          </div>
+          <div class="rzc-name">${esc(z.name.replace('–', ' ↔ '))}</div>
           <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir ? '가시거리 ' : ''}${esc(badgeText)}</span>
+          <div class="rzc-county">${esc(z.county)}${!isVir && z.fsm.mergedFrom ? ' · 012 분석 보완' : ''}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
           <div class="rzc-tcol rzc-tcol-road" title="${esc(roadTitle)}">
@@ -1027,7 +1026,7 @@ function getFreshAwsObservation(regionId, nowMs) {
   const obs = state.awsByRegion.get(regionId);
   const obsMs = Date.parse(obs?.obsTimeKst);
   const localDay = ms => Math.floor((ms + 9 * 3600000) / 86400000);
-  return obsMs <= nowMs && nowMs - obsMs < 15 * 60000 && localDay(obsMs) === localDay(nowMs) ? obs : null;
+  return obsMs <= nowMs && nowMs - obsMs < AWS_MAX_AGE_MS && localDay(obsMs) === localDay(nowMs) ? obs : null;
 }
 
 function formatAwsSource(obs) {
@@ -1774,6 +1773,10 @@ function countCompleteShort13Regions(payload = state.shortTerm13) {
 
 function hydrateFromCache() {
   const scope = rwisCacheScope();
+  const awsHit = readPageCache(AWS_CACHE_KEY, { expectedScope: scope, maxStaleMs: AWS_MAX_AGE_MS });
+  if (Array.isArray(awsHit?.entry.data)) {
+    state.awsByRegion = new Map(awsHit.entry.data.map(obs => [obs.id, obs]));
+  }
   const rwisHit = readPageCache(RWIS_CACHE_KEY, { expectedScope: scope });
   if (rwisHit?.entry?.data) {
     const d = rwisHit.entry.data;
@@ -1854,6 +1857,30 @@ async function fetchJsonSafe(path, timeoutMs = 11000, retries = 1) {
     }
   }
   throw lastErr || new Error('API fetch failed');
+}
+
+let awsInFlight = null;
+function loadAwsObservations() {
+  if (awsInFlight) return awsInFlight;
+  awsInFlight = fetchJsonSafe('/api/short-term-12?view=aws', 15000, 0)
+    .then(value => {
+      if (value?.kind !== 'aws-observations' || !Array.isArray(value.regions)) return;
+      const now = Date.now();
+      for (const obs of value.regions) {
+        const current = getFreshAwsObservation(obs.id, now);
+        if (!current || Date.parse(obs.obsTimeKst) >= Date.parse(current.obsTimeKst)) {
+          state.awsByRegion.set(obs.id, obs);
+        }
+      }
+      const fresh = Array.from(state.awsByRegion.keys(), id => getFreshAwsObservation(id, now)).filter(Boolean);
+      if (fresh.length) writePageCache(AWS_CACHE_KEY, { scope: rwisCacheScope(), data: fresh });
+    })
+    .catch(() => {})
+    .finally(() => {
+      awsInFlight = null;
+      renderSidePanel(getEnriched());
+    });
+  return awsInFlight;
 }
 
 function buildFiveCountyWarningsQuery() {
@@ -2005,12 +2032,7 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
         syncBranchIceAlertModal();
       }),
       roadObsTask,
-      fetchJsonSafe('/api/short-term-12?view=aws', 15000, 0)
-        .then(value => {
-          if (gen !== rwisLoadGen || value?.kind !== 'aws-observations' || !Array.isArray(value.regions)) return;
-          state.awsByRegion = new Map(value.regions.map(r => [r.id, r]));
-          renderSidePanel(getEnriched());
-        }).catch(() => {}),
+      loadAwsObservations(),
       ...(needTrend ? [
         // P2.5: 6시간 노면·기온 추세 스파크라인 — 실시간 road-obs 완료 직후 출발하여 KMA 연결 경합 방지 및 최신 슬롯 캐시 재사용!
         roadObsTask.finally(() => {
@@ -2154,12 +2176,13 @@ document.querySelectorAll('[data-metric]').forEach(btn => {
   });
 });
 
-document.querySelectorAll('[data-dir]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    state.dir = btn.dataset.dir;
-    document.querySelectorAll('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
-    renderAll();
-  });
+const directions = { both: { label: '양방향', next: 'E' }, E: { label: '대구 ↑', next: 'S' }, S: { label: '광주 ↓', next: 'both' } };
+$('rwisDirectionBtn').addEventListener('click', ({ currentTarget: btn }) => {
+  state.dir = directions[state.dir].next;
+  const { label, next } = directions[state.dir];
+  btn.textContent = label;
+  btn.setAttribute('aria-label', `표시 방향 ${label}. 다음 ${directions[next].label}`);
+  renderAll();
 });
 
 if ($('toggleRoadTempOverlay')) {
@@ -2552,10 +2575,13 @@ if (!state.rwisStatus && !state.roadStations.length) {
 }
 if (policy.shouldFetchNow) {
   loadAllData({ force: false, silent: state.fromCache });
-} else if (policy.backgroundDwellDelayMs != null) {
-  state.dwellTimer = setTimeout(() => {
-    if (!document.hidden) loadAllData({ force: false, silent: true });
-  }, policy.backgroundDwellDelayMs);
+} else {
+  loadAwsObservations();
+  if (policy.backgroundDwellDelayMs != null) {
+    state.dwellTimer = setTimeout(() => {
+      if (!document.hidden) loadAllData({ force: false, silent: true });
+    }, policy.backgroundDwellDelayMs);
+  }
 }
 
 // 타 탭(도로기상 상황판 index.html)에서 더 최신 분(tm1) 도로관측 수신 시 0ms 실시간 미러링
