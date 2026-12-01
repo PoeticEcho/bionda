@@ -1057,3 +1057,114 @@ test('도로살얼음 격상 팝업 TV 고도화: 1분(60초) 카운트다운, 8
   assert.equal(wave2.escalationGroups[1].spanCols, 2);
   assert.deepEqual(wave2.escalationGroups[1].items.map(x => x.id), ['zone:160', 'zone:180']);
 });
+
+test('RWIS 미수신·빈칸 핫픽스: 무관측소 구간(180·200·220) 인접 참고 연결, 실제 센서 결측(-999) 경고 표시, 기상청 RWIS 지연 배지를 검증한다', async () => {
+  const {
+    CORRIDOR_MAP_STATIONS,
+    enrichZonesWithBionda,
+    branchAlertItems,
+    buildZoneTempTrendSeries,
+    renderMicroSparklineSvg,
+    formatStationBasisLabel,
+    formatRwisCalloutLines,
+    formatRwisSourceStampBits
+  } = await import('../public/rwis-data.js');
+
+  const nowMs = Date.parse('2026-12-01T15:08:00+09:00');
+  const fullCorridorStations = [
+    { stnId: '14206', name: '함양(도)', milepostKm: 95.0, roadTemp: 21.3, temp: 20.1, humidity: 22, surfaceCode: 1, surfaceState: '건조' },
+    { stnId: '14409', name: '죽산천교(도)', milepostKm: 102.9, roadTemp: 20.9, temp: null, humidity: null, surfaceCode: 1, surfaceState: '건조' },
+    { stnId: '14207', name: '남상졸음(도)', milepostKm: 115.3, roadTemp: 21.4, temp: 20.3, humidity: 16, surfaceCode: 1, surfaceState: '건조' },
+    { stnId: '14208', name: '거창휴(도)', milepostKm: 134.1, roadTemp: 22.5, temp: 19.3, humidity: 21, surfaceCode: 1, surfaceState: '건조' },
+    { stnId: '14209', name: '양전교(도)', milepostKm: 158.2, roadTemp: 21.2, temp: 20.9, humidity: 30, surfaceCode: 1, surfaceState: '건조' },
+    { stnId: '14103', name: '논공휴(도)', milepostKm: 169.2, roadTemp: 25.2, temp: 21.3, humidity: 31, surfaceCode: 1, surfaceState: '건조' },
+    { stnId: '14410', name: '논공교(도)', milepostKm: 171.3, roadTemp: 20.5, temp: null, humidity: null, surfaceCode: 1, surfaceState: '건조' }
+  ];
+
+  // 1) 내부 설치 RWIS가 없는 180(거창↔가조)·200(해인사↔고령)·220(동고령↔고령JC)이 빈칸(—) 대신 최단거리 인접 RWIS 참고값을 표출하고, 경보 스코프는 오염시키지 않는다
+  const roadRisk = { stationRisks: [{ stnId: '14208', iceLevel: 3 }] };
+  const enriched = enrichZonesWithBionda({ rwisZones: [], roadStations: fullCorridorStations, roadRisk });
+  const z180 = enriched.zones.find(z => z.suffix === '180');
+  const z200 = enriched.zones.find(z => z.suffix === '200');
+  const z220 = enriched.zones.find(z => z.suffix === '220');
+  assert.equal(z180.roadObs.obsStatus, 'nearby-ref');
+  assert.equal(z180.roadObs.isNearbyRef, true);
+  assert.equal(z180.roadObs.minRoadTemp, 22.5);
+  assert.equal(z180.roadObs.minAirTemp, 19.3);
+  assert.equal(formatStationBasisLabel(z180.roadObs.stationName, { isNearbyRef: true }), '인접 거창휴 참고');
+  assert.equal(formatStationBasisLabel(z200.roadObs.stationName, { isNearbyRef: true }), '인접 양전교 참고');
+  assert.equal(formatStationBasisLabel(z220.roadObs.stationName, { isNearbyRef: true }), '인접 논공휴 참고');
+
+  // 경보 스코프 격리: 14208의 012 분석(3단계)은 오직 190에만 반영되고 180·200으로 번지지 않음
+  const alerts = branchAlertItems(enriched.zones, { fsmTime: '202612011430', frgTime: '202612011505' });
+  assert.deepEqual(alerts.filter(a => a.iceLevel !== null).map(a => a.id), ['frg-zone:190']);
+
+  // 180 구간의 6h+2h 스파크라인도 인접 관측소 시계열로 정상 렌더링 (빈 점선 is-empty 아님)
+  const trendTimes = [
+    '2026-12-01T13:00:00+09:00',
+    '2026-12-01T14:00:00+09:00',
+    '2026-12-01T15:00:00+09:00'
+  ];
+  const roadTrend = {
+    ok: true,
+    hours: 6,
+    times: trendTimes,
+    stations: {
+      '14208': { name: '거창휴(도)', km: 134.1, tr: [19.8, 21.4, 22.3], ta: [17.5, 18.6, 19.2] }
+    }
+  };
+  const s180 = buildZoneTempTrendSeries({ zone: z180, roadTrend, nowMs });
+  assert.equal(s180.tr.curVal, 22.5);
+  assert.ok(!renderMicroSparklineSvg(s180.tr, { kind: 'road', uid: 'z180' }).includes('is-empty'));
+
+  // 2) 최단거리 인접 관측소(14208 거창휴)가 고장(-999)이면 차순위 인접 관측소(14207 남상졸음)로 자동 폴백한다
+  const geochangFaultList = fullCorridorStations.map(s => (
+    s.stnId === '14208' ? { ...s, roadTemp: null, temp: null, humidity: null, surfaceCode: null, surfaceState: '관측중' } : s
+  ));
+  const faultEnriched = enrichZonesWithBionda({ rwisZones: [], roadStations: geochangFaultList });
+  const z190Fault = faultEnriched.zones.find(z => z.suffix === '190'); // 190은 내부 관측소(14208) 단독 고장 -> sensor-fault!
+  const z180Fallback = faultEnriched.zones.find(z => z.suffix === '180'); // 180은 14207 남상졸음 참고로 폴백!
+  assert.equal(z190Fault.roadObs.obsStatus, 'sensor-fault');
+  assert.equal(z190Fault.roadObs.isSensorFault, true);
+  assert.equal(z190Fault.roadObs.minRoadTemp, null);
+  assert.equal(formatStationBasisLabel(z190Fault.roadObs.stationName, { isFault: true }), '거창휴 결측');
+  assert.equal(z180Fallback.roadObs.obsStatus, 'nearby-ref');
+  assert.equal(z180Fallback.roadObs.stationId, '14207');
+  assert.equal(formatStationBasisLabel(z180Fallback.roadObs.stationName, { isNearbyRef: true }), '인접 남상졸음 참고');
+
+  // 센서 결측 구간은 과거 이력이 남아 있어도 허위 현재값/+2h 예측을 생성하지 않음
+  const faultSeries = buildZoneTempTrendSeries({ zone: z190Fault, roadTrend, nowMs });
+  assert.equal(faultSeries.tr.curVal, null);
+  assert.equal(faultSeries.tr.pred2h, null);
+
+  // 3) 노선도 콜아웃: 관측소 전체 결측(-999) 시 지도에서 사라지지 않고 '미수신 / 센서 결측 · 점검중' 반환 + 노면만 결측 시 허위 '건조' 금지
+  const stnGeochang = CORRIDOR_MAP_STATIONS.find(s => s.stnId === '14208');
+  const fullFaultLines = formatRwisCalloutLines(stnGeochang, { roadTemp: null, temp: null, surfaceState: '관측중' });
+  assert.equal(fullFaultLines.isFault, true);
+  assert.equal(fullFaultLines.titleLeft, '거창휴(134k)');
+  assert.equal(fullFaultLines.titleRight, '미수신');
+  assert.equal(fullFaultLines.subLine, '센서 결측 · 점검중');
+
+  const roadOnlyFaultLines = formatRwisCalloutLines(stnGeochang, { roadTemp: null, temp: 4.1, humidity: 68, surfaceState: '관측중' });
+  assert.equal(roadOnlyFaultLines.isFault, false);
+  assert.equal(roadOnlyFaultLines.titleRight, '4.1°');
+  assert.equal(roadOnlyFaultLines.subLine, '노면 결측 - 미수신 (68%)');
+  assert.ok(!roadOnlyFaultLines.subLine.includes('건조'), '노면온도·상태 결측 시 허위 건조 표출 금지');
+
+  // 4) 기상청 RWIS 상류 시각 지연(25분 이상, 예: 15:08 기준 RWIS 14:30 = 38분 지연) 시 지연 배지 노출
+  const delayedBits = formatRwisSourceStampBits({
+    roadHm: '15:06', roadAgeMin: 2,
+    frHm: '14:30', frAgeMin: 38,
+    vrHm: '14:40', vrAgeMin: 28,
+    metric: 'fsm'
+  });
+  assert.deepEqual(delayedBits, ['노면실측 15:06', 'RWIS 14:30 ⚠지연(38분)', '안개 14:40']);
+
+  const normalBits = formatRwisSourceStampBits({
+    roadHm: '15:06', roadAgeMin: 2,
+    frHm: '15:00', frAgeMin: 8,
+    vrHm: '15:00', vrAgeMin: 8,
+    metric: 'fsm'
+  });
+  assert.deepEqual(normalBits, ['노면실측 15:06', 'RWIS 15:00']);
+});

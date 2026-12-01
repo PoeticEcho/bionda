@@ -50,6 +50,7 @@ import {
   renderMicroSparklineSvg,
   formatStationBasisLabel,
   formatRwisCalloutLines,
+  formatRwisSourceStampBits,
   computeMobileBigMapLayout,
   RWIS_MAP_SIZE
 } from './rwis-data.js';
@@ -380,16 +381,21 @@ function renderCorridorMap(enriched) {
   const roadHm = effectiveRoadTm ? formatKstHm(effectiveRoadTm).slice(6) : '';
   const frHm = frRaw ? formatKstHm(frRaw).slice(6) : '';
   const vrHm = vrRaw ? formatKstHm(vrRaw).slice(6) : '';
-  const roadAgeMin = Math.floor(getRoadObsAgeMs() / 60000);
-  const baseBits = [];
-  if (roadHm) baseBits.push(roadAgeMin >= 10 && Number.isFinite(roadAgeMin) ? `노면실측 ${roadHm} ⚠${roadAgeMin}분전` : `노면실측 ${roadHm}`);
-  if (state.metric === 'vir') {
-    if (vrHm) baseBits.push(`가시거리 ${vrHm}`);
-    if (frHm && vrHm && frHm !== vrHm) baseBits.push(`살얼음 ${frHm}`);
-  } else {
-    if (frHm) baseBits.push(`RWIS ${frHm}`);
-    if (vrHm && frHm && vrHm !== frHm) baseBits.push(`안개 ${vrHm}`);
-  }
+  const nowMs = Date.now();
+  const roadAgeMin = Math.floor(getRoadObsAgeMs(nowMs) / 60000);
+  const frMs = parseTm12ToMs(frRaw);
+  const vrMs = parseTm12ToMs(vrRaw);
+  const frAgeMin = Number.isFinite(frMs) ? Math.max(0, Math.floor((nowMs - frMs) / 60000)) : Infinity;
+  const vrAgeMin = Number.isFinite(vrMs) ? Math.max(0, Math.floor((nowMs - vrMs) / 60000)) : Infinity;
+  const baseBits = formatRwisSourceStampBits({
+    roadHm,
+    roadAgeMin,
+    frHm,
+    frAgeMin,
+    vrHm,
+    vrAgeMin,
+    metric: state.metric
+  });
   const stampHeadline = syncStamp
     ? `갱신 ${syncStamp}${baseBits.length ? ` (${baseBits.join(' · ')})` : ''}`
     : '수신 중';
@@ -549,8 +555,9 @@ function renderCorridorMap(enriched) {
     const stnMap = new Map(state.roadStations.map(s => [String(s.stnId), s]));
     const stnRisks = indexStationRisks(state.roadRisk);
     for (const stn of CORRIDOR_MAP_STATIONS) {
-      const obs = stnMap.get(stn.stnId);
-      if (!obs || (!Number.isFinite(obs.roadTemp) && !Number.isFinite(obs.temp))) continue;
+      const obs = stnMap.get(stn.stnId) || null;
+      const lines = formatRwisCalloutLines(stn, obs);
+      const isFault = Boolean(lines.isFault);
 
       const q = G.map(mapX(stn.lon), mapY(stn.lat));
       const dock = stn.dock || { cx: q.x, cy: q.y - 60, row: 'top' };
@@ -558,13 +565,17 @@ function renderCorridorMap(enriched) {
       const dcy = dock.cy;
       const anchorY = dock.row === 'top' ? dcy + CARD_H / 2 : dcy - CARD_H / 2;
 
-      const tr = obs.roadTemp;
+      const tr = Number.isFinite(obs?.roadTemp) ? obs.roadTemp : null;
       const iceLv = normalizeZoneGrade(stnRisks.get(stn.stnId)?.iceLevel) ?? 0;
-      const surfCode = Number(obs.surfaceCode) || 0;
+      const surfCode = Number(obs?.surfaceCode) || 0;
       let barCol = '#38dbf8';
       let subCol = '#a7e8dc';
       let strokeCol = 'rgba(56, 219, 248, 0.42)';
-      if (iceLv >= 3 || [4, 5, 13, 15].includes(surfCode) || (tr !== null && tr <= 0.5)) {
+      if (isFault) {
+        barCol = '#f59e0b';
+        subCol = '#fde68a';
+        strokeCol = 'rgba(245, 158, 11, 0.72)';
+      } else if (iceLv >= 3 || [4, 5, 13, 15].includes(surfCode) || (tr !== null && tr <= 0.5)) {
         barCol = '#f43f5e';
         subCol = '#fecaca';
         strokeCol = '#f43f5e';
@@ -578,8 +589,7 @@ function renderCorridorMap(enriched) {
         strokeCol = 'rgba(250, 204, 21, 0.58)';
       }
 
-      const lines = formatRwisCalloutLines(stn, obs);
-      rwisRenderList.push({ stn, q, dcx, dcy, anchorY, barCol, subCol, strokeCol, lines, iceLv });
+      rwisRenderList.push({ stn, q, dcx, dcy, anchorY, barCol, subCol, strokeCol, lines, iceLv, isFault });
     }
   }
 
@@ -615,7 +625,8 @@ function renderCorridorMap(enriched) {
   // 3. Background Leader-Line Underlay (모든 지시선을 고속도로·이정·시군·13개지역·IC·RWIS 카드 아래 최하위 레이어로 배치!)
   out.push('<g class="map-leader-underlay" aria-hidden="true">');
   for (const item of rwisRenderList) {
-    out.push(`<line x1="${n1(item.q.x)}" y1="${n1(item.q.y)}" x2="${n1(item.dcx)}" y2="${n1(item.anchorY)}" stroke="${item.barCol}" stroke-width="1.35" opacity="0.44"/>`);
+    const dashAttr = item.isFault ? ' stroke-dasharray="4 3"' : '';
+    out.push(`<line x1="${n1(item.q.x)}" y1="${n1(item.q.y)}" x2="${n1(item.dcx)}" y2="${n1(item.anchorY)}" stroke="${item.barCol}" stroke-width="1.35"${dashAttr} opacity="0.48"/>`);
   }
   for (const s13 of short13RenderList) {
     out.push(`<line x1="${n1(s13.q.x)}" y1="${n1(s13.q.y)}" x2="${n1(s13.px)}" y2="${n1(s13.py)}" stroke="${s13.strokeCol}" stroke-width="1.15" stroke-dasharray="2.5 3" opacity="0.42"/>`);
@@ -761,8 +772,11 @@ function renderCorridorMap(enriched) {
     for (const item of rwisRenderList) {
       const { stn, dcx, dcy, anchorY, barCol, subCol, strokeCol, lines, iceLv } = item;
       const stnBlinkCls = iceLv >= 3 ? ' rwis-zone-blink-danger' : iceLv === 2 ? ' rwis-zone-blink-caution' : '';
-      out.push(`<g class="rwis-stn-hit${stnBlinkCls}" data-km="${stn.km}" data-name="${esc(stn.shortName || stn.label)}" style="cursor:pointer">`);
-      out.push(`<title>[도로기상관측 ${stn.km.toFixed(1)}km · ${esc(stn.label)}] ${esc(lines.titleLeft)} ${esc(lines.titleRight)} · ${esc(lines.subLine)} (클릭 시 인근 실시간 CCTV 재생)</title>`);
+      const calloutTitle = lines.isFault
+        ? `[센서 결측 · 미수신] 도로기상관측소(${stn.label}, ${stn.km.toFixed(1)}km) 실측값(-999) 미수신 상태 · 기상청 RWIS에서도 '-'로 표출됨 (클릭 시 인근 실시간 CCTV 확인)`
+        : `[도로기상관측 ${stn.km.toFixed(1)}km · ${esc(stn.label)}] ${esc(lines.titleLeft)} ${esc(lines.titleRight)} · ${esc(lines.subLine)} (클릭 시 인근 실시간 CCTV 재생)`;
+      out.push(`<g class="rwis-stn-hit${stnBlinkCls}${lines.isFault ? ' is-stn-fault' : ''}" data-km="${stn.km}" data-name="${esc(stn.shortName || stn.label)}" style="cursor:pointer">`);
+      out.push(`<title>${esc(calloutTitle)}</title>`);
       out.push(`<circle cx="${n1(dcx)}" cy="${n1(anchorY)}" r="2.6" fill="${barCol}" opacity="0.88"/>`);
       out.push(`<g transform="translate(${n1(dcx)}, ${n1(dcy)})" filter="url(#rwShadow)">`);
       out.push(`<rect x="${-CARD_W / 2}" y="${-CARD_H / 2}" width="${CARD_W}" height="${CARD_H}" rx="11" fill="url(#rwCalloutBg)" stroke="${strokeCol}" stroke-width="1.45"/>`);
@@ -771,6 +785,8 @@ function renderCorridorMap(enriched) {
       out.push(`<text x="${-CARD_W / 2 + 18}" y="-4.5" fill="#eefcf9" font-size="15.5" font-weight="850" letter-spacing="-0.3">${esc(lines.titleLeft)}</text>`);
       if (lines.hasAir) {
         out.push(`<text x="${CARD_W / 2 - 12}" y="-3" text-anchor="end" fill="#ffffff" font-size="18.5" font-weight="900">${esc(lines.titleRight)}</text>`);
+      } else if (lines.isFault) {
+        out.push(`<text x="${CARD_W / 2 - 12}" y="-4.5" text-anchor="end" fill="#fbbf24" font-size="13.5" font-weight="850">${esc(lines.titleRight)}</text>`);
       } else {
         out.push(`<text x="${CARD_W / 2 - 12}" y="-5" text-anchor="end" fill="#8db4d9" font-size="12.5" font-weight="750">${esc(lines.titleRight)}</text>`);
       }
@@ -791,13 +807,14 @@ function renderCorridorMap(enriched) {
     { lv: 0, text: '0단계 안전' },
     { lv: 1, text: '1단계 관심' },
     { lv: 2, text: '2단계 주의' },
-    { lv: 3, text: '3단계 위험' }
+    { lv: 3, text: '3단계 위험' },
+    { lv: -1, col: '#64748b', text: '미수신·결측' }
   ];
   let lx = 28;
   for (const li of legItems) {
-    out.push(`<rect x="${lx}" y="${footY + 13}" width="30" height="9" rx="4.5" fill="${LEVEL_COLORS[li.lv]}"/>`);
+    out.push(`<rect x="${lx}" y="${footY + 13}" width="30" height="9" rx="4.5" fill="${li.col || LEVEL_COLORS[li.lv]}"/>`);
     out.push(`<text x="${lx + 38}" y="${footY + 23}" fill="#e2eefb" font-size="16" font-weight="800">${li.text}</text>`);
-    lx += 148;
+    lx += 146;
   }
   out.push(`<text x="28" y="${footY + 48}" fill="#8fb2d4" font-size="14" font-weight="650">방향 · 양방향(위: 대구방향 상행 / 아래: 광주방향 하행) · 이정 95.0–176.0km · 지명: 전북·경남·경북·대구 (함양·거창·합천·고령·달성군)</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="#9bb8d6" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(13개소) · CCTV 62지점</text>`);
@@ -866,25 +883,37 @@ function renderZoneCards(enriched) {
 
     // Road Obs + 6h 실측 · 2h 예측 초소형 인라인 스파크라인 (P2.5)
     const ro = z.roadObs;
+    const isSensorFault = ro.obsStatus === 'sensor-fault';
+    const isNearbyRef = Boolean(ro.isNearbyRef);
     const hasRoadTemp = Number.isFinite(ro.minRoadTemp);
     const hasAirTemp = Number.isFinite(ro.minAirTemp);
     const tempCls = hasRoadTemp
       ? (ro.minRoadTemp <= 0.5 ? 'is-freeze' : ro.minRoadTemp <= 2.5 ? 'is-cold' : '')
-      : '';
+      : (isSensorFault ? 'is-fault' : '');
     const airCls = hasAirTemp
       ? (ro.minAirTemp < 0 ? 'is-freeze' : ro.minAirTemp <= 0.5 ? 'is-cold' : '')
-      : '';
-    const roadTempVal = hasRoadTemp ? `${ro.minRoadTemp.toFixed(1)}°` : '—';
-    const airTempVal = hasAirTemp ? `${ro.minAirTemp.toFixed(1)}°` : '—';
+      : (isSensorFault ? 'is-fault' : '');
+    const roadTempVal = hasRoadTemp ? `${ro.minRoadTemp.toFixed(1)}°` : (isSensorFault ? '결측' : '—');
+    const airTempVal = hasAirTemp ? `${ro.minAirTemp.toFixed(1)}°` : (isSensorFault ? '결측' : '—');
 
     const surfLabel = ro.surfaceState || '';
     const surfCode = Number(ro.surfaceCode);
     const isMoistChip = [2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15].includes(surfCode) || /습윤|습기|수막|젖음|결빙|적설|슬러시|서리/.test(surfLabel);
-    const surfChip = surfLabel
-      ? `<span class="rzc-surf-chip${isMoistChip ? ' is-wet' : ''}">${esc(surfLabel)}</span>`
+    const surfChip = isSensorFault
+      ? '<span class="rzc-surf-chip is-fault" title="기상청 도로기상관측소 센서 결측(-999) · 미수신">⚠ 센서 미수신</span>'
+      : surfLabel
+        ? `<span class="rzc-surf-chip${isMoistChip ? ' is-wet' : ''}">${esc(surfLabel)}</span>`
+        : '';
+    const basisTxt = formatStationBasisLabel(ro.stationName, { isNearbyRef, isFault: isSensorFault });
+    const basisCls = isSensorFault ? ' is-fault' : isNearbyRef ? ' is-nearby' : '';
+    const basisTitle = isNearbyRef
+      ? '해당 IC 구간 내부에는 기상청 설치 RWIS가 없어 최단거리 인접 RWIS 실측값을 참고로 표출합니다 (경보 격상에는 미반영)'
+      : isSensorFault
+        ? '기상청 도로기상관측소 센서 결측(-999) 상태입니다 (기상청 RWIS 누리집에서도 동일하게 - 로 표시됨)'
+        : '';
+    const basisHtml = basisTxt
+      ? `<span class="rzc-stn-basis${basisCls}"${basisTitle ? ` title="${esc(basisTitle)}"` : ''}>${esc(basisTxt)}</span>`
       : '';
-    const basisTxt = formatStationBasisLabel(ro.stationName);
-    const basisHtml = basisTxt ? `<span class="rzc-stn-basis">${esc(basisTxt)}</span>` : '';
 
     const trend = buildZoneTempTrendSeries({
       zone: z,
@@ -905,7 +934,9 @@ function renderZoneCards(enriched) {
 
     const formatTrendTitle = (label, s, extra) => {
       const segs = [`[${label} · 6h 실측 + 2h 예측]`];
-      if (s.startVal !== null && s.curVal !== null) {
+      if (isSensorFault) {
+        segs.push('관측소 센서 결측(-999) · 기상청 미수신');
+      } else if (s.startVal !== null && s.curVal !== null) {
         const sign = s.delta6h > 0 ? '+' : '';
         segs.push(`6h전 ${s.startVal.toFixed(1)}°C → 현재 ${s.curVal.toFixed(1)}°C (${sign}${s.delta6h.toFixed(1)}°C)`);
       } else if (s.curVal !== null) {
@@ -922,7 +953,8 @@ function renderZoneCards(enriched) {
 
     const roadSparkSvg = renderMicroSparklineSvg(trend.tr, { kind: 'road', uid: `z${z.suffix}-tr` });
     const airSparkSvg = renderMicroSparklineSvg(trend.ta, { kind: 'air', uid: `z${z.suffix}-ta` });
-    const roadTitle = formatTrendTitle('노면 TR1', trend.tr, trend.stationName ? `관측소: ${trend.stationName}` : '');
+    const stnRoleLabel = isNearbyRef ? '인접 참고 관측소' : '관측소';
+    const roadTitle = formatTrendTitle('노면 TR1', trend.tr, trend.stationName ? `${stnRoleLabel}: ${trend.stationName}` : '');
     const airTitle = formatTrendTitle('기온 TA', trend.ta, surfLabel ? `노면상태: ${surfLabel}` : '13개소 단기예보 연동');
 
     // Short-term 13 forecast line
@@ -1095,7 +1127,10 @@ function renderSidePanel(enriched) {
       tbody.innerHTML = list.map(s => {
         const tr = Number.isFinite(s.roadTemp) ? s.roadTemp : null;
         const ta = Number.isFinite(s.temp) ? s.temp : null;
-        const trCls = tr === null ? '' : tr <= 0.5 ? 'td-freeze' : tr <= 2.5 ? 'td-cold' : '';
+        const isStnFault = tr === null && ta === null;
+        const isBridgeOnly = tr !== null && ta === null && Boolean(s.stationType?.includes('결빙'));
+        const trCls = tr === null ? (isStnFault ? 'td-fault' : '') : tr <= 0.5 ? 'td-freeze' : tr <= 2.5 ? 'td-cold' : '';
+        const taCls = isStnFault ? 'td-fault' : '';
         const kmTxt = Number.isFinite(s.milepostKm) ? `${s.milepostKm.toFixed(1)}k` : '';
         const typeBadge = s.stationType?.includes('결빙')
           ? '<span class="rwis-stn-type">결빙</span>'
@@ -1107,13 +1142,23 @@ function renderSidePanel(enriched) {
         const iceBadge = iceLv !== null
           ? `<span class="rzc-badge lv-${iceLv}" style="padding:1px 6px;font-size:11px;">${LEVEL_NAME[iceLv]}</span>`
           : '<span style="color:#6d8dad;font-size:11px;">정보 없음</span>';
-        const stateTxt = s.surfaceState && s.surfaceState !== '관측중' ? s.surfaceState : '—';
+        const stateHtml = isStnFault
+          ? '<span class="rwis-stn-fault" title="기상청 도로기상관측소 센서 결측(-999) · 미수신">⚠ 결측·미수신</span>'
+          : esc(s.surfaceState && s.surfaceState !== '관측중' ? s.surfaceState : '—');
+        const trHtml = tr !== null ? `${tr.toFixed(1)}°C` : (isStnFault ? '결측' : '—');
+        const taHtml = ta !== null
+          ? `${ta.toFixed(1)}°C`
+          : isStnFault
+            ? '결측'
+            : isBridgeOnly
+              ? '<span style="color:#6d8dad;font-size:11px;" title="교량 결빙전용 관측소(대기온도 센서 미설치)">교량</span>'
+              : '—';
         return `
           <tr>
             <td>${esc(s.name)} <span style="color:#7da0c4;font-size:11.5px;">${kmTxt}</span>${typeBadge}</td>
-            <td class="td-num ${trCls}">${tr !== null ? `${tr.toFixed(1)}°C` : '—'}</td>
-            <td class="td-num">${ta !== null ? `${ta.toFixed(1)}°C` : '—'}</td>
-            <td>${esc(stateTxt)}</td>
+            <td class="td-num ${trCls}">${trHtml}</td>
+            <td class="td-num ${taCls}">${taHtml}</td>
+            <td>${stateHtml}</td>
             <td class="td-num">${iceBadge}</td>
           </tr>
         `;

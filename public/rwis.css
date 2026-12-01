@@ -294,12 +294,27 @@ body.rwis-page .top-header {
   color: #7ee8ff;
   border: 1px solid rgba(56, 219, 248, 0.4);
 }
+.rzc-surf-chip.is-fault {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.48);
+}
 .rzc-stn-basis {
   font-size: 10.8px;
   font-weight: 650;
   color: #7fa3c7;
   letter-spacing: -0.02em;
   white-space: nowrap;
+}
+.rzc-stn-basis.is-nearby {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.12);
+  padding: 0 5px;
+  border-radius: 4px;
+}
+.rzc-stn-basis.is-fault {
+  color: #fcd34d;
+  font-weight: 750;
 }
 
 .rzc-badge {
@@ -372,6 +387,7 @@ body.rwis-page .top-header {
 }
 .rzc-road-temp.is-cold { color: #fb923c; }
 .rzc-road-temp.is-freeze { color: #fb7185; }
+.rzc-road-temp.is-fault { color: #fbbf24; font-size: clamp(12.5px, 0.8vw, 14px); }
 .rzc-air-val {
   font-size: clamp(13.5px, 0.84vw, 15px);
   font-weight: 850;
@@ -381,6 +397,7 @@ body.rwis-page .top-header {
 }
 .rzc-air-val.is-cold { color: #60a5fa; }
 .rzc-air-val.is-freeze { color: #fb7185; }
+.rzc-air-val.is-fault { color: #fbbf24; font-size: clamp(12.5px, 0.8vw, 14px); }
 .rzc-pred-chip {
   margin-left: auto;
   font-size: 10.5px;
@@ -878,6 +895,17 @@ body.rwis-page .top-header {
 }
 .rwis-obs-table .td-cold { color: #fb923c; font-weight: 850; }
 .rwis-obs-table .td-freeze { color: #fb7185; font-weight: 900; }
+.rwis-obs-table .td-fault { color: #fbbf24; font-weight: 800; font-size: 12px; }
+.rwis-stn-fault {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
 .rwis-stn-type {
   display: inline-block;
   margin-left: 4px;
