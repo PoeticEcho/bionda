@@ -1,6 +1,63 @@
 // Auto-generated standalone single-file Cloudflare Worker bundle
 // Build: npm run build:worker
 
+// Shared by the browser, Node server, and Cloudflare Worker.
+(function () {
+  const minute = 60000;
+  const kstOffset = 9 * 60 * minute;
+  const shortHours = [2, 5, 8, 11, 14, 17, 20, 23];
+
+  function getForecastFreshness(payload, now = Date.now()) {
+    const sources = payload?.sources || {};
+    const shortClock = new Date(now + kstOffset - 11 * minute);
+    const shortHour = shortHours.filter(hour => hour <= shortClock.getUTCHours()).at(-1) ?? -1;
+    const expectedShort = shortClock.setUTCHours(shortHour, 0, 0, 0) - kstOffset;
+    const expectedUltra = Math.floor((now - 35 * minute) / (60 * minute)) * 60 * minute + 30 * minute;
+    const expectedVsrt = Math.floor((now - 15 * minute) / (10 * minute)) * 10 * minute;
+    const compare = (stamp, expected, optional = false) => {
+      const actual = Date.parse(stamp || '');
+      const valid = Number.isFinite(actual) && actual <= now;
+      return {
+        actual: valid ? new Date(actual).toISOString() : null,
+        expected: new Date(expected).toISOString(),
+        state: !valid ? (optional && !stamp ? 'unavailable' : 'missing') : actual < expected ? 'behind' : 'current'
+      };
+    };
+    const products = {
+      short: compare(sources.shortBase, expectedShort),
+      ultra: compare(sources.ultraBase, expectedUltra),
+      vsrt10m: compare(sources.vsrt10mBase, expectedVsrt, true)
+    };
+    const stale = Object.values(products).some(({ state }) => state === 'behind' || state === 'missing');
+    const partial = Array.isArray(payload?.regions) && payload.regions.filter(region => region?.hours?.length).length < 13;
+    const status = sources.mixedGeneration ? 'mixed' : stale ? 'stale' : partial ? 'partial' : sources.isFallback ? 'fallback' : 'fresh';
+    const generated = Date.parse(payload?.updatedAt || '');
+    return { status, stale, partial, products, ageMinutes: Number.isFinite(generated) && generated <= now ? Math.floor((now - generated) / minute) : null };
+  }
+
+  function withForecastFreshness(payload, now = Date.now()) {
+    if (!payload?.ok || !payload.sources || !Array.isArray(payload.regions)) return payload;
+    const freshness = getForecastFreshness(payload, now);
+    return { ...payload, sources: { ...payload.sources, status: freshness.status, freshness } };
+  }
+
+  function canPromoteForecastSnapshot(next, previous) {
+    if (!next?.ok || next.sources?.mixedGeneration || next.sources?.isFallback
+      || (next.regions || []).filter(region => region.hours?.length).length < 13) return false;
+    return ['shortBase', 'ultraBase', 'vsrt10mBase'].every(key => {
+      const before = Date.parse(previous?.sources?.[key] || '');
+      const after = Date.parse(next.sources?.[key] || '');
+      if (key === 'vsrt10mBase' && !Number.isFinite(before) && !Number.isFinite(after)) return true;
+      return Number.isFinite(after) && (!Number.isFinite(before) || after >= before);
+    });
+  }
+
+  const api = { getForecastFreshness, withForecastFreshness, canPromoteForecastSnapshot };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else globalThis.biondaForecastFreshness = api;
+})();
+
+const { getForecastFreshness, withForecastFreshness, canPromoteForecastSnapshot } = globalThis.biondaForecastFreshness;
 /**
  * 비온다? × 날씨봇 — 런타임 공통 순수 KMA 파싱·격자·도로관측·특보 엔진
  * Node.js (server.js)와 Cloudflare Workers (cloudflare/worker.js)가 동일 로직을 공유합니다.
@@ -1465,7 +1522,7 @@ function buildShortTerm12Payload({ now = Date.now(), regionResults = [] }) {
   const shortTag = oldestShort ? oldestShort.replace(/\D/g, '').slice(0, 12) : 'none';
   const ultraTag = oldestUltra ? oldestUltra.replace(/\D/g, '').slice(0, 12) : 'none';
 
-  return {
+  return withForecastFreshness({
     ok: true,
     mode: 'short-term-12',
     snapshotId: `kma-short13-${shortTag}-${ultraTag}${mixedGeneration ? '-mixed' : ''}`,
@@ -1489,7 +1546,7 @@ function buildShortTerm12Payload({ now = Date.now(), regionResults = [] }) {
       tomorrow: kpiFor('tomorrow')
     },
     regions
-  };
+  }, now);
 }
 
 function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 12 * 3600000 } = {}) {
@@ -1536,7 +1593,7 @@ function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 1
     now: Number.isFinite(updatedMs) ? updatedMs : nowMs,
     regionResults: alignedRegions
   });
-  return {
+  return withForecastFreshness({
     ...payload,
     ...rebuilt,
     updatedAt: payload.updatedAt || rebuilt.updatedAt,
@@ -1546,7 +1603,7 @@ function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 1
       servedFromLastGood: true,
       revalidating: true
     }
-  };
+  }, nowMs);
 }
 
 async function collectShortTerm12({ now = Date.now(), fetchShort, fetchUltra }) {
@@ -2096,11 +2153,17 @@ function applyVsrt10MinOverlay(payload, overlayByTmef, { tmfcIso = null, nowMs =
       }
 
       const prevPty = String(h.pty ?? '0');
-      const next = { ...h };
+      const next = {
+        ...h,
+        temperatureSource: h.temperatureSource || h.source,
+        temperatureBase: h.temperatureBase || (h.source === '초단기예보' ? region.sources?.ultra : region.sources?.short)
+      };
       let cellUpdated = false;
 
       if (t1h !== undefined && t1h >= -45 && t1h <= 50) {
         next.temp = Math.round(t1h * 10) / 10;
+        next.temperatureSource = 'vsrt-10m';
+        next.temperatureBase = tmfcIso;
         cellUpdated = true;
       }
       if (skyRaw !== undefined && skyRaw >= 1 && skyRaw <= 4) {
@@ -2150,6 +2213,7 @@ function applyVsrt10MinOverlay(payload, overlayByTmef, { tmfcIso = null, nowMs =
         ? (next.wet ? `${precipType(next.pty)}·번개` : '뇌우·번개')
         : skyText(next.sky, next.pty);
       next.source = 'vsrt-10m';
+      if (tmfcIso) next.sourceBase = tmfcIso;
       return next;
     });
 
@@ -2171,14 +2235,14 @@ function applyVsrt10MinOverlay(payload, overlayByTmef, { tmfcIso = null, nowMs =
 
   if (appliedCells === 0) return null;
   const rebuilt = buildShortTerm12Payload({ now: nowMs, regionResults: updatedRegions });
-  return {
+  return withForecastFreshness({
     ...payload,
     ...rebuilt,
     sources: {
       ...rebuilt.sources,
       ...(tmfcIso ? { vsrt10mBase: tmfcIso } : {})
     }
-  };
+  }, nowMs);
 }
 
 /**
@@ -4608,17 +4672,9 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
     }
 
     const isMixed = Boolean(payload.sources?.mixedGeneration);
-    if (completeRegions >= 13 && payload.sources?.shortBase) {
-      if (!isMixed) {
-        setCached(verifiedKey, payload, 3 * 3600000);
-      }
-      const prevGood = getCached('short12-global-last-good');
-      const prevGoodMs = Date.parse(prevGood?.sources?.shortBase || '');
-      const nextGoodMs = Date.parse(payload.sources.shortBase || '');
-      if (!prevGood || !isMixed || !Number.isFinite(prevGoodMs) || nextGoodMs >= prevGoodMs) {
-        setCached('short12-global-last-good', payload, 12 * 3600000);
-      }
-    }
+    const prevGood = getCached('short12-global-last-good');
+    if (canPromoteForecastSnapshot(payload, lastVerified)) setCached(verifiedKey, payload, 3 * 3600000);
+    if (canPromoteForecastSnapshot(payload, prevGood)) setCached('short12-global-last-good', payload, 12 * 3600000);
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
     const pendingUltra = !resolvedUBase || resolvedUBase.getTime() < uBase.getTime();
     const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra) ? 45000 : 5 * 60000);
@@ -5211,11 +5267,13 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     const complete = (s12.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
     const mixed = Boolean(s12.sources?.mixedGeneration);
     const isFb = Boolean(s12.sources?.isFallback);
-    const status = (complete < 13 || mixed || isFb) ? 'degraded' : 'healthy';
+    const freshness = getForecastFreshness(s12, nowMs);
+    const status = (complete < 13 || mixed || isFb || freshness.stale) ? 'degraded' : 'healthy';
     short13Pipe = {
       status,
       shortBase: s12.sources?.shortBase || null,
       ultraBase: s12.sources?.ultraBase || null,
+      freshness,
       shortAgeMinutes: ageMinOf(s12.sources?.shortBase),
       ultraAgeMinutes: ageMinOf(s12.sources?.ultraBase),
       completeRegions: complete,
@@ -5859,10 +5917,18 @@ export default {
     const isRevalidate = requestUrl.searchParams.get('revalidate') === '1';
     const bypassNow = isForced || isHard;
     const bypassEdge = bypassNow || isRevalidate || requestUrl.searchParams.get('refreshShort') === '1' || requestUrl.searchParams.get('refreshUltra') === '1';
-    const cacheKeyReq = edgeCacheRequest(requestUrl, pathname === '/api/radar');
+    const keyUrl = pathname === '/api/short-term-12'
+      ? new URL('/api/short-term-12?roster=13', requestUrl)
+      : requestUrl;
+    const cacheKeyReq = edgeCacheRequest(keyUrl, pathname === '/api/radar');
     if (!bypassEdge) {
       const edgeHit = await matchEdgeCache(request, env, cacheKeyReq);
-      if (edgeHit) return edgeHit;
+      if (edgeHit && pathname === '/api/short-term-12' && request.method === 'GET') {
+        const payload = withForecastFreshness(await edgeHit.json());
+        if (!payload.sources?.freshness?.stale) return jsonResponse(request, env, 200, payload, {
+          'Cache-Control': edgeHit.headers.get('Cache-Control') || 'no-store', 'X-Bionda-Cache': 'HIT-FRESH'
+        });
+      } else if (edgeHit) return edgeHit;
     }
 
     if (pathname === '/api/forecast') {
@@ -5914,8 +5980,9 @@ export default {
       const isArchivalBot = /Bionda-(Night-Weather|Briefing)/i.test(ua);
       const lastGoodEdgeReq = new Request(WORKER_HOURLY_LAST_GOOD_URL);
       const computeAndCacheFreshShort12 = async ({ force = false, refreshShort = false, refreshUltra = false, hard = false } = {}) => {
-        const value = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard }, ctx);
+        const payload = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard }, ctx);
         const nowMs = Date.now();
+        const value = withForecastFreshness(payload, nowMs);
         const kstNow = kst(nowMs);
         const kstMin = kstNow.getUTCMinutes();
         const kstSec = kstNow.getUTCSeconds();
@@ -5934,8 +6001,13 @@ export default {
         const capSec = (pendingShortRelease || pendingUltraRelease || isMixed) ? 45 : 300;
         const maxAge = Math.min(isMixed ? 30 : 180, secsToHour, minsPast35, secsToNextVsrt, capSec);
         const sMaxAge = Math.min(300, secsToHour, minsPast35, secsToNextVsrt, capSec);
-        if (completeRegions >= 13) {
-          putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(value), {
+        if (canPromoteForecastSnapshot(value, getCached('short12-global-last-good'))) {
+          let previous = null;
+          try {
+            const shared = await globalThis.caches?.default?.match(lastGoodEdgeReq);
+            if (shared) previous = await shared.json();
+          } catch {}
+          if (canPromoteForecastSnapshot(value, previous)) putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(value), {
             status: 200,
             headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=43200, s-maxage=43200' }
           }));
@@ -5949,7 +6021,7 @@ export default {
         const hardMeta = await readWorkerHardMeta();
         const cd = evaluateHardRefreshCooldown(hardMeta, nowMs, SHORT_TERM_HARD_COOLDOWN_SEC);
         if (cd.active && hardMeta?.payload) {
-          const aligned = alignShortTermSnapshotToNow(hardMeta.payload, nowMs, { maxAgeMs: 12 * 3600000 }) || hardMeta.payload;
+          const aligned = alignShortTermSnapshotToNow(hardMeta.payload, nowMs, { maxAgeMs: 12 * 3600000 }) || withForecastFreshness(hardMeta.payload, nowMs);
           return jsonResponse(request, env, 200, attachHardRefreshMeta(aligned, cd), {
             'Cache-Control': 'no-store',
             'X-Bionda-Cache': 'HARD-COOLDOWN'
@@ -5975,11 +6047,6 @@ export default {
                 vsrt10mBase,
                 payload: finalValue
               });
-              setCached('short12-global-last-good', finalValue, 12 * 3600000);
-              putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(finalValue), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=43200, s-maxage=43200' }
-              }));
               if (!isMixed) {
                 const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
                 putEdgeCache(ctx, freshEdgeKey, jsonResponse(request, env, 200, finalValue, {
@@ -6009,7 +6076,7 @@ export default {
             } catch {}
           }
           if (fallbackSnap) {
-            const aligned = alignShortTermSnapshotToNow(fallbackSnap, Date.now(), { maxAgeMs: 12 * 3600000 }) || fallbackSnap;
+            const aligned = alignShortTermSnapshotToNow(fallbackSnap, Date.now(), { maxAgeMs: 12 * 3600000 }) || withForecastFreshness(fallbackSnap);
             return jsonResponse(request, env, 200, attachHardRefreshMeta(aligned, {
               active: false,
               cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,

@@ -1470,8 +1470,10 @@ async function loadCameraDirectory(refresh) {
     const res = await fetchCctvDirectory(apiUrl('/api/cctv' + (refresh ? '?refresh=1' : '')), {
       cache: refresh ? 'no-store' : 'default', signal: AbortSignal.timeout(18000), onRetry: () => {}
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const value = await res.json();
+    const value = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(value?.error === 'UPSTREAM_TIMEOUT'
+      ? 'ITS 목록 응답 시간 초과'
+      : value?.error === 'CCTV_SERVICE_UNAVAILABLE' ? '목록 서비스 연결 실패' : `목록 API HTTP ${res.status}`);
     if (!value?.cctvs?.length || !cameraDirectory(value).length) throw new Error('관내 영상 없음');
     if (request !== cameraDirectoryRequest) return false;
     state.cctvError = '';
@@ -1479,7 +1481,7 @@ async function loadCameraDirectory(refresh) {
     state.cctvFetchedAt = Date.now();
     return true;
   } catch (err) {
-    if (request === cameraDirectoryRequest) state.cctvError = err?.message || '연결 실패';
+    if (request === cameraDirectoryRequest) state.cctvError = ['AbortError', 'TimeoutError'].includes(err?.name) ? 'ITS 목록 응답 시간 초과' : err?.message || '목록 연결 실패';
     return false;
   } finally {
     if (request === cameraDirectoryRequest) {
@@ -1502,9 +1504,12 @@ function renderCctvList() {
   if (!listEl) return;
   const allEntries = getMainCctvEntries();
   const notice = $('cctvDirectoryNotice');
-  notice.hidden = !state.cctvError;
-  $('cctvDirectoryMessage').textContent = state.cctvError
-    ? `영상 목록 수신 실패 (${state.cctvError}) · ${allEntries.some(e => e.camera.url) ? '이전 수신 목록' : '등록 지점 목록'}` : '';
+  const staleList = state.cctvPayload?.cache === 'STALE';
+  const registeredList = !allEntries.some(entry => entry.camera.url);
+  notice.hidden = !state.cctvError && !staleList && !registeredList;
+  const fallback = registeredList ? '등록된 지점 표시 중' : '직전 수신 목록 표시 중';
+  const reason = state.cctvError || (staleList ? 'ITS 목록 갱신 지연' : '실시간 목록 확인 중');
+  $('cctvDirectoryMessage').textContent = notice.hidden ? '' : `${reason} · ${fallback} · 영상 연결은 지점별 확인`;
   const cntEl = $('cctvTabCount');
   if (cntEl) cntEl.textContent = allEntries.length ? `(${allEntries.length})` : '';
 
@@ -1756,7 +1761,25 @@ function updateBurnInBtnUI(status) {
     : 'TV 잔상방지 OFF (클릭 시 3종 보호 켜기)';
 }
 
+function updateFooterTimes(isError) {
+  const footer = $('rwisFooterUpdate');
+  const stamps = $('rwisFooterSources');
+  if (!footer || !stamps) return;
+  const screen = formatKstHm(state.lastSyncedAt);
+  footer.textContent = screen ? `${state.fromCache ? '저장 화면' : '화면 갱신'} ${screen} KST${isError ? ' · 연결 지연' : ''}` : '화면 갱신 —';
+  const rwis = getRwisCore();
+  const fr = typeof rwis?.tm === 'string' ? rwis.tm : rwis?.tm?.FR;
+  const sources = [
+    ['노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
+    ['살얼음 FSM', fr],
+    ['가시거리', rwis?.tm?.VR],
+    ['012 FRG', state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst]
+  ];
+  stamps.textContent = sources.map(([name, value]) => `${name} ${formatKstHm(value) || '—'}`).join(' · ');
+}
+
 function updateStampUI(isError = false) {
+  updateFooterTimes(isError);
   const pill = $('rwisReloadBtn');
   const txt = $('rwisStampText');
   if (!pill || !txt) return;

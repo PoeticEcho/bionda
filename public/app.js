@@ -644,7 +644,6 @@ function isRiskPlace(p) {
   const rec = getEffectiveRecord(p);
   return (
     (rec.wrn?.count || 0) > 0 ||
-    (rec.w?.ice?.rank || 0) > 0 ||
     (rec.roadRisk?.iceLevel || 0) > 0 ||
     (rec.roadRisk?.fogLevel || 0) > 0 ||
     (rec.w?.ice?.flood?.rank || 0) > 0 ||
@@ -1143,6 +1142,7 @@ export function board() {
   updateUnifiedGlobalStamp();
 
   const riskPlaces = places.filter(isRiskPlace);
+  const modeledIcePlaces = places.filter(p => (getEffectiveRecord(p).w?.ice?.rank || 0) > 0);
   const actionPlaces = places.filter(p => getUnackedActionCards(p, getEffectiveRecord(p)).length > 0);
   const ackedCount = places.filter(p => {
     const allAct = getActiveActionCards(getEffectiveRecord(p));
@@ -1187,6 +1187,7 @@ export function board() {
     }
   };
 
+  if (filter === 'ice-model' && !modeledIcePlaces.length) filter = 'all';
   const groupBtns = [mkFilterBtn(`전체 ${places.length}`, 'all')];
   if (settings.showActionCards && actionPlaces.length > 0) {
     groupBtns.push(
@@ -1194,7 +1195,8 @@ export function board() {
     );
   }
   groupBtns.push(
-    mkFilterBtn(isMob ? `⚠️ 특보·결빙 ${riskPlaces.length}` : `⚠️ 위험·특보 발효 ${riskPlaces.length}`, 'risk', 'grp-warn'),
+    mkFilterBtn(`⚠️ 위험·특보 ${riskPlaces.length}`, 'risk', 'grp-warn'),
+    ...(modeledIcePlaces.length ? [mkFilterBtn(`❄ 자체 결빙 예측 ${modeledIcePlaces.length}`, 'ice-model')] : []),
     mkFilterBtn(`남원·함양·거창 ${extras.length}`, 'extra'),
     mapJumpBtn
   );
@@ -1252,6 +1254,8 @@ export function board() {
         : actionPlaces
       : filter === 'risk'
       ? riskPlaces
+      : filter === 'ice-model'
+      ? modeledIcePlaces
       : filter === 'extra'
       ? extras
       : [...places];
@@ -1289,27 +1293,30 @@ export function board() {
       const rr = r.roadRisk;
       const officialIceLv = rr?.iceLevel || 0;
       const officialFogLv = rr?.fogLevel || 0;
-      const combinedIceStage = Math.max(officialIceLv, iceRank);
-
-      if (combinedIceStage > 0) {
-        const iceLbl = ROAD_RISK_LABELS[combinedIceStage] || w?.ice?.level || '관심';
-        const icon = combinedIceStage === 3 ? '🚨' : '❄';
-        const iceBadge = el('span', '', `badge-ice rank-${combinedIceStage}`);
-        const stnNote = rr?.stationName ? ` · 연계 ${rr.stationName}(${rr.stationKm}k)` : '';
-        iceBadge.title = `도로살얼음 ${combinedIceStage}단계 [${iceLbl}]${stnNote}` + (officialIceLv ? ` (012선 KMA: ${rr.iceLabel})` : ' (자체 예보모델)');
-        iceBadge.append(
-          el('span', `${icon} 살얼음 ${iceLbl}`, 'badge-full'),
-          el('span', `${icon}${iceLbl}`, 'badge-short')
+      const addIceBadge = (level, label, compactLabel, title) => {
+        const severity = ROAD_RISK_LABELS[level] || '관심';
+        const badge = el('span', '', `badge-ice rank-${level}`);
+        badge.title = title;
+        badge.append(
+          el('span', `${level === 3 ? '🚨' : '❄'} ${label} ${severity}`, 'badge-full'),
+          el('span', `${compactLabel} ${severity}`, 'badge-short')
         );
-        siteLine.append(iceBadge);
-      } else if (floodRank > 0) {
+        siteLine.append(badge);
+      };
+      if (officialIceLv > 0) {
+        addIceBadge(officialIceLv, '012 살얼음', '012', `기상청 012선 살얼음 ${officialIceLv}단계`);
+      }
+      if (iceRank > 0) {
+        addIceBadge(iceRank, '자체 예측', '예측', `비온다 자체 결빙 예측 ${iceRank}단계`);
+      }
+      if (!officialIceLv && !iceRank && floodRank > 0) {
         const fBadge = el('span', '', 'badge-ice flood-badge');
         fBadge.append(
           el('span', w.ice.flood.badge, 'badge-full'),
           el('span', w.ice.flood.shortBadge, 'badge-short')
         );
         siteLine.append(fBadge);
-      } else if (w?.ice?.windAlert?.active) {
+      } else if (!officialIceLv && !iceRank && w?.ice?.windAlert?.active) {
         const wBadge = el('span', '', 'badge-ice rank-1');
         wBadge.append(
           el('span', w.ice.windAlert.badge, 'badge-full'),
@@ -1698,7 +1705,8 @@ function renderDetail() {
     : w && !w.stale
     ? (w.ice.level || '살얼음 정상(0단계)')
     : '판단 보류';
-  $('ice').textContent = iceLevel;
+  const iceSource = officialIceLv > 0 && officialIceLv >= iceRank ? '012 분석' : iceRank > 0 ? '자체 예측' : '';
+  $('ice').textContent = iceSource ? `${iceSource} · ${iceLevel}` : iceLevel;
   $('ice').className = `rank-${Math.min(3, effectiveIceRank)}`;
   $('iceBadgePill').textContent = effectiveIceRank >= 3
     ? '🚨 살얼음 위험(3단계 · 즉시 순찰)'
@@ -1707,6 +1715,7 @@ function renderDetail() {
     : effectiveIceRank === 1
     ? '❄ 살얼음 관심(1단계)'
     : '❄ 정상 (위험없음)';
+  if (iceSource) $('iceBadgePill').textContent = `${iceSource} · ${$('iceBadgePill').textContent}`;
   $('reason').textContent = w && !w.stale
     ? (officialIceLv >= 1 && iceRank < officialIceLv
         ? `012선(${r.roadRisk?.stationName || '인접구간'}) 도로살얼음 ${ROAD_RISK_LABELS[officialIceLv]}(${officialIceLv}단계) 감지 · ${w.ice.shortReason || w.ice.reason}`

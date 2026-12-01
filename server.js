@@ -51,6 +51,9 @@ const {
   buildRoadRiskPayload,
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
+  getForecastFreshness,
+  canPromoteForecastSnapshot,
+  withForecastFreshness,
   collectShortTerm12,
   SHORT_TERM_12_REGIONS,
   fetchAwsRegions,
@@ -373,10 +376,9 @@ async function fetchShortTerm12(optionsOrForce = false) {
     }
 
     const isMixed = Boolean(payload.sources?.mixedGeneration);
-    if (completeRegions >= 13 && !isMixed && payload.sources?.shortBase) {
-      setCached(verifiedKey, payload, 3 * 3600000);
-      setCached('short12-global-last-good', payload, 12 * 3600000);
-    }
+    const previous = getCached('short12-global-last-good');
+    if (canPromoteForecastSnapshot(payload, lastVerified)) setCached(verifiedKey, payload, 3 * 3600000);
+    if (canPromoteForecastSnapshot(payload, previous)) setCached('short12-global-last-good', payload, 12 * 3600000);
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
     const pendingUltra = !resolvedUBase || resolvedUBase.getTime() < uBase.getTime();
     const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra) ? 45000 : 5 * 60000);
@@ -650,7 +652,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
   const complete = (s12?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
   const short13Pipe = s12?.ok
     ? {
-        status: (complete < 13 || s12.sources?.mixedGeneration || s12.sources?.isFallback) ? 'degraded' : 'healthy',
+        status: (complete < 13 || s12.sources?.mixedGeneration || s12.sources?.isFallback || getForecastFreshness(s12).stale) ? 'degraded' : 'healthy',
         shortBase: s12.sources?.shortBase || null,
         ultraBase: s12.sources?.ultraBase || null,
         completeRegions: complete,
@@ -1161,7 +1163,7 @@ const server = http.createServer(async (req, res) => {
           const hardMeta = getCached('short12-hard-meta');
           const cd = evaluateHardRefreshCooldown(hardMeta, nowCheck, SHORT_TERM_HARD_COOLDOWN_SEC);
           if (cd.active && hardMeta?.payload) {
-            const aligned = alignShortTermSnapshotToNow(hardMeta.payload, nowCheck, { maxAgeMs: 12 * 3600000 }) || hardMeta.payload;
+            const aligned = alignShortTermSnapshotToNow(hardMeta.payload, nowCheck, { maxAgeMs: 12 * 3600000 }) || withForecastFreshness(hardMeta.payload, nowCheck);
             return sendJson(res, 200, attachHardRefreshMeta(aligned, cd), {
               'Cache-Control': 'no-store',
               'X-Bionda-Cache': 'HARD-COOLDOWN'
@@ -1190,7 +1192,7 @@ const server = http.createServer(async (req, res) => {
           } catch (hardErr) {
             const fallbackSnap = hardMeta?.payload || getCached('short12-global-last-good');
             if (fallbackSnap) {
-              const aligned = alignShortTermSnapshotToNow(fallbackSnap, Date.now(), { maxAgeMs: 12 * 3600000 }) || fallbackSnap;
+              const aligned = alignShortTermSnapshotToNow(fallbackSnap, Date.now(), { maxAgeMs: 12 * 3600000 }) || withForecastFreshness(fallbackSnap);
               return sendJson(res, 200, attachHardRefreshMeta(aligned, {
                 active: false,
                 cooldownSec: SHORT_TERM_HARD_COOLDOWN_SEC,
@@ -1223,7 +1225,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        const value = await fetchShortTerm12({ force: isForced || isHard, refreshShort, refreshUltra });
+        const value = withForecastFreshness(await fetchShortTerm12({ force: isForced || isHard, refreshShort, refreshUltra }));
         const nowMs = Date.now();
         const kstMin = kst(nowMs).getUTCMinutes();
         const secsToHour = Math.max(5, Math.ceil((3600000 - (nowMs % 3600000)) / 1000));

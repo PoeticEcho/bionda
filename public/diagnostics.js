@@ -1,3 +1,4 @@
+import * as forecastFreshnessModule from './forecast-freshness.js';
 import { apiUrl } from './config.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 
@@ -118,7 +119,8 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
   const completeRegions = s12.regions.filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
   const mixedGeneration = Boolean(s12.sources?.mixedGeneration);
   const isFallback = Boolean(s12.sources?.isFallback);
-  const status = (completeRegions < 13 || mixedGeneration || isFallback) ? 'degraded' : 'healthy';
+  const freshness = (forecastFreshnessModule.default || globalThis.biondaForecastFreshness).getForecastFreshness(s12, nowMs);
+  const status = (completeRegions < 13 || mixedGeneration || isFallback || freshness.stale) ? 'degraded' : 'healthy';
   return {
     status,
     shortBase: s12.sources?.shortBase || null,
@@ -130,6 +132,7 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
     expectedRegions: 13,
     mixedGeneration,
     isFallback,
+    forecastStale: freshness.stale,
     snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
   };
 }
@@ -262,7 +265,7 @@ if (typeof document !== 'undefined') {
             ${kvRow('초단기 발표 (ultraBase)', fmtTime(s13.ultraBase))}
             ${s13.vsrt10mBase ? kvRow('10분 초단기 (vsrt10m)', fmtTime(s13.vsrt10mBase)) : ''}
             ${kvRow('수신 완비 지역', s13.completeRegions != null ? `${s13.completeRegions} / ${s13.expectedRegions}곳` : (s13.error || '—'))}
-            ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : '✓ 단일 최신 세대')))}
+            ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.forecastStale ? '이전 발표 · 최신 회차 수신 대기' : s13.isFallback ? '직전 검증회차 보존' : '✓ 단일 최신 세대')))}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}
           </div>
         </article>
