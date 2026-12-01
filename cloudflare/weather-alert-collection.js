@@ -1,0 +1,271 @@
+import { WATCH_WARNING_REGIONS, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
+
+export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
+const MINUTE = 60000;
+const SCHEDULE = {
+  warnings: { interval: 2, delay: 0 },
+  fsm: { interval: 5, delay: 1, backfillAt: 14 },
+  frg: { interval: 5, delay: 3, backfillAt: 16 }
+};
+const ZONES = Object.entries(ZONE_INTEGRATION_MAP);
+
+function currentSlot(source, now) {
+  const { interval, delay } = SCHEDULE[source];
+  return Math.floor((now - delay * MINUTE) / (interval * MINUTE)) * interval * MINUTE;
+}
+
+function grade(value) {
+  return /^[0-3]$/.test(String(value)) ? Number(value) : null;
+}
+
+function normalize(source, data) {
+  if (source === 'warnings') {
+    const rows = {};
+    for (const warning of data) {
+      // Include subzones belonging to the county, even if the representative point is elsewhere.
+      const region = WATCH_WARNING_REGIONS.find(({ name }) =>
+        warning.regUpKo === name || warning.regKo.startsWith(name));
+      if (!region) continue;
+      const key = `${warning.regId}|${warning.kind}`;
+      if (!rows[key] || rows[key].tmFc <= warning.tmFc) rows[key] = { ...warning, region: region.name };
+    }
+    return { complete: true, rows };
+  }
+
+  if (source === 'fsm') {
+    const input = new Map(data.filter(row => !row.fromRoadRiskFallback).map(row => [
+      `${row.suffix || String(row.id).slice(-3)}:${row.dir || String(row.id).match(/CZ([ES])/)?.[1]}`, row.fsm
+    ]));
+    const rows = Object.fromEntries(ZONES.flatMap(([zone]) => ['E', 'S'].map(direction => {
+      const key = `${zone}:${direction}`;
+      const obs = input.get(key);
+      const level = grade(obs?.level);
+      const complete = level !== null && Number.isInteger(obs?.totalLinks)
+        && obs.totalLinks > 0 && obs.knownLinks === obs.totalLinks;
+      return [key, { zone, direction, level, complete }];
+    })));
+    return { complete: Object.values(rows).every(row => row.complete), rows };
+  }
+
+  const byStation = new Map(data.map(row => [String(row.stnId), grade(row.iceLevel)]));
+  const rows = Object.fromEntries(ZONES.filter(([, zone]) => zone.stnIds.length).map(([zone, { stnIds }]) => {
+    const stations = Object.fromEntries(stnIds.map(id => [id, byStation.get(id) ?? null]));
+    const known = Object.values(stations).filter(Number.isFinite);
+    return [zone, { zone, stations, level: known.length ? Math.max(...known) : null, complete: known.length === stnIds.length }];
+  }));
+  return { complete: Object.values(rows).every(row => row.complete), rows };
+}
+
+function reconcile(source, snapshot, head, slot, checkedAt) {
+  const active = { ...head.active };
+  const events = [];
+  const firstSnapshot = head.lastReceivedAt == null;
+  for (const [key, row] of Object.entries(snapshot.rows)) {
+    const previous = active[key];
+    if (source !== 'warnings') {
+      // Partial snapshots can establish higher danger. A lower grade needs complete coverage.
+      if (row.level === null || (!row.complete && row.level < Math.max(2, previous?.level ?? 0))) continue;
+    }
+    const changed = !previous || row.level !== previous.level
+      || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));
+    if (changed) {
+      const kind = firstSnapshot ? 'baseline' : !previous ? 'first_seen'
+        : source !== 'warnings' && row.level > previous.level ? 'escalated'
+          : source !== 'warnings' && row.level < previous.level ? 'reduced' : 'changed';
+      events.push({ key, kind, previous: previous ?? null, value: row });
+    }
+    active[key] = { ...row, slot, checkedAt };
+  }
+
+  if (source === 'warnings') {
+    for (const [key, previous] of Object.entries(active)) {
+      if (Object.hasOwn(snapshot.rows, key)) continue;
+      if (previous.missingSlot !== slot - SCHEDULE.warnings.interval * MINUTE) {
+        active[key] = { ...previous, missingSince: checkedAt, missingSlot: slot };
+        continue;
+      }
+      events.push({ key, kind: 'no_longer_listed', previous, value: null,
+        firstAbsentAt: previous.missingSince, endedAt: null });
+      delete active[key];
+    }
+  }
+  return { active, events };
+}
+
+export class AlertCollection {
+  constructor(ctx, sources) {
+    this.storage = ctx.storage;
+    this.sql = ctx.storage.sql;
+    this.sources = sources;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS alert_heads (
+        source TEXT PRIMARY KEY, data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS alert_slots (
+        source TEXT NOT NULL, slot INTEGER NOT NULL, attempts INTEGER NOT NULL,
+        token TEXT, lease_until INTEGER, attempt_minute INTEGER, status TEXT NOT NULL, checked_at INTEGER,
+        data TEXT, error TEXT, PRIMARY KEY (source, slot)
+      );
+      CREATE TABLE IF NOT EXISTS alert_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, slot INTEGER NOT NULL,
+        recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
+    `);
+  }
+
+  head(source) {
+    const row = [...this.sql.exec('SELECT data FROM alert_heads WHERE source = ?', source)][0];
+    return row ? JSON.parse(row.data) : { active: {} };
+  }
+
+  saveHead(source, head) {
+    this.sql.exec('INSERT INTO alert_heads VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data',
+      source, JSON.stringify(head));
+  }
+
+  history(source, slot, at, kind, data) {
+    this.sql.exec('INSERT INTO alert_history(source, slot, recorded_at, kind, data) VALUES (?, ?, ?, ?, ?)',
+      source, slot, at, kind, JSON.stringify(data));
+  }
+
+  claim(source, now) {
+    const spec = SCHEDULE[source];
+    const slot = currentSlot(source, now);
+    const elapsed = Math.floor((now - slot) / MINUTE);
+    const due = elapsed < spec.delay + Math.min(3, spec.interval);
+    return this.storage.transactionSync(() => {
+      const head = this.head(source);
+      if (head.firstExpectedSlot == null && !due) return null;
+      const step = spec.interval * MINUTE;
+      if (head.lastExpectedSlot == null || slot > head.lastExpectedSlot) {
+        if (head.lastExpectedSlot != null && slot - head.lastExpectedSlot > step) {
+          this.history(source, slot, now, 'gap', { startSlot: head.lastExpectedSlot + step, endSlot: slot - step, reason: 'schedule_gap' });
+        }
+        const previous = [...this.sql.exec("SELECT status FROM alert_slots WHERE source = ? AND slot = ?", source, head.lastExpectedSlot ?? -1)][0];
+        if (head.lastExpectedSlot != null && previous?.status !== 'complete') {
+          this.history(source, head.lastExpectedSlot, now, 'gap', { reason: previous?.status || 'not_attempted' });
+        }
+        head.firstExpectedSlot ??= slot;
+        head.lastExpectedSlot = slot;
+        this.saveHead(source, head);
+      }
+      if (head.retryAt > now) return null;
+      // Try the due slot immediately and at most twice more on successive minute ticks.
+      // The past RWIS slots get one extra exact-slot lookup after the publication window.
+      const backfillMs = now - spec.backfillAt * MINUTE;
+      const late = Boolean(spec.backfillAt && Math.floor(backfillMs / MINUTE) % spec.interval === 0);
+      const target = late ? Math.floor(backfillMs / step) * step : slot;
+      if ((!late && !due) || target < 0) return null;
+      const row = [...this.sql.exec('SELECT * FROM alert_slots WHERE source = ? AND slot = ?', source, target)][0];
+      const minute = Math.floor(now / MINUTE);
+      if (target < head.firstExpectedSlot || row?.status === 'complete' || row?.lease_until > now
+        || row?.attempts >= (late ? 4 : Math.min(3, spec.interval))
+        || row?.attempt_minute === minute) return null;
+
+      const token = crypto.randomUUID();
+      this.sql.exec(`INSERT INTO alert_slots(source, slot, attempts, token, lease_until, attempt_minute, status)
+        VALUES (?, ?, 1, ?, ?, ?, 'pending') ON CONFLICT(source, slot) DO UPDATE SET
+        attempts = attempts + 1, token = excluded.token, lease_until = excluded.lease_until,
+        attempt_minute = excluded.attempt_minute`,
+      source, target, token, now + 55000, minute);
+      return { slot: target, token, late };
+    });
+  }
+
+  async collect(source, now) {
+    const claim = this.claim(source, now);
+    if (!claim) return;
+    const { slot, token, late } = claim;
+    let snapshot;
+    let failure;
+    try {
+      snapshot = normalize(source, await this.sources[source](slot));
+    } catch (error) {
+      failure = error;
+    }
+    const checkedAt = Date.now();
+    this.storage.transactionSync(() => {
+      const row = [...this.sql.exec('SELECT token, status FROM alert_slots WHERE source = ? AND slot = ?', source, slot)][0];
+      if (row?.token !== token) return;
+      const head = this.head(source);
+      // If a retry fails after a partial snapshot, retain the actual observations.
+      const status = snapshot ? (snapshot.complete ? 'complete' : 'partial')
+        : row.status === 'partial' ? 'partial' : 'failed';
+      const error = failure ? String(failure.message || '수집 오류').slice(0, 200) : null;
+      this.sql.exec(`UPDATE alert_slots SET status = ?, checked_at = ?, data = COALESCE(?, data),
+        error = ?, token = NULL, lease_until = NULL WHERE source = ? AND slot = ?`,
+      status, checkedAt, snapshot ? JSON.stringify(snapshot) : null, error, source, slot);
+      this.history(source, slot, checkedAt, 'attempt', { status, error, backfill: Boolean(late), snapshot });
+      if (Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+      if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
+        Object.assign(head, { lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error });
+        if (snapshot) {
+          const result = reconcile(source, snapshot, head, slot, checkedAt);
+          head.active = result.active;
+          head.lastReceivedAt = checkedAt;
+          head.lastReceivedSlot = slot;
+          if (snapshot.complete) {
+            head.lastCompleteAt = checkedAt;
+            head.lastCompleteSlot = slot;
+          }
+          for (const event of result.events) this.history(source, slot, checkedAt, event.kind, event);
+        }
+      }
+      if (late && snapshot?.complete) this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
+      this.saveHead(source, head);
+    });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method === 'POST' && url.pathname === '/tick') {
+      const now = Date.now();
+      const results = await Promise.allSettled(Object.keys(SCHEDULE).map(source => this.collect(source, now)));
+      if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
+      this.sql.exec("INSERT INTO alert_heads VALUES ('scheduler', ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data",
+        JSON.stringify({ lastRunAt: Math.max(now, this.head('scheduler').lastRunAt || 0) }));
+      return Response.json({ ok: true });
+    }
+    if (request.method !== 'GET') return new Response(null, { status: 405 });
+    if (url.pathname === '/status') {
+      const sources = Object.fromEntries(Object.keys(SCHEDULE).map(source => {
+        const head = this.head(source);
+        const expectedSlot = currentSlot(source, Date.now());
+        const stale = head.lastCompleteSlot !== expectedSlot;
+        return [source, { ...head, expectedSlot, stale, status: head.status || 'pending' }];
+      }));
+      const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
+      return Response.json({ ok: true, warningCoverage: 'current_list', scheduler: this.head('scheduler').lastRunAt ?? null, sources, cursor: latest.id ?? 0 });
+    }
+    if (url.pathname === '/history') {
+      const source = url.searchParams.get('source') || '';
+      const after = Number(url.searchParams.get('after') || 0);
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const from = Number(url.searchParams.get('from') || 0);
+      const to = Number(url.searchParams.get('to') || Number.MAX_SAFE_INTEGER);
+      const type = url.searchParams.get('type') || '';
+      if ((source && !Object.hasOwn(SCHEDULE, source)) || !Number.isSafeInteger(after) || after < 0
+        || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from
+        || !['', 'attempt', 'gap', 'event'].includes(type)
+        || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+        return Response.json({ ok: false, code: 'INVALID_HISTORY_QUERY' }, { status: 400 });
+      }
+      const conditions = ['id > ?', 'slot BETWEEN ? AND ?'];
+      const parameters = [after, from, to];
+      if (source) {
+        conditions.push('source = ?');
+        parameters.push(source);
+      }
+      if (type === 'attempt') conditions.push("kind = 'attempt'");
+      if (type === 'gap') conditions.push("kind IN ('gap', 'gap_recovered')");
+      if (type === 'event') conditions.push("kind NOT IN ('attempt', 'gap', 'gap_recovered')");
+      const records = [...this.sql.exec(
+        `SELECT * FROM alert_history WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT ?`, ...parameters, limit + 1
+      )];
+      const items = records.slice(0, limit).map(row => ({ ...row, data: JSON.parse(row.data) }));
+      return Response.json({ ok: true, items, cursor: items.at(-1)?.id ?? after, hasMore: records.length > limit });
+    }
+    return new Response(null, { status: 404 });
+  }
+}

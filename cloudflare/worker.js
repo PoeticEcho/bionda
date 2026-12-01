@@ -30,7 +30,7 @@ import {
   matchRoadStation,
   parseNcstValues,
   mergeObservationResult,
-  parseWrnNow,
+  parseWrnNowSnapshot,
   sortWarnings,
   extractCapLinksFromRss,
   populateCapPolygons,
@@ -64,7 +64,8 @@ import {
   buildCctvPayload,
   isCctvConfigured
 } from '../lib/cctv-its.js';
-import { handleRwisFetch } from './rwis-worker.js';
+import { fetchFsmCollectionSlot, handleRwisFetch } from './rwis-worker.js';
+import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
 
 /**
  * /rwis 프리픽스 — 광주대구선 RWIS·CCTV 대시보드 API (cloudflare/rwis-worker.js)
@@ -1076,6 +1077,40 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   };
 }
 
+async function fetchRoadRiskFiles(key, roadNum, tmUtc, filter = /_(1KM)_(FRG|FOG)_/i) {
+  const u = new URL('https://apihub.kma.go.kr/api/typ04/url/road_file_down.php');
+  u.searchParams.set('tm', tmUtc);
+  u.searchParams.set('roadNum', roadNum);
+  u.searchParams.set('authKey', deEncodedKey(key));
+  const r = await fetchWithTimeout(u.toString(), {}, 5500);
+  if (!r.ok) throw upstreamAlertError(r, '기상청 012 노선 위험 ZIP');
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('기상청 012 노선 위험 ZIP 미수신');
+  return extractZipTextEntries(bytes, name => filter.test(name));
+}
+
+function upstreamAlertError(response, label) {
+  const error = new Error(`${label} HTTP ${response.status}`);
+  if (response.status === 429) {
+    const retry = response.headers?.get('Retry-After') || '';
+    const seconds = /^\d+$/.test(retry) ? Number(retry) : NaN;
+    error.retryAt = Number.isFinite(seconds) ? Date.now() + seconds * 1000 : Date.parse(retry);
+    if (!Number.isFinite(error.retryAt)) error.retryAt = Date.now() + 5 * 60000;
+  }
+  return error;
+}
+
+async function fetchFrgCollectionSlot(env, slot) {
+  const key = getRoadKey(env);
+  if (!key) throw new Error('기상청 도로 인증키 미설정');
+  const { tmUtc, tmKst } = utcFiveMinSlot(slot);
+  const files = await fetchRoadRiskFiles(key, '012', tmUtc, /_1KM_FRG_/i);
+  const exact = Object.entries(files).find(([file]) => parseZipEntryTimestamp(file)?.tmUtc === tmUtc);
+  const frgRows = exact ? parseRoadRiskCsv(exact[1]) : [];
+  if (!frgRows.length) throw new Error('기상청 012 FRG 대상 회차 미수신');
+  return buildRoadRiskPayload({ roadNum: '012', tmUtc, tmKst, frgRows }).stationRisks;
+}
+
 async function fetchRoadRisk(env, roadNum = '012', bypassCache = false) {
   const key = getRoadKey(env);
   if (!key) throw new Error('KMA_ROAD_KEY 또는 KMA_SERVICE_KEY 미설정');
@@ -1092,15 +1127,7 @@ async function fetchRoadRisk(env, roadNum = '012', bypassCache = false) {
     for (const off of offsetsMinutes) {
       try {
         const { tmUtc, tmKst } = utcFiveMinSlot(now - off * 60000);
-        const u = new URL('https://apihub.kma.go.kr/api/typ04/url/road_file_down.php');
-        u.searchParams.set('tm', tmUtc);
-        u.searchParams.set('roadNum', cleanNum);
-        u.searchParams.set('authKey', deEncodedKey(key));
-        const r = await fetchWithTimeout(u.toString(), {}, 5500);
-        if (!r.ok) continue;
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) continue;
-        const files = await extractZipTextEntries(bytes, fn => /_(1KM)_(FRG|FOG)_/i.test(fn));
+        const files = await fetchRoadRiskFiles(key, cleanNum, tmUtc);
         const frgEntry = Object.entries(files).find(([k]) => /_FRG_/i.test(k));
         const fogEntry = Object.entries(files).find(([k]) => /_FOG_/i.test(k));
         if (!frgEntry && !fogEntry) continue;
@@ -1307,6 +1334,24 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
   });
 }
 
+async function fetchWarningCollectionSnapshot(env) {
+  const key = getServiceKey(env);
+  if (!key) throw new Error('기상청 특보 인증키 미설정');
+  const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php');
+  u.searchParams.set('fe', 'f');
+  u.searchParams.set('tm', '');
+  u.searchParams.set('disp', '0');
+  u.searchParams.set('help', '2');
+  u.searchParams.set('authKey', deEncodedKey(key));
+  const r = await fetchWithTimeout(u.toString(), {}, 6500);
+  if (!r.ok) throw upstreamAlertError(r, '기상청 특보 현황');
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  const text = new TextDecoder('euc-kr').decode(bytes);
+  const parsed = parseWrnNowSnapshot(text);
+  Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
+  return parsed;
+}
+
 async function fetchWrnNowList(env, bypassCache = false) {
   const key = getServiceKey(env);
   if (!key) return [];
@@ -1316,17 +1361,7 @@ async function fetchWrnNowList(env, bypassCache = false) {
   if (hit) return hit;
   return withInFlight(bypassCache ? `${cacheKey}|bypass` : cacheKey, async () => {
     try {
-      const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php');
-      u.searchParams.set('fe', 'f');
-      u.searchParams.set('tm', '');
-      u.searchParams.set('disp', '0');
-      u.searchParams.set('help', '2');
-      u.searchParams.set('authKey', deEncodedKey(key));
-      const r = await fetchWithTimeout(u.toString(), {}, 6500);
-      if (!r.ok) throw new Error(`KMA 특보 응답 오류 HTTP ${r.status}`);
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      const text = new TextDecoder('euc-kr').decode(bytes);
-      const parsed = parseWrnNow(text);
+      const parsed = await fetchWarningCollectionSnapshot(env);
       setCached(cacheKey, parsed, 90000);
       setCached(staleKey, parsed, 20 * 60000);
       return parsed;
@@ -1335,7 +1370,7 @@ async function fetchWrnNowList(env, bypassCache = false) {
       const stale = getCached(staleKey);
       if (stale) {
         const out = [...stale];
-        Object.defineProperty(out, '_stale', { value: true, enumerable: false });
+        Object.defineProperties(out, { _stale: { value: true }, _checkedAt: { value: stale._checkedAt } });
         setCached(cacheKey, out, 45000);
         return out;
       }
@@ -1407,10 +1442,49 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
+function collectionSources(env) {
+  return {
+    warnings: () => fetchWarningCollectionSnapshot(env),
+    fsm: slot => fetchFsmCollectionSlot(env, new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, '')),
+    frg: slot => fetchFrgCollectionSlot(env, slot)
+  };
+}
+
+export class WeatherAlertCollection extends AlertCollection {
+  constructor(ctx, env) {
+    super(ctx, collectionSources(env));
+  }
+}
+
+function alertCollectionStub(env) {
+  return env.WEATHER_ALERT_COLLECTION?.getByName(WEATHER_ALERT_COLLECTION_NAME);
+}
+
 export default {
+  async scheduled(_controller, env) {
+    const collector = alertCollectionStub(env);
+    if (!collector) throw new Error('재난경보 수집 저장소 미설정');
+    const response = await collector.fetch('https://collector.internal/tick', {
+      method: 'POST'
+    });
+    if (!response.ok) throw new Error(`재난경보 수집 실행 실패 HTTP ${response.status}`);
+  },
+
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
+    if ((pathname === '/api/alert-collection' || pathname === '/api/alert-collection/history') && request.method !== 'OPTIONS') {
+      if (request.method !== 'GET') return jsonResponse(request, env, 405, { ok: false }, { Allow: 'GET' });
+      const collector = alertCollectionStub(env);
+      if (!collector) return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' });
+      const view = pathname.endsWith('/history') ? 'history' : 'status';
+      try {
+        const response = await collector.fetch(`https://collector.internal/${view}${requestUrl.search}`);
+        return jsonResponse(request, env, response.status, await response.json(), { 'Cache-Control': 'no-store' });
+      } catch {
+        return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' }, { 'Cache-Control': 'no-store' });
+      }
+    }
 
     // 광주대구선 RWIS·CCTV 대시보드는 /rwis, /api/rwis 아래로 위임합니다. (프리픽스 제거 후 전달)
     const rwisPrefix = matchRwisPrefix(pathname);
@@ -1992,7 +2066,7 @@ export default {
         const isStale = Boolean(all._stale);
         const hasSubZones = all.some(w => w.regUpKo && w.regKo !== w.regUpKo);
         const capPolyMap = (parsedPlaces || name) && hasSubZones ? await getCapPolygonMap(isHard) : new Map();
-        const cacheCtrl = bypassNow ? 'no-store' : (isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90');
+        const cacheCtrl = bypassNow || !all._checkedAt ? 'no-store' : (isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90');
 
         if (parsedPlaces) {
           const items = {};
@@ -2006,10 +2080,10 @@ export default {
             request,
             env,
             200,
-            { ok: true, mode: 'batch', warningsConfirmed: Boolean(getServiceKey(env)) && !isStale, updatedAt: new Date().toISOString(), stale: isStale, items, totalNational: all.length },
+            { ok: true, mode: 'batch', warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, items, totalNational: all.length },
             { 'Cache-Control': cacheCtrl }
           );
-          if (!isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
+          if (all._checkedAt && !isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
           return res;
         }
 
@@ -2020,10 +2094,10 @@ export default {
           request,
           env,
           200,
-          { ok: true, updatedAt: new Date().toISOString(), stale: isStale, warnings: sortWarnings(matched), totalNational: all.length },
+          { ok: true, warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, warnings: sortWarnings(matched), totalNational: all.length },
           { 'Cache-Control': cacheCtrl }
         );
-        if (!isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
+        if (all._checkedAt && !isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
         return res;
       } catch (e) {
         return jsonResponse(request, env, 502, { error: errMessage(e) });

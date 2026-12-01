@@ -628,6 +628,25 @@ function parseWrnNow(rawText) {
   return list.sort((a, b) => a.priorityScore - b.priorityScore);
 }
 
+/** Validate the APIHub help=2 response before an empty list can clear active warnings. */
+function parseWrnNowSnapshot(rawText) {
+  const lines = String(rawText || '').trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const header = lines.findIndex(line => /^#\s*REG_UP\b.*\bREG_UP_KO\b.*\bREG_ID\b.*\bTM_FC\b.*\bTM_EF\b.*\bWRN\b.*\bLVL\b.*\bCMD\b/.test(line));
+  const ended = /^#\s*7777END$/.test(lines.at(-1) || '');
+  const rows = lines.slice(header + 1, ended ? -1 : lines.length);
+  const complete = lines[0] === '#START7777' && header > 0
+    && lines.slice(1, header).every(line => line.startsWith('#'))
+    && (rows.length > 0 || ended)
+    && rows.every(line => {
+      const [parent, parentName, id, name, announced, effective, kind, level, command] = line.split(',').map(field => field.trim());
+      return /^[A-Z]\d{7}$/.test(parent) && /^[A-Z]\d{7}$/.test(id)
+        && parentName && name && /^\d{12}$/.test(announced) && /^\d{12}$/.test(effective)
+        && kind && level && command && /,=$/.test(line) && !line.includes('\ufffd');
+    });
+  if (!complete) throw new Error('기상청 특보 현황 응답 형식 또는 완결성 확인 불가');
+  return parseWrnNow(rows.join('\n'));
+}
+
 function sortWarnings(warnings) {
   return [...(warnings || [])].sort((a, b) => (a.priorityScore ?? 999) - (b.priorityScore ?? 999));
 }
@@ -2798,7 +2817,7 @@ async function buildCctvPayload(env = {}, fetchImpl = fetch) {
 
 
 // ─── 광주대구선 RWIS·CCTV (/rwis) ───
-const { handleRwisFetch } = (() => {
+const { fetchFsmCollectionSlot, handleRwisFetch } = (() => {
 /**
  * 광주대구선(무안광주대구선 12호선) CCTV + 도로기상(RWIS) 통합 Worker
  * ─ Cloudflare Workers · ES Module 형식 · v2.0
@@ -3005,10 +3024,16 @@ async function fetchJsonOnce(url, init, timeoutMs, label) {
 
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
+      const error = httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
         status: res.status,
         sample: body.slice(0, 300),
       });
+      if (res.status === 429) {
+        const retry = res.headers.get('Retry-After') || '';
+        const retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+        error.retryAt = Number.isFinite(retryAt) ? retryAt : Date.now() + 5 * 60000;
+      }
+      throw error;
     }
 
     const text = await res.text();
@@ -3419,10 +3444,16 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
+      const error = httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
         status: res.status,
         sample: body.slice(0, 300),
       });
+      if (res.status === 429) {
+        const retry = res.headers.get('Retry-After') || '';
+        const retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+        error.retryAt = Number.isFinite(retryAt) ? retryAt : Date.now() + 5 * 60000;
+      }
+      throw error;
     }
 
     const scanner = createRiskTableScanner(field, wantedLinks);
@@ -3529,10 +3560,7 @@ function riskView(info) {
   };
 }
 
-async function buildRwisPayload(env) {
-  const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
-  if (sourceUrl) return buildRwisFromSource(sourceUrl);
-
+async function loadRiskZones(env) {
   const zoneDefs = [];
   for (const zone of MASTER.zones) {
     for (const dir of RWIS_DIRS) {
@@ -3556,6 +3584,34 @@ async function buildRwisPayload(env) {
     const conzone = conzones.get(def.id);
     if (conzone) for (const link of conzone.links) wantedLinks.add(link);
   }
+
+  return { zoneDefs, conzones, wantedLinks };
+}
+
+async function fetchFsmCollectionSlot(env, tm) {
+  const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
+  if (sourceUrl) {
+    const data = await buildRwisFromSource(sourceUrl);
+    const sourceTime = typeof data.tm === 'string' ? data.tm : data.tm.FR;
+    if (sourceTime !== tm || data.stale) throw new Error('RWIS FSM 대상 회차 미수신');
+    return data.zones;
+  }
+
+  const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
+  const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', wantedLinks);
+  if (table.empty || (table.code && !/^0+$/.test(table.code))) throw new Error('RWIS FSM 대상 회차 미수신');
+  return zoneDefs.map(({ id, zone, dir }) => ({
+    suffix: zone.suffix,
+    dir: dir.code,
+    fsm: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
+  }));
+}
+
+async function buildRwisPayload(env) {
+  const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
+  if (sourceUrl) return buildRwisFromSource(sourceUrl);
+
+  const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
 
   const [frLatest, vrLatest] = await Promise.all([fetchRiskTm(env, 'FR'), fetchRiskTm(env, 'VR')]);
   const [frTable, vrTable] = await Promise.all([
@@ -3904,8 +3960,301 @@ async function handleRwisFetch(request, env = {}, ctx = null) {
 
 // 이 파일만 따로 배포(단독 Worker)할 때를 위해 기본 export 도 그대로 둡니다.
 
-return { handleRwisFetch };
+return { fetchFsmCollectionSlot, handleRwisFetch };
 })();
+
+// 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 13개 단기예보(/api/short-term-12) 연계 매핑
+// - stnIds: 구간 내부 실설치 관측소 (012 도로위험 FRG 폴백 및 격상 알림 스코프 엄격 유지)
+// - nearStnIds: 내부 관측소가 없는 구간(180·200·220)의 최단거리 인접 관측소 참고 시계열(노면·기온·스파크라인 표시 전용, 경보 격상 미사용)
+const ZONE_INTEGRATION_MAP = {
+  '160': { county: '함양군', stnIds: ['14206'], nearStnIds: [], regionIds: ['hamyang', 'jigok'] },
+  '170': { county: '함양·거창군', stnIds: ['14409', '14207'], nearStnIds: [], regionIds: ['sudong', 'namsang', 'geochang'] },
+  '180': { county: '거창군', stnIds: [], nearStnIds: ['14208', '14207'], regionIds: ['geochang', 'namha', 'gajo'] },
+  '190': { county: '거창·합천군', stnIds: ['14208'], nearStnIds: [], regionIds: ['gajo', 'gaya', 'yaro'] },
+  '200': { county: '합천·고령군', stnIds: [], nearStnIds: ['14209', '14208'], regionIds: ['yaro', 'ssangnim'] },
+  '210': { county: '고령군', stnIds: ['14209'], nearStnIds: [], regionIds: ['daegaya', 'seongsan'] },
+  '220': { county: '고령군', stnIds: [], nearStnIds: ['14103', '14209'], regionIds: ['seongsan'] },
+  '230': { county: '달성군', stnIds: ['14103', '14410'], nearStnIds: [], regionIds: ['okpo'] }
+};
+
+const WATCH_WARNING_REGIONS = [
+  { id: 'hamyang', name: '함양군', shortName: '함양', lat: 35.520, lon: 127.725 },
+  { id: 'geochang', name: '거창군', shortName: '거창', lat: 35.687, lon: 127.910 },
+  { id: 'hapcheon', name: '합천군', shortName: '합천', lat: 35.706, lon: 128.168 },
+  { id: 'goryeong', name: '고령군', shortName: '고령', lat: 35.728, lon: 128.263 },
+  { id: 'dalseong', name: '달성군', shortName: '달성', lat: 35.697, lon: 128.447 }
+];
+
+
+const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
+const MINUTE = 60000;
+const SCHEDULE = {
+  warnings: { interval: 2, delay: 0 },
+  fsm: { interval: 5, delay: 1, backfillAt: 14 },
+  frg: { interval: 5, delay: 3, backfillAt: 16 }
+};
+const ZONES = Object.entries(ZONE_INTEGRATION_MAP);
+
+function currentSlot(source, now) {
+  const { interval, delay } = SCHEDULE[source];
+  return Math.floor((now - delay * MINUTE) / (interval * MINUTE)) * interval * MINUTE;
+}
+
+function grade(value) {
+  return /^[0-3]$/.test(String(value)) ? Number(value) : null;
+}
+
+function normalize(source, data) {
+  if (source === 'warnings') {
+    const rows = {};
+    for (const warning of data) {
+      // Include subzones belonging to the county, even if the representative point is elsewhere.
+      const region = WATCH_WARNING_REGIONS.find(({ name }) =>
+        warning.regUpKo === name || warning.regKo.startsWith(name));
+      if (!region) continue;
+      const key = `${warning.regId}|${warning.kind}`;
+      if (!rows[key] || rows[key].tmFc <= warning.tmFc) rows[key] = { ...warning, region: region.name };
+    }
+    return { complete: true, rows };
+  }
+
+  if (source === 'fsm') {
+    const input = new Map(data.filter(row => !row.fromRoadRiskFallback).map(row => [
+      `${row.suffix || String(row.id).slice(-3)}:${row.dir || String(row.id).match(/CZ([ES])/)?.[1]}`, row.fsm
+    ]));
+    const rows = Object.fromEntries(ZONES.flatMap(([zone]) => ['E', 'S'].map(direction => {
+      const key = `${zone}:${direction}`;
+      const obs = input.get(key);
+      const level = grade(obs?.level);
+      const complete = level !== null && Number.isInteger(obs?.totalLinks)
+        && obs.totalLinks > 0 && obs.knownLinks === obs.totalLinks;
+      return [key, { zone, direction, level, complete }];
+    })));
+    return { complete: Object.values(rows).every(row => row.complete), rows };
+  }
+
+  const byStation = new Map(data.map(row => [String(row.stnId), grade(row.iceLevel)]));
+  const rows = Object.fromEntries(ZONES.filter(([, zone]) => zone.stnIds.length).map(([zone, { stnIds }]) => {
+    const stations = Object.fromEntries(stnIds.map(id => [id, byStation.get(id) ?? null]));
+    const known = Object.values(stations).filter(Number.isFinite);
+    return [zone, { zone, stations, level: known.length ? Math.max(...known) : null, complete: known.length === stnIds.length }];
+  }));
+  return { complete: Object.values(rows).every(row => row.complete), rows };
+}
+
+function reconcile(source, snapshot, head, slot, checkedAt) {
+  const active = { ...head.active };
+  const events = [];
+  const firstSnapshot = head.lastReceivedAt == null;
+  for (const [key, row] of Object.entries(snapshot.rows)) {
+    const previous = active[key];
+    if (source !== 'warnings') {
+      // Partial snapshots can establish higher danger. A lower grade needs complete coverage.
+      if (row.level === null || (!row.complete && row.level < Math.max(2, previous?.level ?? 0))) continue;
+    }
+    const changed = !previous || row.level !== previous.level
+      || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));
+    if (changed) {
+      const kind = firstSnapshot ? 'baseline' : !previous ? 'first_seen'
+        : source !== 'warnings' && row.level > previous.level ? 'escalated'
+          : source !== 'warnings' && row.level < previous.level ? 'reduced' : 'changed';
+      events.push({ key, kind, previous: previous ?? null, value: row });
+    }
+    active[key] = { ...row, slot, checkedAt };
+  }
+
+  if (source === 'warnings') {
+    for (const [key, previous] of Object.entries(active)) {
+      if (Object.hasOwn(snapshot.rows, key)) continue;
+      if (previous.missingSlot !== slot - SCHEDULE.warnings.interval * MINUTE) {
+        active[key] = { ...previous, missingSince: checkedAt, missingSlot: slot };
+        continue;
+      }
+      events.push({ key, kind: 'no_longer_listed', previous, value: null,
+        firstAbsentAt: previous.missingSince, endedAt: null });
+      delete active[key];
+    }
+  }
+  return { active, events };
+}
+
+class AlertCollection {
+  constructor(ctx, sources) {
+    this.storage = ctx.storage;
+    this.sql = ctx.storage.sql;
+    this.sources = sources;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS alert_heads (
+        source TEXT PRIMARY KEY, data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS alert_slots (
+        source TEXT NOT NULL, slot INTEGER NOT NULL, attempts INTEGER NOT NULL,
+        token TEXT, lease_until INTEGER, attempt_minute INTEGER, status TEXT NOT NULL, checked_at INTEGER,
+        data TEXT, error TEXT, PRIMARY KEY (source, slot)
+      );
+      CREATE TABLE IF NOT EXISTS alert_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, slot INTEGER NOT NULL,
+        recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
+    `);
+  }
+
+  head(source) {
+    const row = [...this.sql.exec('SELECT data FROM alert_heads WHERE source = ?', source)][0];
+    return row ? JSON.parse(row.data) : { active: {} };
+  }
+
+  saveHead(source, head) {
+    this.sql.exec('INSERT INTO alert_heads VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data',
+      source, JSON.stringify(head));
+  }
+
+  history(source, slot, at, kind, data) {
+    this.sql.exec('INSERT INTO alert_history(source, slot, recorded_at, kind, data) VALUES (?, ?, ?, ?, ?)',
+      source, slot, at, kind, JSON.stringify(data));
+  }
+
+  claim(source, now) {
+    const spec = SCHEDULE[source];
+    const slot = currentSlot(source, now);
+    const elapsed = Math.floor((now - slot) / MINUTE);
+    const due = elapsed < spec.delay + Math.min(3, spec.interval);
+    return this.storage.transactionSync(() => {
+      const head = this.head(source);
+      if (head.firstExpectedSlot == null && !due) return null;
+      const step = spec.interval * MINUTE;
+      if (head.lastExpectedSlot == null || slot > head.lastExpectedSlot) {
+        if (head.lastExpectedSlot != null && slot - head.lastExpectedSlot > step) {
+          this.history(source, slot, now, 'gap', { startSlot: head.lastExpectedSlot + step, endSlot: slot - step, reason: 'schedule_gap' });
+        }
+        const previous = [...this.sql.exec("SELECT status FROM alert_slots WHERE source = ? AND slot = ?", source, head.lastExpectedSlot ?? -1)][0];
+        if (head.lastExpectedSlot != null && previous?.status !== 'complete') {
+          this.history(source, head.lastExpectedSlot, now, 'gap', { reason: previous?.status || 'not_attempted' });
+        }
+        head.firstExpectedSlot ??= slot;
+        head.lastExpectedSlot = slot;
+        this.saveHead(source, head);
+      }
+      if (head.retryAt > now) return null;
+      // Try the due slot immediately and at most twice more on successive minute ticks.
+      // The past RWIS slots get one extra exact-slot lookup after the publication window.
+      const backfillMs = now - spec.backfillAt * MINUTE;
+      const late = Boolean(spec.backfillAt && Math.floor(backfillMs / MINUTE) % spec.interval === 0);
+      const target = late ? Math.floor(backfillMs / step) * step : slot;
+      if ((!late && !due) || target < 0) return null;
+      const row = [...this.sql.exec('SELECT * FROM alert_slots WHERE source = ? AND slot = ?', source, target)][0];
+      const minute = Math.floor(now / MINUTE);
+      if (target < head.firstExpectedSlot || row?.status === 'complete' || row?.lease_until > now
+        || row?.attempts >= (late ? 4 : Math.min(3, spec.interval))
+        || row?.attempt_minute === minute) return null;
+
+      const token = crypto.randomUUID();
+      this.sql.exec(`INSERT INTO alert_slots(source, slot, attempts, token, lease_until, attempt_minute, status)
+        VALUES (?, ?, 1, ?, ?, ?, 'pending') ON CONFLICT(source, slot) DO UPDATE SET
+        attempts = attempts + 1, token = excluded.token, lease_until = excluded.lease_until,
+        attempt_minute = excluded.attempt_minute`,
+      source, target, token, now + 55000, minute);
+      return { slot: target, token, late };
+    });
+  }
+
+  async collect(source, now) {
+    const claim = this.claim(source, now);
+    if (!claim) return;
+    const { slot, token, late } = claim;
+    let snapshot;
+    let failure;
+    try {
+      snapshot = normalize(source, await this.sources[source](slot));
+    } catch (error) {
+      failure = error;
+    }
+    const checkedAt = Date.now();
+    this.storage.transactionSync(() => {
+      const row = [...this.sql.exec('SELECT token, status FROM alert_slots WHERE source = ? AND slot = ?', source, slot)][0];
+      if (row?.token !== token) return;
+      const head = this.head(source);
+      // If a retry fails after a partial snapshot, retain the actual observations.
+      const status = snapshot ? (snapshot.complete ? 'complete' : 'partial')
+        : row.status === 'partial' ? 'partial' : 'failed';
+      const error = failure ? String(failure.message || '수집 오류').slice(0, 200) : null;
+      this.sql.exec(`UPDATE alert_slots SET status = ?, checked_at = ?, data = COALESCE(?, data),
+        error = ?, token = NULL, lease_until = NULL WHERE source = ? AND slot = ?`,
+      status, checkedAt, snapshot ? JSON.stringify(snapshot) : null, error, source, slot);
+      this.history(source, slot, checkedAt, 'attempt', { status, error, backfill: Boolean(late), snapshot });
+      if (Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+      if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
+        Object.assign(head, { lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error });
+        if (snapshot) {
+          const result = reconcile(source, snapshot, head, slot, checkedAt);
+          head.active = result.active;
+          head.lastReceivedAt = checkedAt;
+          head.lastReceivedSlot = slot;
+          if (snapshot.complete) {
+            head.lastCompleteAt = checkedAt;
+            head.lastCompleteSlot = slot;
+          }
+          for (const event of result.events) this.history(source, slot, checkedAt, event.kind, event);
+        }
+      }
+      if (late && snapshot?.complete) this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
+      this.saveHead(source, head);
+    });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method === 'POST' && url.pathname === '/tick') {
+      const now = Date.now();
+      const results = await Promise.allSettled(Object.keys(SCHEDULE).map(source => this.collect(source, now)));
+      if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
+      this.sql.exec("INSERT INTO alert_heads VALUES ('scheduler', ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data",
+        JSON.stringify({ lastRunAt: Math.max(now, this.head('scheduler').lastRunAt || 0) }));
+      return Response.json({ ok: true });
+    }
+    if (request.method !== 'GET') return new Response(null, { status: 405 });
+    if (url.pathname === '/status') {
+      const sources = Object.fromEntries(Object.keys(SCHEDULE).map(source => {
+        const head = this.head(source);
+        const expectedSlot = currentSlot(source, Date.now());
+        const stale = head.lastCompleteSlot !== expectedSlot;
+        return [source, { ...head, expectedSlot, stale, status: head.status || 'pending' }];
+      }));
+      const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
+      return Response.json({ ok: true, warningCoverage: 'current_list', scheduler: this.head('scheduler').lastRunAt ?? null, sources, cursor: latest.id ?? 0 });
+    }
+    if (url.pathname === '/history') {
+      const source = url.searchParams.get('source') || '';
+      const after = Number(url.searchParams.get('after') || 0);
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const from = Number(url.searchParams.get('from') || 0);
+      const to = Number(url.searchParams.get('to') || Number.MAX_SAFE_INTEGER);
+      const type = url.searchParams.get('type') || '';
+      if ((source && !Object.hasOwn(SCHEDULE, source)) || !Number.isSafeInteger(after) || after < 0
+        || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from
+        || !['', 'attempt', 'gap', 'event'].includes(type)
+        || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+        return Response.json({ ok: false, code: 'INVALID_HISTORY_QUERY' }, { status: 400 });
+      }
+      const conditions = ['id > ?', 'slot BETWEEN ? AND ?'];
+      const parameters = [after, from, to];
+      if (source) {
+        conditions.push('source = ?');
+        parameters.push(source);
+      }
+      if (type === 'attempt') conditions.push("kind = 'attempt'");
+      if (type === 'gap') conditions.push("kind IN ('gap', 'gap_recovered')");
+      if (type === 'event') conditions.push("kind NOT IN ('attempt', 'gap', 'gap_recovered')");
+      const records = [...this.sql.exec(
+        `SELECT * FROM alert_history WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT ?`, ...parameters, limit + 1
+      )];
+      const items = records.slice(0, limit).map(row => ({ ...row, data: JSON.parse(row.data) }));
+      return Response.json({ ok: true, items, cursor: items.at(-1)?.id ?? after, hasMore: records.length > limit });
+    }
+    return new Response(null, { status: 404 });
+  }
+}
 
 /**
  * 비온다? × 날씨봇 — Cloudflare Workers 무료 티어(24시간 무슬립·일 10만 요청) API 프록시
@@ -4428,9 +4777,13 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
         const text = new TextDecoder('euc-kr').decode(bytes);
         const parsed = parseRoadStations(text);
         if (parsed.length) {
-          lastStations = parsed;
-          lastTm1 = tm1;
-          if (parsed.some(s => s.temp !== null || s.roadTemp !== null)) {
+          if (!lastStations.length) {
+            lastStations = parsed;
+            lastTm1 = tm1;
+          }
+          const hasRoad = parsed.some(s => s.roadTemp !== null);
+          const hasAir = parsed.some(s => s.temp !== null);
+          if ((hasRoad && (hasAir || off > 1 || parsed.length < 3)) || (!hasRoad && hasAir)) {
             const result = { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed };
             // 45초 단기 캐시로 도로기상상황판(index)과 도로살얼음상황판(rwis) 모두 실시간 정합성 보장
             setCached(cacheKey, result, 45000);
@@ -4918,6 +5271,40 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   };
 }
 
+async function fetchRoadRiskFiles(key, roadNum, tmUtc, filter = /_(1KM)_(FRG|FOG)_/i) {
+  const u = new URL('https://apihub.kma.go.kr/api/typ04/url/road_file_down.php');
+  u.searchParams.set('tm', tmUtc);
+  u.searchParams.set('roadNum', roadNum);
+  u.searchParams.set('authKey', deEncodedKey(key));
+  const r = await fetchWithTimeout(u.toString(), {}, 5500);
+  if (!r.ok) throw upstreamAlertError(r, '기상청 012 노선 위험 ZIP');
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('기상청 012 노선 위험 ZIP 미수신');
+  return extractZipTextEntries(bytes, name => filter.test(name));
+}
+
+function upstreamAlertError(response, label) {
+  const error = new Error(`${label} HTTP ${response.status}`);
+  if (response.status === 429) {
+    const retry = response.headers?.get('Retry-After') || '';
+    const seconds = /^\d+$/.test(retry) ? Number(retry) : NaN;
+    error.retryAt = Number.isFinite(seconds) ? Date.now() + seconds * 1000 : Date.parse(retry);
+    if (!Number.isFinite(error.retryAt)) error.retryAt = Date.now() + 5 * 60000;
+  }
+  return error;
+}
+
+async function fetchFrgCollectionSlot(env, slot) {
+  const key = getRoadKey(env);
+  if (!key) throw new Error('기상청 도로 인증키 미설정');
+  const { tmUtc, tmKst } = utcFiveMinSlot(slot);
+  const files = await fetchRoadRiskFiles(key, '012', tmUtc, /_1KM_FRG_/i);
+  const exact = Object.entries(files).find(([file]) => parseZipEntryTimestamp(file)?.tmUtc === tmUtc);
+  const frgRows = exact ? parseRoadRiskCsv(exact[1]) : [];
+  if (!frgRows.length) throw new Error('기상청 012 FRG 대상 회차 미수신');
+  return buildRoadRiskPayload({ roadNum: '012', tmUtc, tmKst, frgRows }).stationRisks;
+}
+
 async function fetchRoadRisk(env, roadNum = '012', bypassCache = false) {
   const key = getRoadKey(env);
   if (!key) throw new Error('KMA_ROAD_KEY 또는 KMA_SERVICE_KEY 미설정');
@@ -4934,15 +5321,7 @@ async function fetchRoadRisk(env, roadNum = '012', bypassCache = false) {
     for (const off of offsetsMinutes) {
       try {
         const { tmUtc, tmKst } = utcFiveMinSlot(now - off * 60000);
-        const u = new URL('https://apihub.kma.go.kr/api/typ04/url/road_file_down.php');
-        u.searchParams.set('tm', tmUtc);
-        u.searchParams.set('roadNum', cleanNum);
-        u.searchParams.set('authKey', deEncodedKey(key));
-        const r = await fetchWithTimeout(u.toString(), {}, 5500);
-        if (!r.ok) continue;
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) continue;
-        const files = await extractZipTextEntries(bytes, fn => /_(1KM)_(FRG|FOG)_/i.test(fn));
+        const files = await fetchRoadRiskFiles(key, cleanNum, tmUtc);
         const frgEntry = Object.entries(files).find(([k]) => /_FRG_/i.test(k));
         const fogEntry = Object.entries(files).find(([k]) => /_FOG_/i.test(k));
         if (!frgEntry && !fogEntry) continue;
@@ -5149,6 +5528,24 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
   });
 }
 
+async function fetchWarningCollectionSnapshot(env) {
+  const key = getServiceKey(env);
+  if (!key) throw new Error('기상청 특보 인증키 미설정');
+  const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php');
+  u.searchParams.set('fe', 'f');
+  u.searchParams.set('tm', '');
+  u.searchParams.set('disp', '0');
+  u.searchParams.set('help', '2');
+  u.searchParams.set('authKey', deEncodedKey(key));
+  const r = await fetchWithTimeout(u.toString(), {}, 6500);
+  if (!r.ok) throw upstreamAlertError(r, '기상청 특보 현황');
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  const text = new TextDecoder('euc-kr').decode(bytes);
+  const parsed = parseWrnNowSnapshot(text);
+  Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
+  return parsed;
+}
+
 async function fetchWrnNowList(env, bypassCache = false) {
   const key = getServiceKey(env);
   if (!key) return [];
@@ -5158,17 +5555,7 @@ async function fetchWrnNowList(env, bypassCache = false) {
   if (hit) return hit;
   return withInFlight(bypassCache ? `${cacheKey}|bypass` : cacheKey, async () => {
     try {
-      const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php');
-      u.searchParams.set('fe', 'f');
-      u.searchParams.set('tm', '');
-      u.searchParams.set('disp', '0');
-      u.searchParams.set('help', '2');
-      u.searchParams.set('authKey', deEncodedKey(key));
-      const r = await fetchWithTimeout(u.toString(), {}, 6500);
-      if (!r.ok) throw new Error(`KMA 특보 응답 오류 HTTP ${r.status}`);
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      const text = new TextDecoder('euc-kr').decode(bytes);
-      const parsed = parseWrnNow(text);
+      const parsed = await fetchWarningCollectionSnapshot(env);
       setCached(cacheKey, parsed, 90000);
       setCached(staleKey, parsed, 20 * 60000);
       return parsed;
@@ -5177,7 +5564,7 @@ async function fetchWrnNowList(env, bypassCache = false) {
       const stale = getCached(staleKey);
       if (stale) {
         const out = [...stale];
-        Object.defineProperty(out, '_stale', { value: true, enumerable: false });
+        Object.defineProperties(out, { _stale: { value: true }, _checkedAt: { value: stale._checkedAt } });
         setCached(cacheKey, out, 45000);
         return out;
       }
@@ -5249,10 +5636,49 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
+function collectionSources(env) {
+  return {
+    warnings: () => fetchWarningCollectionSnapshot(env),
+    fsm: slot => fetchFsmCollectionSlot(env, new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, '')),
+    frg: slot => fetchFrgCollectionSlot(env, slot)
+  };
+}
+
+export class WeatherAlertCollection extends AlertCollection {
+  constructor(ctx, env) {
+    super(ctx, collectionSources(env));
+  }
+}
+
+function alertCollectionStub(env) {
+  return env.WEATHER_ALERT_COLLECTION?.getByName(WEATHER_ALERT_COLLECTION_NAME);
+}
+
 export default {
+  async scheduled(_controller, env) {
+    const collector = alertCollectionStub(env);
+    if (!collector) throw new Error('재난경보 수집 저장소 미설정');
+    const response = await collector.fetch('https://collector.internal/tick', {
+      method: 'POST'
+    });
+    if (!response.ok) throw new Error(`재난경보 수집 실행 실패 HTTP ${response.status}`);
+  },
+
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
+    if ((pathname === '/api/alert-collection' || pathname === '/api/alert-collection/history') && request.method !== 'OPTIONS') {
+      if (request.method !== 'GET') return jsonResponse(request, env, 405, { ok: false }, { Allow: 'GET' });
+      const collector = alertCollectionStub(env);
+      if (!collector) return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' });
+      const view = pathname.endsWith('/history') ? 'history' : 'status';
+      try {
+        const response = await collector.fetch(`https://collector.internal/${view}${requestUrl.search}`);
+        return jsonResponse(request, env, response.status, await response.json(), { 'Cache-Control': 'no-store' });
+      } catch {
+        return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' }, { 'Cache-Control': 'no-store' });
+      }
+    }
 
     // 광주대구선 RWIS·CCTV 대시보드는 /rwis, /api/rwis 아래로 위임합니다. (프리픽스 제거 후 전달)
     const rwisPrefix = matchRwisPrefix(pathname);
@@ -5402,9 +5828,26 @@ export default {
     if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
       const key = getServiceKey(env);
       if (!key) return jsonResponse(request, env, 503, { ok: false, code: 'KEY_MISSING' });
+      const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
+        || requestUrl.searchParams.get('refresh') === '1'
+        || requestUrl.searchParams.get('hard') === '1';
+      const awsCacheReq = new Request('https://bionda-edge-cache.internal/api/short-term-12?view=aws', { method: 'GET' });
+      if (!bypassAwsEdge) {
+        const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
+        if (awsEdgeHit) return awsEdgeHit;
+      }
       try {
         const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
-        return jsonResponse(request, env, 200, data, { 'Cache-Control': 'no-store' });
+        const hasValidAws = data?.ok !== false
+          && Array.isArray(data?.regions)
+          && data.regions.some(r => Boolean(r?.obsTimeKst));
+        const res = jsonResponse(request, env, 200, data, {
+          'Cache-Control': hasValidAws
+            ? 'public, max-age=0, s-maxage=90'
+            : 'no-store'
+        });
+        if (hasValidAws) putEdgeCache(ctx, awsCacheReq, res);
+        return res;
       } catch {
         return jsonResponse(request, env, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
       }
@@ -5817,7 +6260,7 @@ export default {
         const isStale = Boolean(all._stale);
         const hasSubZones = all.some(w => w.regUpKo && w.regKo !== w.regUpKo);
         const capPolyMap = (parsedPlaces || name) && hasSubZones ? await getCapPolygonMap(isHard) : new Map();
-        const cacheCtrl = bypassNow ? 'no-store' : (isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90');
+        const cacheCtrl = bypassNow || !all._checkedAt ? 'no-store' : (isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90');
 
         if (parsedPlaces) {
           const items = {};
@@ -5831,10 +6274,10 @@ export default {
             request,
             env,
             200,
-            { ok: true, mode: 'batch', warningsConfirmed: Boolean(getServiceKey(env)) && !isStale, updatedAt: new Date().toISOString(), stale: isStale, items, totalNational: all.length },
+            { ok: true, mode: 'batch', warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, items, totalNational: all.length },
             { 'Cache-Control': cacheCtrl }
           );
-          if (!isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
+          if (all._checkedAt && !isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
           return res;
         }
 
@@ -5845,10 +6288,10 @@ export default {
           request,
           env,
           200,
-          { ok: true, updatedAt: new Date().toISOString(), stale: isStale, warnings: sortWarnings(matched), totalNational: all.length },
+          { ok: true, warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, warnings: sortWarnings(matched), totalNational: all.length },
           { 'Cache-Control': cacheCtrl }
         );
-        if (!isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
+        if (all._checkedAt && !isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
         return res;
       } catch (e) {
         return jsonResponse(request, env, 502, { error: errMessage(e) });

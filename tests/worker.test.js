@@ -1,5 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const WRN_HEADER = '#START7777\n# REG_UP REG_UP_KO REG_ID REG_KO TM_FC TM_EF WRN LVL CMD ED_TM\n';
+
 const { execFileSync } = require('node:child_process');
 const zlib = require('node:zlib');
 const path = require('node:path');
@@ -117,7 +119,7 @@ test('Cloudflare Worker는 CORS·OPTIONS·health·도로관측(중복 Ncst 생�
     if (u.includes('wrn_now_data.php')) {
       // Raw EUC-KR bytes for "한파" + "주의" + "발표": keep ASCII regression test + valid EUC-KR byte sequence check
       // EUC-KR bytes for "거창군남부": B0 C5 C3 A2 B1 BA B3 B2 BA CE
-      const linePrefix = Buffer.from('L1083300, ', 'ascii');
+      const linePrefix = Buffer.from(WRN_HEADER + 'L1083300, ', 'ascii');
       const geochang = Buffer.from([0xB0, 0xC5, 0xC3, 0xA2, 0xB1, 0xBA]); // 거창군
       const midComma = Buffer.from(', L1083320, ', 'ascii');
       const geochangSouth = Buffer.from([0xB0, 0xC5, 0xC3, 0xA2, 0xB1, 0xBA, 0xB3, 0xB2, 0xBA, 0xCE]); // 거창군남부
@@ -386,7 +388,7 @@ test('Worker 일괄 특보(?places=), 특보 20분 stale 복구, 번들 순서 �
     hitUrls.push(u);
     if (u.includes('wrn_now_data.php')) {
       if (wrnFail) throw new Error('The operation was aborted due to timeout');
-      const linePrefix = Buffer.from('L1083300, ', 'ascii');
+      const linePrefix = Buffer.from(WRN_HEADER + 'L1083300, ', 'ascii');
       const geochang = Buffer.from([0xB0, 0xC5, 0xC3, 0xA2, 0xB1, 0xBA]); // 거창군
       const midComma = Buffer.from(', L1083320, ', 'ascii');
       const geochangSouth = Buffer.from([0xB0, 0xC5, 0xC3, 0xA2, 0xB1, 0xBA, 0xB3, 0xB2, 0xBA, 0xCE]); // 거창군남부
@@ -894,7 +896,7 @@ test('실시간 요약, 정기 발행과 독립된 건전성 진단, 도로관�
       return { ok: true, status: 200, arrayBuffer: async () => zipBuf };
     }
     if (u.includes('wrn_now_data.php')) {
-      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('# empty\n', 'utf8') };
+      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(WRN_HEADER + '#7777END\n', 'utf8') };
     }
     if (u.includes('VilageFcstInfoService_2.0/')) {
       const parsedU = new URL(u);

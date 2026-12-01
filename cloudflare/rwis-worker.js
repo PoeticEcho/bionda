@@ -204,10 +204,16 @@ async function fetchJsonOnce(url, init, timeoutMs, label) {
 
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
+      const error = httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
         status: res.status,
         sample: body.slice(0, 300),
       });
+      if (res.status === 429) {
+        const retry = res.headers.get('Retry-After') || '';
+        const retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+        error.retryAt = Number.isFinite(retryAt) ? retryAt : Date.now() + 5 * 60000;
+      }
+      throw error;
     }
 
     const text = await res.text();
@@ -618,10 +624,16 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
+      const error = httpError('UPSTREAM_HTTP_ERROR', `${label}가 HTTP ${res.status}로 응답했습니다.`, {
         status: res.status,
         sample: body.slice(0, 300),
       });
+      if (res.status === 429) {
+        const retry = res.headers.get('Retry-After') || '';
+        const retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+        error.retryAt = Number.isFinite(retryAt) ? retryAt : Date.now() + 5 * 60000;
+      }
+      throw error;
     }
 
     const scanner = createRiskTableScanner(field, wantedLinks);
@@ -728,10 +740,7 @@ function riskView(info) {
   };
 }
 
-async function buildRwisPayload(env) {
-  const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
-  if (sourceUrl) return buildRwisFromSource(sourceUrl);
-
+async function loadRiskZones(env) {
   const zoneDefs = [];
   for (const zone of MASTER.zones) {
     for (const dir of RWIS_DIRS) {
@@ -755,6 +764,34 @@ async function buildRwisPayload(env) {
     const conzone = conzones.get(def.id);
     if (conzone) for (const link of conzone.links) wantedLinks.add(link);
   }
+
+  return { zoneDefs, conzones, wantedLinks };
+}
+
+export async function fetchFsmCollectionSlot(env, tm) {
+  const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
+  if (sourceUrl) {
+    const data = await buildRwisFromSource(sourceUrl);
+    const sourceTime = typeof data.tm === 'string' ? data.tm : data.tm.FR;
+    if (sourceTime !== tm || data.stale) throw new Error('RWIS FSM 대상 회차 미수신');
+    return data.zones;
+  }
+
+  const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
+  const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', wantedLinks);
+  if (table.empty || (table.code && !/^0+$/.test(table.code))) throw new Error('RWIS FSM 대상 회차 미수신');
+  return zoneDefs.map(({ id, zone, dir }) => ({
+    suffix: zone.suffix,
+    dir: dir.code,
+    fsm: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
+  }));
+}
+
+async function buildRwisPayload(env) {
+  const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
+  if (sourceUrl) return buildRwisFromSource(sourceUrl);
+
+  const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
 
   const [frLatest, vrLatest] = await Promise.all([fetchRiskTm(env, 'FR'), fetchRiskTm(env, 'VR')]);
   const [frTable, vrTable] = await Promise.all([

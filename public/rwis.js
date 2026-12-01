@@ -43,6 +43,7 @@ import {
   normalizeZoneGrade,
   enrichZonesWithBionda,
   branchAlertItems,
+  hasCompleteWarningCoverage,
   updateWarningHistory,
   alignShortTerm6hMatrix,
   buildSpecialBulletinCards,
@@ -1293,11 +1294,13 @@ function renderShort6Tab(enriched = null) {
       enrichedZones: enriched?.zones || [],
       nowMs: Date.now()
     });
-    const warnOk = Boolean(state.warningsPayload?.ok);
+    const warnOk = hasCompleteWarningCoverage(state.warningsPayload);
     const hasFcst = Boolean(state.shortTerm13?.regions?.length);
     if (metaEl) {
       if (!hasFcst && !warnOk) {
         metaEl.textContent = '24h 예보 · 5개 지역 특보 수신 중…';
+      } else if (!warnOk) {
+        metaEl.textContent = '5개 지역 기상특보 확인 지연';
       } else if (cards.length) {
         metaEl.textContent = `특이사항 ${cards.length}건 · 5개 지역 특보 감시`;
       } else {
@@ -1307,6 +1310,8 @@ function renderShort6Tab(enriched = null) {
 
     if (!hasFcst && !warnOk) {
       cardsEl.innerHTML = '<div class="rwis-bulletin-empty">특보·24시간 예보 특이사항을 불러오는 중입니다…</div>';
+    } else if (!cards.length && !warnOk) {
+      cardsEl.innerHTML = '<div class="rwis-bulletin-empty">기상특보 확인 지연 · 마지막 정상 자료 확인 중</div>';
     } else if (!cards.length) {
       cardsEl.innerHTML = '<div class="rwis-bulletin-empty">✅ 향후 24시간 특이사항 없음 · 5개 지역(함양·거창·합천·고령·달성) 특보 없음 · 무강수 · 전구간 영상</div>';
     } else {
@@ -2121,13 +2126,20 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
         .then(v => {
           if (gen !== rwisLoadGen) return;
           if (v?.ok && v?.items) {
-            state.warningsPayload = v;
+            state.warningsPayload = !hasCompleteWarningCoverage(v) && state.warningsPayload?.items
+              ? { ...state.warningsPayload, stale: true, warningsConfirmed: false }
+              : v;
             state.warningHistory = updateWarningHistory(state.warningHistory, v, Date.now());
             saveWarnHistory(state.warningHistory);
             markAuxLive();
           }
         })
-        .catch(e => { errors.push(`기상특보(${e?.message || 'err'})`); }),
+        .catch(e => {
+          if (gen !== rwisLoadGen) return;
+          errors.push(`기상특보(${e?.message || 'err'})`);
+          state.warningsPayload = { ...state.warningsPayload, stale: true, warningsConfirmed: false };
+          renderAll();
+        }),
       ...(needCctv ? [(async () => {
         if (staggerAux) {
           await new Promise(res => setTimeout(res, 2500 + Math.floor(Math.random() * 5000)));

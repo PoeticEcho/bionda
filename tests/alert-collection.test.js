@@ -1,0 +1,146 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+let DatabaseSync;
+try { ({ DatabaseSync } = require('node:sqlite')); } catch (error) {
+  if (error.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw error;
+}
+const { parseWrnNowSnapshot } = require('../lib/bionda-core');
+
+const header = '#START7777\n# REG_UP REG_UP_KO REG_ID REG_KO TM_FC TM_EF WRN LVL CMD ED_TM\n';
+const warningRow = 'L1080000, 경상남도, L1083400, 함양군, 202611261740, 202611261800, 호우, 경보, 발표, ,=';
+const emptyWarnings = header + '#7777END';
+
+test('특보 원천은 정상 0건과 오류·잘린 응답을 구별한다', async t => {
+  const { default: worker } = await import('../cloudflare/worker.js');
+  const { WATCH_WARNING_REGIONS, updateWarningHistory } = await import('../public/rwis-data.js');
+  const places = WATCH_WARNING_REGIONS.map(({ name, lat, lon }) => `${name}|${lat},${lon}`).join(';');
+  const url = `https://test.local/api/warnings?force=1&places=${encodeURIComponent(places)}`;
+  const env = { KMA_SERVICE_KEY: 'test' };
+  const malformed = '<html>temporary failure</html>';
+  const now = Date.now();
+  assert.throws(() => parseWrnNowSnapshot(header), /완결성/);
+  assert.throws(() => parseWrnNowSnapshot(header + warningRow + '\nL1083400, half a row'), /완결성/);
+  assert.equal(parseWrnNowSnapshot(header + warningRow).length, 1);
+  t.mock.method(globalThis, 'fetch', async () => new Response(malformed));
+  assert.equal((await worker.fetch(new Request(url), env)).status, 502);
+
+  // Real bytes for common Korean labels to exercise the Worker's EUC-KR decoding.
+  const raw = Buffer.concat([
+    Buffer.from(header + 'L1080000, '),
+    Buffer.from('b0e6bbf3b3b2b5b5', 'hex'),
+    Buffer.from(', L1083400, '),
+    Buffer.from('c7d4bee7b1ba', 'hex'),
+    Buffer.from(', 202611261740, 202611261800, '),
+    Buffer.from('c8a3bfec', 'hex'),
+    Buffer.from(', '), Buffer.from('b0e6bab8', 'hex'),
+    Buffer.from(', '), Buffer.from('b9dfc7a5', 'hex'),
+    Buffer.from(', ,=\n')
+  ]);
+  globalThis.fetch.mock.mockImplementation(async () => new Response(raw));
+  const current = await (await worker.fetch(new Request(url), env)).json();
+  assert.equal(current.warningsConfirmed, true);
+  const history = updateWarningHistory(null, current, now);
+  assert.equal(history.activeByRegion['함양군'][0].title, '호우경보');
+
+  globalThis.fetch.mock.mockImplementation(async () => new Response(malformed));
+  const stale = await (await worker.fetch(new Request(url), env)).json();
+  assert.equal(stale.warningsConfirmed, false);
+  assert.equal(stale.stale, true);
+  assert.equal(stale.updatedAt, current.updatedAt);
+  assert.deepEqual(updateWarningHistory(history, stale, now), history);
+  assert.deepEqual(updateWarningHistory(history, { ...current, items: {} }, now), history);
+
+  globalThis.fetch.mock.mockImplementation(async () => new Response(emptyWarnings));
+  const clear = await (await worker.fetch(new Request(url), env)).json();
+  assert.equal(clear.warningsConfirmed, true);
+  assert.equal(updateWarningHistory(history, clear, now).lifted.length, 1);
+});
+
+function sqliteContext() {
+  const database = new DatabaseSync(':memory:');
+  return {
+    storage: {
+      sql: { exec(query, ...args) {
+        if (query.startsWith('\n')) {
+          database.exec(query);
+          return [];
+        }
+        const statement = database.prepare(query);
+        return query.startsWith('SELECT') ? statement.all(...args) : statement.run(...args);
+      } },
+      transactionSync(callback) {
+        database.exec('BEGIN');
+        try {
+          const result = callback();
+          database.exec('COMMIT');
+          return result;
+        } catch (error) {
+          database.exec('ROLLBACK');
+          throw error;
+        }
+      }
+    }
+  };
+}
+
+test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 첫 조회에서 이력을 제공한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { default: worker } = await import('../cloudflare/worker.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const minute = 60000;
+  const start = Date.UTC(2026, 10, 26, 9);
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const end = parseWrnNowSnapshot(emptyWarnings);
+  const active = parseWrnNowSnapshot(header + warningRow);
+  const zoned = level => Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir =>
+    ({ suffix, dir, fsm: { level, knownLinks: 2, totalLinks: 2 } })));
+  const slots = new Map();
+  const ctx = sqliteContext();
+  const sources = {
+    warnings: () => {
+      const m = (now - start) / minute;
+      if (m === 4 || m === 5) throw new Error('200 malformed');
+      return m < 6 ? active : end;
+    },
+    fsm: slot => {
+      slots.set(slot, (slots.get(slot) || 0) + 1);
+      if (slot === start + 5 * minute) return zoned((now - start) / minute === 19 ? 3 : null);
+      return zoned(slot === start ? 2 : 0);
+    },
+    frg: () => Object.values(ZONE_INTEGRATION_MAP).flatMap(({ stnIds }) => stnIds.map(stnId => ({ stnId, iceLevel: 1 })))
+  };
+  let collector = new AlertCollection(ctx, sources);
+  const env = { WEATHER_ALERT_COLLECTION: { getByName: () => ({
+    fetch: (url, init) => collector.fetch(new Request(url, init))
+  }) } };
+  const tick = m => {
+    now = start + m * minute;
+    return worker.scheduled({ scheduledTime: now }, env);
+  };
+  const status = async () => (await worker.fetch(new Request('https://test/api/alert-collection'), env)).json();
+  for (let m = 0; m <= 8; m++) await tick(m);
+  assert.equal((await status()).sources.fsm.active['160:E'].level, 2, '결측은 직전 주의 등급을 보존');
+  assert.equal(Object.keys((await status()).sources.warnings.active).length, 0);
+  for (let m = 9; m < 19; m++) await tick(m);
+  collector = new AlertCollection(ctx, sources);
+  await Promise.all([tick(19), tick(19)]);
+  const read = await status();
+  assert.equal(read.sources.fsm.active['160:E'].level, 0, '복구한 과거 위험으로 현재 등급을 되돌리지 않음');
+  assert.equal(slots.get(start + 5 * minute), 4, '최초 및 재시도 두 번, 후속 복구 한 번');
+  assert.equal(read.sources.frg.lastCompleteSlot, start + 15 * minute);
+  assert.equal(read.scheduler, now);
+
+  const historyApi = 'https://test/api/alert-collection/history?limit=100';
+  const history = await (await worker.fetch(new Request(historyApi), env)).json();
+  assert.equal(history.items.filter(row => row.kind === 'no_longer_listed').length, 1);
+  assert.equal(history.items.find(row => row.kind === 'no_longer_listed').data.endedAt, null);
+  assert.equal(history.items.filter(row => row.kind === 'gap_recovered').length, 1);
+  assert(history.items.some(row => row.source === 'warnings' && row.kind === 'gap'));
+  assert(history.items.some(row => row.source === 'fsm' && row.kind === 'gap'));
+  const page = await (await worker.fetch(new Request(`${historyApi}&after=${history.cursor}`), env)).json();
+  assert.equal(page.items.length, 0);
+  const gapPage = await (await worker.fetch(new Request(`${historyApi}&source=fsm&type=gap&from=${start}`), env)).json();
+  assert.deepEqual(gapPage.items.map(row => row.kind), ['gap', 'gap_recovered']);
+  assert.equal((await worker.fetch(new Request('https://test/api/alert-collection'), {})).status, 503);
+});

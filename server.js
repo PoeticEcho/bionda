@@ -37,6 +37,7 @@ const {
   parseNcstValues,
   mergeObservationResult,
   parseWrnNow,
+  parseWrnNowSnapshot,
   sortWarnings,
   inPolygon,
   extractCapLinksFromRss,
@@ -910,7 +911,8 @@ async function fetchWrnNowList() {
       if (!r.ok) throw new Error(`KMA 특보 응답 오류 HTTP ${r.status}`);
       const buf = Buffer.from(await r.arrayBuffer());
       const text = new TextDecoder('euc-kr').decode(buf);
-      const parsed = parseWrnNow(text);
+      const parsed = parseWrnNowSnapshot(text);
+      Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
       setCached(cacheKey, parsed, 90000);
       setCached(staleKey, parsed, 20 * 60000);
       return parsed;
@@ -918,7 +920,7 @@ async function fetchWrnNowList() {
       const stale = getCached(staleKey);
       if (stale) {
         const out = [...stale];
-        Object.defineProperty(out, '_stale', { value: true, enumerable: false });
+        Object.defineProperties(out, { _stale: { value: true }, _checkedAt: { value: stale._checkedAt } });
         setCached(cacheKey, out, 45000);
         return out;
       }
@@ -1369,7 +1371,7 @@ const server = http.createServer(async (req, res) => {
         const isStale = Boolean(all._stale);
         const hasSubZones = all.some(w => w.regUpKo && w.regKo !== w.regUpKo);
         const capPolyMap = (parsedPlaces || name) && hasSubZones ? await getCapPolygonMap() : new Map();
-        const cacheCtrl = isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90';
+        const cacheCtrl = !all._checkedAt ? 'no-store' : (isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90');
         if (parsedPlaces) {
           const items = {};
           for (const p of parsedPlaces) {
@@ -1378,12 +1380,12 @@ const server = http.createServer(async (req, res) => {
               warnings: sortWarnings(all.filter(w => warningMatchesPlace(w, p.name, p.lat, p.lon, capPolyMap)))
             };
           }
-          return sendJson(res, 200, { ok: true, mode: 'batch', warningsConfirmed: Boolean(getServiceKey()) && !isStale, updatedAt: new Date().toISOString(), stale: isStale, items, totalNational: all.length }, { 'Cache-Control': cacheCtrl });
+          return sendJson(res, 200, { ok: true, mode: 'batch', warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, items, totalNational: all.length }, { 'Cache-Control': cacheCtrl });
         }
         const matched = name
           ? all.filter(w => warningMatchesPlace(w, name, lat, lon, capPolyMap))
           : all;
-        return sendJson(res, 200, { ok: true, updatedAt: new Date().toISOString(), stale: isStale, warnings: sortWarnings(matched), totalNational: all.length }, { 'Cache-Control': cacheCtrl });
+        return sendJson(res, 200, { ok: true, warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, warnings: sortWarnings(matched), totalNational: all.length }, { 'Cache-Control': cacheCtrl });
       } catch (e) {
         return sendJson(res, 502, { error: errMessage(e) });
       }
