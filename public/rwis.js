@@ -47,7 +47,8 @@ import {
   renderMicroSparklineSvg,
   formatStationBasisLabel,
   formatRwisCalloutLines,
-  computeMobileBigMapLayout
+  computeMobileBigMapLayout,
+  RWIS_MAP_SIZE
 } from './rwis-data.js';
 
 const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v1';
@@ -198,7 +199,8 @@ function getBaseTrack() {
 }
 
 function buildSceneTransform() {
-  const w = 1600, h = 745, head = 66, foot = 62;
+  const { width: w, height: h } = RWIS_MAP_SIZE;
+  const head = 66, foot = 62;
   const fit = { l: 156, r: 156, t: 94, b: 56 };
   const base = getBaseTrack();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -395,7 +397,7 @@ function renderCorridorMap(enriched) {
 
   const out = [];
   out.push('<div id="rwisSvgSizer" class="rwis-svg-sizer">');
-  out.push(`<svg id="rwisCorridorSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="광주대구선 ${metricLabel} 노선 지도">`);
+  out.push(`<svg id="rwisCorridorSvg" xmlns="http://www.w3.org/2000/svg" width="${G.w}" height="${G.h}" viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="광주대구선 ${metricLabel} 노선 지도">`);
   out.push(`<defs>
     <linearGradient id="rwPaper" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#0b1829"/><stop offset="100%" stop-color="#081322"/>
@@ -2214,9 +2216,7 @@ function syncMobileBigMapLayout({ centerInitial = false, prevScrollLeft = null, 
     stageH,
     zoom: state.mapZoom,
     rotZoom: state.mapRotZoom,
-    rotated: state.mapRotated,
-    svgW: 1600,
-    svgH: 745
+    rotated: state.mapRotated
   });
 
   if (!state.mapRotated && state.mapZoom === null) {
