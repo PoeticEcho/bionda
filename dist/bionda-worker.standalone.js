@@ -384,7 +384,7 @@ function parseRoadStations(rawText) {
     const elevation = Number(parts[7]);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
     const numOrNull = (val, minValid = -90) => {
-      const n = Number(val);
+      const n = val ? Number(val) : NaN;
       return Number.isFinite(n) && n > minValid ? n : null;
     };
     const sfs = numOrNull(parts[8], 0);

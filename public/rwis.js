@@ -380,6 +380,7 @@ function getEnriched() {
   return enrichZonesWithBionda({
     rwisZones,
     roadStations: state.roadStations,
+    roadObsTime: state.roadObsTm,
     roadRisk: state.roadRisk,
     shortTerm13: state.shortTerm13
   });
@@ -824,7 +825,7 @@ function renderCorridorMap(enriched) {
       const { stn, dcx, dcy, anchorY, barCol, subCol, strokeCol, lines, iceLv } = item;
       const stnBlinkCls = iceLv >= 3 ? ' rwis-zone-blink-danger' : iceLv === 2 ? ' rwis-zone-blink-caution' : '';
       const calloutTitle = lines.isFault
-        ? `[센서 결측 · 미수신] 도로기상관측소(${stn.label}, ${stn.km.toFixed(1)}km) 실측값(-999) 미수신 상태 · 기상청 RWIS에서도 '-'로 표출됨 (클릭 시 인근 실시간 CCTV 확인)`
+        ? `[${lines.subLine}] 도로기상관측소(${stn.label}, ${stn.km.toFixed(1)}km) (클릭 시 인근 실시간 CCTV 확인)`
         : `[도로기상관측 ${stn.km.toFixed(1)}km · ${esc(stn.label)}] ${esc(lines.titleLeft)} ${esc(lines.titleRight)} · ${esc(lines.subLine)} (클릭 시 인근 실시간 CCTV 재생)`;
       out.push(`<g class="rwis-stn-hit${stnBlinkCls}${lines.isFault ? ' is-stn-fault' : ''}" data-km="${stn.km}" data-name="${esc(stn.shortName || stn.label)}" style="cursor:pointer">`);
       out.push(`<title>${esc(calloutTitle)}</title>`);
@@ -935,34 +936,32 @@ function renderZoneCards(enriched) {
 
     // Road Obs + 6h 실측 · 2h 예측 초소형 인라인 스파크라인 (P2.5)
     const ro = z.roadObs;
-    const isSensorFault = ro.obsStatus === 'sensor-fault';
-    const isNearbyRef = Boolean(ro.isNearbyRef);
-    const hasRoadTemp = Number.isFinite(ro.minRoadTemp);
-    const hasAirTemp = Number.isFinite(ro.minAirTemp);
-    const tempCls = hasRoadTemp
-      ? (ro.minRoadTemp <= 0.5 ? 'is-freeze' : ro.minRoadTemp <= 2.5 ? 'is-cold' : '')
-      : (isSensorFault ? 'is-fault' : '');
-    const airCls = hasAirTemp
-      ? (ro.minAirTemp < 0 ? 'is-freeze' : ro.minAirTemp <= 0.5 ? 'is-cold' : '')
-      : (isSensorFault ? 'is-fault' : '');
-    const roadTempVal = hasRoadTemp ? `${ro.minRoadTemp.toFixed(1)}°` : (isSensorFault ? '결측' : '—');
-    const airTempVal = hasAirTemp ? `${ro.minAirTemp.toFixed(1)}°` : (isSensorFault ? '결측' : '—');
+    const isNearbyRef = ro.isNearbyRef;
+    const road = ro.roadTemperature;
+    const air = ro.airTemperature;
+    const tempCls = road.value === null
+      ? (road.status === 'missing' ? 'is-fault' : '')
+      : road.value <= 0.5 ? 'is-freeze' : road.value <= 2.5 ? 'is-cold' : '';
+    const airCls = air.value === null
+      ? (air.status === 'missing' ? 'is-fault' : '')
+      : air.value < 0 ? 'is-freeze' : air.value <= 0.5 ? 'is-cold' : '';
+    const formatTemp = observation => observation.value !== null
+      ? `${observation.value.toFixed(1)}°`
+      : observation.status === 'missing' ? '결측' : '—';
+    const roadTempVal = formatTemp(road);
+    const airTempVal = formatTemp(air);
 
     const surfLabel = ro.surfaceState || '';
     const surfCode = Number(ro.surfaceCode);
     const isMoistChip = [2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15].includes(surfCode) || /습윤|습기|수막|젖음|결빙|적설|슬러시|서리/.test(surfLabel);
-    const surfChip = isSensorFault
-      ? '<span class="rzc-surf-chip is-fault" title="기상청 도로기상관측소 센서 결측(-999) · 미수신">⚠ 센서 미수신</span>'
-      : surfLabel
-        ? `<span class="rzc-surf-chip${isMoistChip ? ' is-wet' : ''}">${esc(surfLabel)}</span>`
-        : '';
-    const basisTxt = formatStationBasisLabel(ro.stationName, { isNearbyRef, isFault: isSensorFault });
-    const basisCls = isSensorFault ? ' is-fault' : isNearbyRef ? ' is-nearby' : '';
-    const basisTitle = isNearbyRef
-      ? '해당 IC 구간 내부에는 기상청 설치 RWIS가 없어 최단거리 인접 RWIS 실측값을 참고로 표출합니다 (경보 격상에는 미반영)'
-      : isSensorFault
-        ? '기상청 도로기상관측소 센서 결측(-999) 상태입니다 (기상청 RWIS 누리집에서도 동일하게 - 로 표시됨)'
-        : '';
+    const surfChip = surfLabel ? `<span class="rzc-surf-chip${isMoistChip ? ' is-wet' : ''}">${esc(surfLabel)}</span>` : '';
+    const splitSources = Boolean(road.stationId && air.stationId && road.stationId !== air.stationId);
+    const shortStation = observation => observation.stationName.replace(/\(도\)$/, '') || observation.stationId;
+    const basisTxt = ro.obsStatus === 'unreceived' ? '지점 자료 미수신'
+      : splitSources ? `${isNearbyRef ? '인접 · ' : ''}노면 ${shortStation(road)} · 기온 ${shortStation(air)}`
+        : formatStationBasisLabel(ro.stationName, { isNearbyRef, isFault: ro.isSensorFault });
+    const basisCls = isNearbyRef ? ' is-nearby' : ro.isSensorFault || ro.obsStatus === 'unreceived' ? ' is-fault' : '';
+    const basisTitle = isNearbyRef ? '인접 관측소 실측 참고값 · 경보 격상에는 미반영' : '';
     const basisHtml = basisTxt
       ? `<span class="rzc-stn-basis${basisCls}"${basisTitle ? ` title="${esc(basisTitle)}"` : ''}>${esc(basisTxt)}</span>`
       : '';
@@ -984,31 +983,29 @@ function renderZoneCards(enriched) {
       return `<span class="rzc-pred-chip ${cls}">${arrow}${s.pred2h.toFixed(1)}°</span>`;
     };
 
-    const formatTrendTitle = (label, s, extra) => {
-      const segs = [`[${label} · 6h 실측 + 2h 예측]`];
-      if (isSensorFault) {
-        segs.push('관측소 센서 결측(-999) · 기상청 미수신');
-      } else if (s.startVal !== null && s.curVal !== null) {
-        const sign = s.delta6h > 0 ? '+' : '';
-        segs.push(`6h전 ${s.startVal.toFixed(1)}°C → 현재 ${s.curVal.toFixed(1)}°C (${sign}${s.delta6h.toFixed(1)}°C)`);
-      } else if (s.curVal !== null) {
-        segs.push(`현재 ${s.curVal.toFixed(1)}°C`);
+    const formatTrendTitle = (label, series, observation, historyStation) => {
+      const parts = [`[${label} · 6h 실측 + 2h 예측]`];
+      if (observation.value !== null) {
+        const observedAt = observation.observedAt;
+        const hm = /^\d{12}$/.test(observedAt)
+          ? `${observedAt.slice(8, 10)}:${observedAt.slice(10)}`
+          : observedAt.slice(11, 16);
+        const station = observation.stationName || observation.stationId;
+        parts.push(`${isNearbyRef ? '인접 참고 ' : ''}${station} · ${hm ? `${hm} KST ` : ''}${observation.value.toFixed(1)}°C`);
       } else {
-        segs.push('실측 수신 대기');
+        parts.push(observation.status === 'missing' ? `${label} 결측`
+          : observation.status === 'not-measured' ? `${label} 관측 항목 아님` : '지점 자료 미수신');
+        if (historyStation && series.obs.length) parts.push(`과거 이력 · ${historyStation}`);
       }
-      if (s.pred2h !== null) {
-        segs.push(`+2h 예상 ${s.pred2h.toFixed(1)}°C`);
-      }
-      if (extra) segs.push(extra);
-      return segs.join(' · ');
+      if (series.pred2h !== null) parts.push(`+2h 예상 ${series.pred2h.toFixed(1)}°C`);
+      return parts.join(' · ');
     };
 
     const isLightSpark = isRwisLightMode();
     const roadSparkSvg = renderMicroSparklineSvg(trend.tr, { kind: 'road', uid: `z${z.suffix}-tr`, lightMode: isLightSpark });
     const airSparkSvg = renderMicroSparklineSvg(trend.ta, { kind: 'air', uid: `z${z.suffix}-ta`, lightMode: isLightSpark });
-    const stnRoleLabel = isNearbyRef ? '인접 참고 관측소' : '관측소';
-    const roadTitle = formatTrendTitle('노면 TR1', trend.tr, trend.stationName ? `${stnRoleLabel}: ${trend.stationName}` : '');
-    const airTitle = formatTrendTitle('기온 TA', trend.ta, surfLabel ? `노면상태: ${surfLabel}` : '13개소 단기예보 연동');
+    const roadTitle = formatTrendTitle('노면', trend.tr, road, trend.stationName);
+    const airTitle = formatTrendTitle('기온', trend.ta, air, trend.airStationName);
 
     // Short-term 13 forecast line
     const sf = z.shortForecast;
@@ -1052,7 +1049,7 @@ function renderZoneCards(enriched) {
           <div class="rzc-county">${esc(z.county)}${!isVir && z.fsm.mergedFrom ? ' · 012 분석 보완' : ''}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
-          <div class="rzc-tcol rzc-tcol-road" title="${esc(roadTitle)}">
+          <div class="rzc-tcol rzc-tcol-road" title="${esc(roadTitle)}" aria-label="${esc(roadTitle)}">
             <div class="rzc-tcol-head">
               <span class="rzc-tlabel">노면</span>
               <strong class="rzc-road-temp ${tempCls}">${esc(roadTempVal)}</strong>
@@ -1060,7 +1057,7 @@ function renderZoneCards(enriched) {
             </div>
             ${roadSparkSvg}
           </div>
-          <div class="rzc-tcol rzc-tcol-air" title="${esc(airTitle)}">
+          <div class="rzc-tcol rzc-tcol-air" title="${esc(airTitle)}" aria-label="${esc(airTitle)}">
             <div class="rzc-tcol-head">
               <span class="rzc-tlabel">기온</span>
               <strong class="rzc-air-val ${airCls}">${esc(airTempVal)}</strong>
@@ -1196,16 +1193,16 @@ function renderSidePanel(enriched) {
           ? `<span class="rzc-badge lv-${iceLv}" style="padding:1px 6px;font-size:11px;">${LEVEL_NAME[iceLv]}</span>`
           : '<span style="color:#6d8dad;font-size:11px;">정보 없음</span>';
         const stateHtml = isStnFault
-          ? '<span class="rwis-stn-fault" title="기상청 도로기상관측소 센서 결측(-999) · 미수신">⚠ 결측·미수신</span>'
+          ? '<span class="rwis-stn-fault" title="수신한 관측 자료의 노면·기온 결측">⚠ 결측</span>'
           : esc(s.surfaceState && s.surfaceState !== '관측중' ? s.surfaceState : '—');
-        const trHtml = tr !== null ? `${tr.toFixed(1)}°C` : (isStnFault ? '결측' : '—');
+        const trHtml = tr !== null ? `${tr.toFixed(1)}°C` : '결측';
         const taHtml = ta !== null
           ? `${ta.toFixed(1)}°C`
           : isStnFault
             ? '결측'
             : isBridgeOnly
               ? '<span style="color:#6d8dad;font-size:11px;" title="교량 결빙전용 관측소(대기온도 센서 미설치)">교량</span>'
-              : '—';
+              : '결측';
         return `
           <tr>
             <td>${esc(s.name)} <span style="color:#7da0c4;font-size:11.5px;">${kmTxt}</span>${typeBadge}</td>
@@ -2060,46 +2057,76 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       .catch(e => { errors.push(`도로관측(${e?.message || 'err'})`); });
 
     alertInputs = null;
+    let fsm = null;
+    let frg = null;
+    let fsmSettled = false;
+    const publishAlerts = () => {
+      if (gen !== rwisLoadGen || !fsmSettled || (!fsm && !frg)) return;
+      const fsmTime = fsm?.tm?.FR || (typeof fsm?.tm === 'string' ? fsm.tm : '');
+      const frgTime = frg?.sources?.frgTmKst || frg?.tmKst;
+      const { zones } = enrichZonesWithBionda({ rwisZones: fsm?.zones, roadRisk: frg });
+      alertInputs = { items: branchAlertItems(zones, { fsmTime, frgTime }), tmKst: fsmTime || frgTime };
+      syncBranchIceAlertModal();
+    };
+    const receiveRwis = response => {
+      const incoming = response.rwis || response;
+      const current = getRwisCore();
+      const incomingTime = typeof incoming.tm === 'string' ? incoming.tm : incoming.tm?.FR;
+      const currentTime = typeof current?.tm === 'string' ? current.tm : current?.tm?.FR;
+      if (!currentTime || (incomingTime && incomingTime >= currentTime)) {
+        state.rwisStatus = { ...response, rwis: incoming };
+      }
+      fsm = getRwisCore();
+      fsmSettled = true;
+      publishAlerts();
+    };
     const rwisTask = fetchJsonSafe(`/api/rwis/api/rwis${refreshParam}`, 14000)
       .then(async v => {
         if (gen !== rwisLoadGen) return;
-        if (v?.ok) {
-          state.rwisStatus = v.kind === 'rwis' ? { ok: true, rwis: v } : v;
-          markCoreLive({ fromRoadObs: false });
-          // RWIS 관측 슬롯이 현재 시각보다 12분 이상 뒤처진 캐시본이면 백그라운드로 1회 즉시 최신화 시도
-          if (!bypass) {
-            const core = getRwisCore();
-            const tmStr = core?.tm?.FR || core?.tm?.VR || (typeof core?.tm === 'string' ? core.tm : '');
-            if (/^\d{12}$/.test(tmStr)) {
-              const slotMs = parseTm12ToMs(tmStr);
-              if (Number.isFinite(slotMs) && (Date.now() - slotMs) >= 12 * 60000) {
-                try {
-                  const fresh = await fetchJsonSafe('/api/rwis/api/rwis?refresh=1', 14000, 0);
-                  if (gen === rwisLoadGen && fresh?.ok) {
-                    state.rwisStatus = fresh.kind === 'rwis' ? { ok: true, rwis: fresh } : fresh;
-                    if (getRoadObsAgeMs() < 10 * 60000) persistCache();
-                    renderAll();
-                  }
-                } catch {}
+        if (!v?.ok) {
+          fsmSettled = true;
+          publishAlerts();
+          return;
+        }
+        receiveRwis(v);
+        markCoreLive({ fromRoadObs: false });
+        // RWIS 슬롯이 12분 이상 뒤처지면 이미 받은 격상을 먼저 알리고 새 회차를 확인한다.
+        if (!bypass) {
+          const core = getRwisCore();
+          const tmStr = core?.tm?.FR || core?.tm?.VR || (typeof core?.tm === 'string' ? core.tm : '');
+          const slotMs = parseTm12ToMs(tmStr);
+          if (Number.isFinite(slotMs) && (Date.now() - slotMs) >= 12 * 60000) {
+            try {
+              const fresh = await fetchJsonSafe('/api/rwis/api/rwis?refresh=1', 14000, 0);
+              if (gen === rwisLoadGen && fresh?.ok) {
+                receiveRwis(fresh);
+                if (getRoadObsAgeMs() < 10 * 60000) persistCache();
+                renderAll();
               }
-            }
+            } catch {}
           }
-          return getRwisCore();
         }
       })
-      .catch(e => { errors.push(`RWIS(${e?.message || 'err'})`); });
+      .catch(e => {
+        if (gen !== rwisLoadGen) return;
+        errors.push(`RWIS(${e?.message || 'err'})`);
+        fsmSettled = true;
+        publishAlerts();
+      });
     const riskTask = fetchJsonSafe(`/api/road-risk?roadNum=012${forceQs}`, 12000)
-      .then(v => { if (gen === rwisLoadGen && v?.ok) { state.roadRisk = v; markAuxLive(); return v; } })
+      .then(v => {
+        if (gen !== rwisLoadGen || !v?.ok) return;
+        state.roadRisk = v;
+        if (!v.stale && !v.isFallback) {
+          frg = v;
+          publishAlerts();
+        }
+        markAuxLive();
+      })
       .catch(e => { errors.push(`도로위험(${e?.message || 'err'})`); });
     const tasks = [
-      Promise.all([rwisTask, riskTask]).then(([rwis, risk]) => {
-        if (gen !== rwisLoadGen || (!rwis && !risk)) return;
-        const fsmTime = typeof rwis?.tm === 'string' ? rwis.tm : rwis?.tm?.FR;
-        const frgTime = risk?.sources?.frgTmKst || risk?.tmKst;
-        const { zones } = enrichZonesWithBionda({ rwisZones: rwis?.zones, roadRisk: risk });
-        alertInputs = { items: branchAlertItems(zones, { fsmTime, frgTime }), tmKst: fsmTime || frgTime };
-        syncBranchIceAlertModal();
-      }),
+      rwisTask,
+      riskTask,
       roadObsTask,
       ...(needTrend ? [
         // P2.5 + P4: 6시간 노면·기온 추세 스파크라인 — 실시간 road-obs 완료 직후 출발(자동 배경 주기에서는 1.5~5.5초 분산해 5분 경계 순간 집중 완화)

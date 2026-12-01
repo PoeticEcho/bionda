@@ -755,3 +755,9 @@ test('실측 노면·강우 시작·새벽 상승 추세를 구분하고 결측 
   assert.equal(dry.curSurfaceWet, false);
   assert.equal(evaluateStandbyReturnDirective({ recentlyCleared: true }).status, 'return_hold');
 });
+
+test('도로관측의 빈 온도 필드는 결측이며 실제 0°C는 보존한다', () => {
+  const [station] = parseRoadStations('202612011503,14206,함양(도),무안광주대구선,기본,35.5327,127.7495,159,1,,40000,65.4,0,-999,0.0,30,0.9,35,1.3,1018');
+  assert.equal(station.roadTemp, null);
+  assert.equal(station.temp, 0);
+});

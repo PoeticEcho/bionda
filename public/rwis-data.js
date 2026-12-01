@@ -92,7 +92,7 @@ export function formatStationBasisLabel(stationName = '', { isNearbyRef = false,
 /**
  * 지도 위 RWIS 콜아웃 카드 2줄 문구 생성 (단위 테스트 가능 순수 함수)
  * - 정상: 1줄 좌 '함양(95k)', 1줄 우 '3.0°' (기온 미설치 교량센서는 '교량'), 2줄 '노면 5.1° - 건조 (40%)'
- * - 결측(-999/미수신): 1줄 우 '미수신', 2줄 '센서 결측 · 점검중' (지도에서 사라지지 않고 고장·결측 경고 유지)
+ * - 자료 행 미수신과 수신한 행의 온도 결측을 구분한다.
  */
 export function formatRwisCalloutLines(stnMeta, obs) {
   const shortName = stnMeta?.shortName || String(stnMeta?.label || '').replace(/\(도\)$/, '');
@@ -105,20 +105,20 @@ export function formatRwisCalloutLines(stnMeta, obs) {
   if (isFault) {
     return {
       titleLeft,
-      titleRight: '미수신',
+      titleRight: obs ? '결측' : '미수신',
       hasAir: false,
       isFault: true,
-      subLine: '센서 결측 · 점검중',
+      subLine: obs ? '센서 결측' : '지점 자료 미수신',
       hasHum: false
     };
   }
 
   const isBridgeStn = stnMeta?.type === '결빙' || String(obs?.stationType || '').includes('결빙');
-  const titleRight = hasAir ? `${obs.temp.toFixed(1)}°` : (isBridgeStn ? '교량' : '기온 —');
+  const titleRight = hasAir ? `${obs.temp.toFixed(1)}°` : (isBridgeStn ? '교량' : '기온 결측');
   const trTxt = hasRoad ? `노면 ${obs.roadTemp.toFixed(1)}°` : '노면 결측';
   const surfTxt = (obs?.surfaceState && obs.surfaceState !== '관측중')
     ? obs.surfaceState
-    : (hasRoad ? '건조' : '미수신');
+    : (hasRoad ? '상태 미수신' : '미수신');
   const hasHum = Number.isFinite(obs?.humidity) && obs.humidity > 0;
   const humPart = hasHum ? ` (${Math.round(obs.humidity)}%)` : '';
   const subLine = `${trTxt} - ${surfTxt}${humPart}`;
@@ -349,14 +349,28 @@ export function branchAlertItems(zones, { fsmTime, frgTime } = {}) {
   });
 }
 
-export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadRisk = null, shortTerm13 = null } = {}) {
+function describeTemperature(station, candidates, expectedCount, field, snapshotTime) {
+  if (station) {
+    return {
+      value: station[field],
+      stationId: String(station.stnId),
+      stationName: station.name || '',
+      observedAt: String(station.time || station.tm || snapshotTime || ''),
+      status: 'observed'
+    };
+  }
+
+  const supportsField = candidates.some(s => field !== 'temp' || !s.stationType?.includes('결빙'));
+  const status = supportsField ? 'missing' : candidates.length < expectedCount ? 'unreceived' : 'not-measured';
+  return { value: null, stationId: '', stationName: '', observedAt: '', status };
+}
+
+export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadObsTime = '', roadRisk = null, shortTerm13 = null } = {}) {
   const stnById = new Map();
-  let corridorPresentCount = 0;
   for (const s of roadStations || []) {
     if (s && s.stnId) {
       const id = String(s.stnId);
       stnById.set(id, s);
-      if (CORRIDOR_MAP_STATIONS.some(c => c.stnId === id)) corridorPresentCount++;
     }
   }
   const regionById = new Map();
@@ -413,68 +427,32 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
     const levelVirE = rawVirE ?? 0;
     const levelVirS = rawVirS ?? 0;
 
-    // 도로기상관측소 실측 노면온도(TR1) / 대기온도 / 노면상태
-    // 1) 구간 내부 관측소(stnIds)가 있으면 보수적 최저 노면온도 우선, 전 지점 -999 결측이면 'sensor-fault'로 명확히 구분
-    // 2) 구간 내부 관측소가 없는 구간(180·200·220)은 최단거리 인접 관측소(nearStnIds) 실측을 'nearby-ref'로 참고 표출
+    // 구간 내에서는 필드별 최저값을, 구간 밖에서는 필드별로 가장 가까운 유효값을 사용한다.
+    const hasDirectStations = mapInfo.stnIds.length > 0;
+    const candidateIds = hasDirectStations ? mapInfo.stnIds : mapInfo.nearStnIds;
+    const candidates = candidateIds.map(id => stnById.get(id)).filter(Boolean);
+    const selectStation = field => candidates.reduce((selected, station) => {
+      if (!Number.isFinite(station[field])) return selected;
+      if (!selected || (hasDirectStations && station[field] < selected[field])) return station;
+      return selected;
+    }, null);
+    const roadStation = selectStation('roadTemp');
+    const airStation = selectStation('temp');
+    const roadTemperature = describeTemperature(roadStation, candidates, candidateIds.length, 'roadTemp', roadObsTime);
+    const airTemperature = describeTemperature(airStation, candidates, candidateIds.length, 'temp', roadObsTime);
+    const primaryStation = roadStation || airStation || candidates[0];
+    const isNearbyRef = !hasDirectStations && Boolean(roadStation || airStation);
+    const obsStatus = roadStation || airStation
+      ? (hasDirectStations ? 'direct' : 'nearby-ref')
+      : candidates.length ? 'sensor-fault' : (stnById.size ? 'unreceived' : 'pending');
     const sfsSeverity = (code) => ({
       1: 1, 10: 2, 14: 3, 7: 4, 12: 4, 2: 5, 11: 6, 3: 7, 6: 7, 5: 8, 13: 8, 4: 9, 15: 9
     }[Number(code)] || 0);
-
-    const matchedStations = mapInfo.stnIds.map(id => stnById.get(id)).filter(Boolean);
-    let minRoadTemp = null;
-    let minAirTemp = null;
-    let worstSurface = null;
-    let primaryStation = matchedStations[0] || null;
-    let obsStatus = 'pending'; // 'direct' | 'nearby-ref' | 'sensor-fault' | 'pending'
-    let isNearbyRef = false;
-
-    if (mapInfo.stnIds.length > 0) {
-      for (const s of matchedStations) {
-        if (Number.isFinite(s.roadTemp) && (minRoadTemp === null || s.roadTemp < minRoadTemp)) {
-          minRoadTemp = s.roadTemp;
-          primaryStation = s;
-        }
-        if (Number.isFinite(s.temp) && (minAirTemp === null || s.temp < minAirTemp)) {
-          minAirTemp = s.temp;
-        }
-        if (s.surfaceState && s.surfaceState !== '관측중') {
-          if (!worstSurface || sfsSeverity(s.surfaceCode) > sfsSeverity(worstSurface.code)) {
-            worstSurface = { code: s.surfaceCode, label: s.surfaceState };
-          }
-        }
-      }
-      if (minRoadTemp !== null || minAirTemp !== null) {
-        obsStatus = 'direct';
-      } else if (matchedStations.length > 0 || corridorPresentCount >= 5) {
-        obsStatus = 'sensor-fault';
-        if (!primaryStation) {
-          const meta = CORRIDOR_MAP_STATIONS.find(c => c.stnId === String(mapInfo.stnIds[0]));
-          if (meta) primaryStation = { stnId: meta.stnId, name: meta.label };
-        }
-      }
-    } else if (Array.isArray(mapInfo.nearStnIds) && mapInfo.nearStnIds.length > 0) {
-      const nearCandidates = mapInfo.nearStnIds.map(id => stnById.get(String(id))).filter(Boolean);
-      const nearHealthy = nearCandidates.find(s => Number.isFinite(s.roadTemp) || Number.isFinite(s.temp)) || null;
-      if (nearHealthy) {
-        obsStatus = 'nearby-ref';
-        isNearbyRef = true;
-        primaryStation = nearHealthy;
-        minRoadTemp = Number.isFinite(nearHealthy.roadTemp) ? nearHealthy.roadTemp : null;
-        if (Number.isFinite(nearHealthy.temp)) {
-          minAirTemp = nearHealthy.temp;
-        } else {
-          const nearWithAir = nearCandidates.find(s => Number.isFinite(s.temp));
-          minAirTemp = nearWithAir ? nearWithAir.temp : null;
-        }
-        if (nearHealthy.surfaceState && nearHealthy.surfaceState !== '관측중') {
-          worstSurface = { code: nearHealthy.surfaceCode, label: nearHealthy.surfaceState };
-        }
-      } else if (nearCandidates.length > 0 || corridorPresentCount >= 5) {
-        obsStatus = 'sensor-fault';
-        const fallbackMeta = nearCandidates[0] || CORRIDOR_MAP_STATIONS.find(c => c.stnId === String(mapInfo.nearStnIds[0]));
-        if (fallbackMeta) primaryStation = { stnId: fallbackMeta.stnId, name: fallbackMeta.name || fallbackMeta.label };
-      }
-    }
+    const surfaceCandidates = hasDirectStations ? candidates : [primaryStation];
+    const surfaceStation = surfaceCandidates.reduce((selected, station) => {
+      if (!station?.surfaceState || station.surfaceState === '관측중') return selected;
+      return !selected || sfsSeverity(station.surfaceCode) > sfsSeverity(selected.surfaceCode) ? station : selected;
+    }, null);
 
     // 13개 단기예보 연계 요약
     const matchedRegions = mapInfo.regionIds.map(id => regionById.get(id)).filter(Boolean);
@@ -520,16 +498,18 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
         hasLive: virE !== null || virS !== null
       },
       roadObs: {
-        stationId: primaryStation?.stnId ? String(primaryStation.stnId) : (mapInfo.stnIds[0] || mapInfo.nearStnIds?.[0] || ''),
+        stationId: primaryStation?.stnId ? String(primaryStation.stnId) : (candidateIds[0] || ''),
         stationName: primaryStation?.name || '',
-        minRoadTemp,
-        minAirTemp,
-        surfaceCode: worstSurface?.code ?? primaryStation?.surfaceCode ?? null,
-        surfaceState: worstSurface?.label || (primaryStation?.surfaceState && primaryStation.surfaceState !== '관측중' ? primaryStation.surfaceState : ''),
+        minRoadTemp: roadTemperature.value,
+        minAirTemp: airTemperature.value,
+        roadTemperature,
+        airTemperature,
+        surfaceCode: surfaceStation?.surfaceCode ?? primaryStation?.surfaceCode ?? null,
+        surfaceState: surfaceStation?.surfaceState || '',
         obsStatus,
         isNearbyRef,
         isSensorFault: obsStatus === 'sensor-fault',
-        stations: matchedStations
+        stations: hasDirectStations ? candidates : []
       },
       shortForecast: {
         regionNames: matchedRegions.map(r => r.name),
@@ -1378,13 +1358,16 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
   const trendTimes = Array.isArray(roadTrend?.times) ? roadTrend.times : [];
   const baseStnIds = (mapInfo.stnIds && mapInfo.stnIds.length) ? mapInfo.stnIds : (mapInfo.nearStnIds || []);
   const candidateIds = [...new Set([zone?.roadObs?.stationId, ...baseStnIds].filter(Boolean).map(String))];
-  const hasAnyFinite = (arr) => Array.isArray(arr) && arr.some(Number.isFinite);
-  const trStnId = candidateIds.find(id => hasAnyFinite(trendStations[id]?.tr))
+  const roadTemperature = zone?.roadObs?.roadTemperature;
+  const airTemperature = zone?.roadObs?.airTemperature;
+  const historyStationId = field => candidateIds.find(id => {
+    const values = trendStations[id]?.[field];
+    return Array.isArray(values) && values.some(Number.isFinite);
+  })
     || candidateIds.find(id => trendStations[id])
-    || candidateIds[0]
-    || '';
-  // 교량 결빙감시 관측소(죽산천교 14409, 논공교 14410 등)는 TR1만 있고 TA가 null이므로 동일 구간의 기온 보유 관측소(남상졸음 14207, 논공휴 14103)로 자동 보완
-  const taStnId = candidateIds.find(id => hasAnyFinite(trendStations[id]?.ta)) || trStnId;
+    || candidateIds[0] || '';
+  const trStnId = roadTemperature?.stationId || historyStationId('tr');
+  const taStnId = airTemperature?.stationId || historyStationId('ta');
   const trStnSeries = trStnId ? trendStations[trStnId] : null;
   const taStnSeries = taStnId ? trendStations[taStnId] : null;
 
@@ -1396,21 +1379,30 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
   const endMs = validTimeMs.length ? Math.max(validTimeMs[validTimeMs.length - 1], nowMs - 5 * 60000) : nowMs;
   const startMs = endMs - windowMs;
 
-  const buildObs = (rawArr, liveCur) => {
+  const buildObs = (rawArr, liveCur, observedAt) => {
+    const observedMs = parseKmaStampMs(observedAt) ?? Date.parse(observedAt || '');
     const pts = [];
     if (Array.isArray(rawArr) && rawArr.length) {
       for (let i = 0; i < rawArr.length; i++) {
         const v = rawArr[i];
         const ms = parsedTimes[i];
         if (!Number.isFinite(v) || !Number.isFinite(ms)) continue;
-        if (ms < startMs - 15 * 60000) continue;
+        if (ms < startMs - 15 * 60000 || ms > observedMs) continue;
         const ratio = clampNum((ms - startMs) / windowMs, 0, 1);
         pts.push({ ratio, ms, v: round1(v) });
       }
     }
     if (Number.isFinite(liveCur)) {
       const roundedLive = round1(liveCur);
-      if (pts.length && (endMs - pts[pts.length - 1].ms) <= 12 * 60000) {
+      if (Number.isFinite(observedMs)) {
+        if (observedMs >= startMs) {
+          const point = { ratio: clampNum((observedMs - startMs) / windowMs, 0, 1), ms: observedMs, v: roundedLive };
+          const index = pts.findIndex(p => p.ms >= observedMs);
+          if (index < 0) pts.push(point);
+          else if (pts[index].ms === observedMs) pts[index] = point;
+          else pts.splice(index, 0, point);
+        }
+      } else if (pts.length && endMs - pts.at(-1).ms <= 12 * 60000) {
         pts[pts.length - 1] = { ratio: 1, ms: endMs, v: roundedLive };
       } else {
         pts.push({ ratio: 1, ms: endMs, v: roundedLive });
@@ -1422,15 +1414,15 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
   const isSensorFault = zone?.roadObs?.obsStatus === 'sensor-fault';
   const liveTr = !isSensorFault && Number.isFinite(zone?.roadObs?.minRoadTemp) ? zone.roadObs.minRoadTemp : null;
   const liveTa = !isSensorFault && Number.isFinite(zone?.roadObs?.minAirTemp) ? zone.roadObs.minAirTemp : null;
-  const obsTr = buildObs(trStnSeries?.tr, liveTr);
-  const obsTa = buildObs(taStnSeries?.ta, liveTa);
+  const obsTr = buildObs(trStnSeries?.tr, liveTr, roadTemperature?.observedAt);
+  const obsTa = buildObs(taStnSeries?.ta, liveTa, airTemperature?.observedAt);
 
   const fcstDelta = extractShortTermNearDelta(shortTerm13, mapInfo.regionIds || [], nowMs);
   const slopeTr = estimateRecentHourlySlope(obsTr);
   const slopeTa = estimateRecentHourlySlope(obsTa);
 
-  const curTr = isSensorFault ? null : (obsTr.length ? obsTr[obsTr.length - 1].v : liveTr);
-  const curTa = isSensorFault ? null : (obsTa.length ? obsTa[obsTa.length - 1].v : liveTa);
+  const curTr = roadTemperature ? liveTr : (isSensorFault ? null : obsTr.at(-1)?.v ?? liveTr);
+  const curTa = airTemperature ? liveTa : (isSensorFault ? null : obsTa.at(-1)?.v ?? liveTa);
 
   // 기온(TA) +1h, +2h 예측 (실측 기준점 보정)
   const predTa = [];
@@ -1447,7 +1439,7 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
     }
     if (p1 !== null) predTa.push({ h: 1, v: p1 });
     if (p2 !== null) predTa.push({ h: 2, v: p2 });
-  } else if (!isSensorFault && fcstDelta.fcst1 !== null) {
+  } else if (!airTemperature && !isSensorFault && fcstDelta.fcst1 !== null) {
     predTa.push({ h: 1, v: fcstDelta.fcst1 });
     if (fcstDelta.fcst2 !== null) predTa.push({ h: 2, v: fcstDelta.fcst2 });
   }
@@ -1504,8 +1496,8 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
 
   return {
     stationId: trStnId,
-    stationName: trStnSeries?.name || zone?.roadObs?.stationName || '',
-    airStationName: taStnSeries?.name || '',
+    stationName: roadTemperature?.stationName || trStnSeries?.name || zone?.roadObs?.stationName || '',
+    airStationName: airTemperature?.stationName || taStnSeries?.name || '',
     tr: finalize(obsTr, predTr, curTr),
     ta: finalize(obsTa, predTa, curTa)
   };
@@ -1613,7 +1605,7 @@ export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp', lig
   }
 
   // 현재 시점 앵커 점
-  if (obsCoords.length >= 1) {
+  if (obsCoords.length >= 1 && series?.curVal != null) {
     parts.push(`<circle class="sp-now" cx="${anchor[0]}" cy="${anchor[1]}" r="2.3" fill="${stroke}" stroke="${ringBg}" stroke-width="1"/>`);
   }
 

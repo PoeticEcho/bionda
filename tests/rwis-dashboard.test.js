@@ -494,7 +494,11 @@ test('P2.5 6h 실측 + 2h 예측 스파크라인 엔진(슬롯 조립·열관성
       '14207': { name: '남상졸음(도)', km: 115.3, tr: payload.stations['14409'].tr, ta: payload.times.map((_, i) => Number((6.0 - i * 0.25).toFixed(1))) }
     }
   };
-  const bridgeSeries = buildZoneTempTrendSeries({ zone: z170, roadTrend: bridgeTrend, shortTerm13, nowMs });
+  const bridgeZone = enrichZonesWithBionda({ roadStations: [
+    { stnId: '14409', name: '죽산천교(도)', stationType: '목표(결빙)', roadTemp: 1.5, temp: null }
+  ] }).zones.find(z => z.suffix === '170');
+  const bridgeSeries = buildZoneTempTrendSeries({ zone: bridgeZone, roadTrend: bridgeTrend, shortTerm13, nowMs });
+  assert.equal(bridgeSeries.ta.curVal, null, '과거 기온을 현재로 쓰지 않아야 함');
   assert.equal(bridgeSeries.stationName, '죽산천교(도)');
   assert.equal(bridgeSeries.airStationName, '남상졸음(도)');
   assert.ok(bridgeSeries.ta.obs.length >= 10, '교량 TA 결측 시 동일 구간 기온 관측소 6h 추세로 자동 보완되어야 함');
@@ -1142,8 +1146,9 @@ test('RWIS 미수신·빈칸 핫픽스: 무관측소 구간(180·200·220) 인�
   const fullFaultLines = formatRwisCalloutLines(stnGeochang, { roadTemp: null, temp: null, surfaceState: '관측중' });
   assert.equal(fullFaultLines.isFault, true);
   assert.equal(fullFaultLines.titleLeft, '거창휴(134k)');
-  assert.equal(fullFaultLines.titleRight, '미수신');
-  assert.equal(fullFaultLines.subLine, '센서 결측 · 점검중');
+  assert.equal(fullFaultLines.titleRight, '결측');
+  assert.equal(fullFaultLines.subLine, '센서 결측');
+  assert.equal(formatRwisCalloutLines(stnGeochang, null).subLine, '지점 자료 미수신');
 
   const roadOnlyFaultLines = formatRwisCalloutLines(stnGeochang, { roadTemp: null, temp: 4.1, humidity: 68, surfaceState: '관측중' });
   assert.equal(roadOnlyFaultLines.isFault, false);
@@ -1273,4 +1278,35 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
     globalThis.caches = prevCaches;
     globalThis.fetch = prevFetch;
   }
+});
+
+test('구간별 노면·기온은 선택한 지점과 실측시각을 각각 보존한다', async () => {
+  const { buildZoneTempTrendSeries, enrichZonesWithBionda } = await import('../public/rwis-data.js');
+  const nowMs = Date.parse('2026-12-01T15:08:00+09:00');
+  const stations = [
+    { stnId: '14208', name: '거창휴(도)', tm: '202612011503', roadTemp: -1, temp: null },
+    { stnId: '14207', name: '남상졸음(도)', tm: '202612011504', roadTemp: 2, temp: 6 }
+  ];
+  const { zones } = enrichZonesWithBionda({ roadStations: stations });
+  const adjacent = zones.find(z => z.suffix === '180');
+  assert.deepEqual(adjacent.roadObs.roadTemperature, {
+    value: -1, stationId: '14208', stationName: '거창휴(도)', observedAt: '202612011503', status: 'observed'
+  });
+  assert.deepEqual(adjacent.roadObs.airTemperature, {
+    value: 6, stationId: '14207', stationName: '남상졸음(도)', observedAt: '202612011504', status: 'observed'
+  });
+  assert.equal(zones.find(z => z.suffix === '160').roadObs.obsStatus, 'unreceived');
+  assert.equal(zones.find(z => z.suffix === '190').roadObs.airTemperature.status, 'missing');
+  assert.equal(zones.find(z => z.suffix === '190').roadObs.roadTemperature.value, -1);
+
+  // 기온 이력에 거창휴 자료만 있어도 남상졸음의 현재값과 연결하지 않는다.
+  const roadTrend = {
+    times: ['2026-12-01T15:00:00+09:00'],
+    stations: { '14208': { name: '거창휴(도)', tr: [-0.5], ta: [8] } }
+  };
+  const trend = buildZoneTempTrendSeries({ zone: adjacent, roadTrend, nowMs });
+  assert.deepEqual(trend.tr.obs.map(row => row.v), [-0.5, -1]);
+  assert.deepEqual(trend.ta.obs.map(row => row.v), [6]);
+  assert.equal(trend.ta.obs[0].ms, Date.parse('2026-12-01T15:04:00+09:00'));
+  assert.equal(trend.airStationName, '남상졸음(도)');
 });
