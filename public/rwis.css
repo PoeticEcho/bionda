@@ -935,6 +935,14 @@ body.rwis-page .top-header {
 .s13-place {
   min-width: 0;
 }
+.s13-cbar {
+  display: inline-block;
+  width: 3px;
+  height: 0.9em;
+  margin-inline-end: 4px;
+  border-radius: 3px;
+  vertical-align: -0.02em;
+}
 .s13-name {
   font-size: clamp(13px, 0.82vw, 14.5px);
   font-weight: 850;
