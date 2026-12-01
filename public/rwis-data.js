@@ -273,6 +273,7 @@ export function summarizeShortRegion12h(region) {
     curTemp: currentHour?.temp != null && Number.isFinite(Number(currentHour.temp)) ? Number(currentHour.temp) : null,
     minTemp,
     maxTemp,
+    currentHour,
     currentWeather: currentHour?.skyLabel || drySkyLabels[currentHour?.sky] || '',
     drySky: knownSkyCount === 12 ? drySkyLabels[highestCloud] : '',
     precipEvents: [...precipByType.values()],

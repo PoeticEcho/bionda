@@ -1012,7 +1012,7 @@ function renderZoneCards(enriched) {
 }
 
 const SHORT13_ROAD_LABELS = {
-  seongsan: '동고령IC', gajo: '가조IC', yaro: '해인사IC', okpo: '옥포JC'
+  hamyang: '함양IC', seongsan: '동고령IC', gajo: '가조IC', yaro: '해인사IC', okpo: '옥포JC'
 };
 
 function formatObservedRain(mm) {
@@ -1128,22 +1128,25 @@ function renderSidePanel(enriched) {
       const now = Date.now();
       const localDay = ms => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
       const today = localDay(now);
+      const precipitationIcon = renderKmaIconSvg({ pty: '2' }, 16);
       s13Grid.innerHTML = enriched.short13List.map(r => {
         const cls = r.firstOverlap ? 'is-overlap' : r.firstFreeze ? 'is-freeze' : r.firstWet ? 'is-wet' : '';
         const tempCls = r.minTemp !== null && r.minTemp <= 0 ? 'is-subzero' : '';
-        const roadLabel = SHORT13_ROAD_LABELS[r.id];
-        const name = roadLabel || r.name;
-        const place = roadLabel ? r.name : r.id === 'hamyang' ? '함양IC' : r.group;
+        const place = SHORT13_ROAD_LABELS[r.id] || r.group;
         const obs = state.awsByRegion.get(r.id);
         const obsMs = Date.parse(obs?.obsTimeKst);
         const fresh = Number.isFinite(obsMs) && obsMs <= now && now - obsMs < 15 * 60000 && localDay(obsMs) === today;
-        const current = fresh && Number.isFinite(obs.obsTemp) ? `현재 ${obs.obsTemp.toFixed(1)}°C`
-          : Number.isFinite(r.curTemp) ? `예보 ${r.curTemp.toFixed(0)}°C` : '현재 —';
+        const hasObservedTemp = fresh && Number.isFinite(obs.obsTemp);
+        const current = hasObservedTemp ? `현재 ${obs.obsTemp.toFixed(1)}°C`
+          : Number.isFinite(r.curTemp) ? `예보 ${r.curTemp.toFixed(1)}°C` : '현재 —';
         const high = Number.isFinite(r.maxTemp) ? `${r.maxTemp.toFixed(0)}°C` : '—';
         const low = Number.isFinite(r.minTemp) ? `${r.minTemp.toFixed(0)}°C` : '—';
         const rainDetected = fresh ? obs.obsRainDetected : null;
-        const currentWeather = rainDetected === true ? '현재 강수' : rainDetected === false ? '현재 무강수'
-          : r.currentWeather ? `현재 예보 ${r.currentWeather}` : '';
+        const observedDry = rainDetected === false && (!r.currentWeather || r.currentHour?.wet);
+        const weatherLabel = rainDetected === true ? '강수' : observedDry ? '무강수' : r.currentWeather;
+        const weatherIcon = rainDetected === true ? precipitationIcon : !observedDry && weatherLabel
+          ? renderKmaIconSvg(r.currentHour, 16) : '';
+        const weatherSource = rainDetected === true || observedDry ? 'AWS 강수 감지 센서' : '기상청 시간별 예보';
         const showRain = rainDetected === true && obs.obsRain15mMm >= 0.1;
         const rain = fresh ? obs.obsDayRainMm : null;
         const station = fresh ? `AWS ${obs.obsStnName} · ${obs.obsTimeKst.slice(11, 16)} KST` : '';
@@ -1153,18 +1156,18 @@ function renderSidePanel(enriched) {
         return `
           <div class="rwis-s13-card ${cls}">
             <div class="s13-top">
-              <span class="s13-place"><span class="s13-name">${esc(name)}</span> <span class="s13-grp">${esc(place)}</span></span>
-              <span class="s13-current" title="${esc(station)}">${esc(current)}</span>
-              <span class="s13-temps ${tempCls}" title="향후 12시간 예보 최고·최저">최고 ${high} / 최저 ${low}</span>
+              <span class="s13-place"><span class="s13-name">${esc(r.name)}</span> <span class="s13-grp">${esc(place)}</span></span>
+              <span class="s13-current" title="${hasObservedTemp ? esc(station) : '기상청 시간별 예보'}">${esc(current)}</span>
+              <span class="s13-temps ${tempCls}" title="향후 12시간 예보 최고·최저">(최고 ${high} / 최저 ${low})</span>
             </div>
             <div class="s13-bottom">
               <span class="s13-meta ${r.firstWet ? 'is-wet' : ''}">
-                ${currentWeather ? `<span class="s13-weather-now">${esc(currentWeather)}</span>` : ''}
-                <span>${esc(future)}</span>
+                ${weatherLabel ? `<span class="s13-weather-now" title="${weatherSource}">${weatherIcon}<span>현재 ${esc(weatherLabel)}</span></span>` : ''}
+                <span>(${esc(future)})</span>
               </span>
               <span class="s13-rain s13-meta${rain > 0 || showRain ? ' is-wet' : ''}" title="${esc(station)}">
                 ${showRain ? `<span title="현재 강수 감지 · 최근 15분 누적">현재 ${formatObservedRain(obs.obsRain15mMm)} (15분)</span>` : ''}
-                <span title="한국시간 0시부터의 일 누적 강수량">누적 ${formatObservedRain(rain)}</span>
+                <span class="s13-day-rain" title="한국시간 0시부터의 일 누적 강수량">${precipitationIcon}<span>일누적 ${formatObservedRain(rain)}</span></span>
               </span>
             </div>
           </div>

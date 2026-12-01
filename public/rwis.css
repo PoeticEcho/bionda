@@ -525,6 +525,10 @@ body.rwis-page .top-header {
   gap: 8px;
 }
 .rwis-side-body[hidden] { display: none !important; }
+.rwis-telemetry-body {
+  max-height: none;
+  overflow: visible;
+}
 
 /* ─── 특이사항 속보 (24h 예보 · 5개 지역 특보) ─── */
 .rwis-bulletin-box {
@@ -951,10 +955,19 @@ body.rwis-page .top-header {
   font-weight: 700;
   color: #9bb7d4;
 }
+.s13-weather-now,
+.s13-day-rain {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+}
 .s13-weather-now {
   color: #bed2e8;
-  margin-inline-end: 5px;
+  margin-inline-end: 3px;
 }
+.s13-weather-now .kma-sym,
+.s13-day-rain .kma-sym { flex: none; }
 .s13-rain {
   display: flex;
   flex-wrap: wrap;
