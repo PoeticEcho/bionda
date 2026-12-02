@@ -10,6 +10,10 @@ test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점�
     setCached: (key, value) => cache.set(key, value),
     now: Date.parse('2026-11-30T00:04:00+09:00'),
     fetchImpl: async url => {
+      if (url.hostname === 'www.weather.go.kr') {
+        calls.push('weather.go.kr');
+        return new Response(null, { status: 503 });
+      }
       calls.push(url.searchParams.get('tm2'));
       assert.ok(url.pathname.endsWith('/nph-aws2_min'));
       assert.equal(url.searchParams.get('stn'), '0');
@@ -47,7 +51,7 @@ test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점�
   assert.deepEqual(calls, [null]);
   cache.delete('aws-observations|20261130');
   const stale = await fetchAwsRegions('test', { ...options, now: options.now + 16 * 60000 });
-  assert.deepEqual(calls, [null, null]);
+  assert.deepEqual(calls, [null, null, 'weather.go.kr']);
   assert.ok(stale.regions.every(r => r.obsDayRainMm === null && r.obsTemp === null));
 });
 
@@ -177,4 +181,23 @@ test('한 탭만 해제를 수신한 뒤 같은 등급으로 재격상되면 양
     prevEscalations: otherTab.nextEscalations,
     stateMap: otherTab.nextStateMap
   }).shouldPopup, false);
+});
+
+test('API허브 지연 시 날씨누리 AWS 관측표에서 같은 지점과 시각의 기온·강수만 읽는다', async () => {
+  const html = `[ 매분관측자료 ] 2026.12.02.10:32
+    <tr class=name><td colspan=3>AWS 지점 / 고도</td><td>강수15</td><td>일강수</td><td>기온</td></tr>
+    <tr class=text><td><a>264</a></td><td>함양군</td><td>152m</td><td>0</td><td>0.5</td><td>8.3</td></tr>`;
+  const options = {
+    getCached: () => null, setCached() {},
+    fetchImpl: async url => url.hostname === 'www.weather.go.kr' ? new Response(html) : new Response(null, { status: 503 })
+  };
+  const now = Date.parse('2026-12-02T10:34:00+09:00');
+  const payload = await fetchAwsRegions('test', { ...options, now });
+  const row = payload.regions.find(region => region.id === 'hamyang');
+  assert.equal(payload.source, 'weather.go.kr');
+  assert.equal(row.obsTemp, 8.3);
+  assert.equal(row.obsDayRainMm, 0.5);
+  assert.equal(row.obsRainDetected, null);
+  assert.equal(row.obsTimeKst, '2026-12-02T10:32:00+09:00');
+  await assert.rejects(fetchAwsRegions('test', { ...options, now: now + 15 * 60000 }), { upstreamStatus: 503 });
 });

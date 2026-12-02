@@ -57,6 +57,7 @@ const {
   collectShortTerm12,
   SHORT_TERM_12_REGIONS,
   fetchAwsRegions,
+  summarizeAwsHealth,
   SHORT_TERM_HARD_COOLDOWN_SEC,
   evaluateHardRefreshCooldown,
   attachHardRefreshMeta,
@@ -609,11 +610,12 @@ async function buildDataHealthPayload({ force = false } = {}) {
       new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} (${Math.round(ms / 1000)}초 초과)`)), ms); })
     ]).finally(() => { if (t) clearTimeout(t); });
   };
-  const [roadObsRes, roadRiskRes, short12Res, wrnRes] = await Promise.allSettled([
+  const [roadObsRes, roadRiskRes, short12Res, wrnRes, awsRes] = await Promise.allSettled([
     getRoadKey() ? withDeadline(fetchRoadStations(ROAD_LINE_CODE, force), 6500, '도로관측 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getRoadKey() ? withDeadline(fetchRoadRisk('012', force), 7500, '012선 위험정보 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getServiceKey() ? withDeadline(fetchShortTerm12({ force, refreshShort: false, refreshUltra: force }), 11500, '13개소 단기예보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    getServiceKey() ? withDeadline(fetchWrnNowList(force), 6000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING'))
+    getServiceKey() ? withDeadline(fetchWrnNowList(force), 6000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
+    getServiceKey() ? withInFlight(`aws-observations|${force}`, () => fetchAwsRegions(getServiceKey(), { getCached, setCached, force })) : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
 
   const roadObsPipe = (roadObsRes.status === 'fulfilled' && roadObsRes.value?.stations?.length)
@@ -667,7 +669,8 @@ async function buildDataHealthPayload({ force = false } = {}) {
     ? { status: wrnRes.value._stale ? 'degraded' : 'healthy', confirmed: !wrnRes.value._stale, nationalActiveCount: wrnRes.value.length }
     : { status: 'degraded', error: errMessage(wrnRes.reason || '특보 지연') };
 
-  const statuses = [roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status];
+  const aws = summarizeAwsHealth(awsRes);
+  const statuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status];
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
@@ -681,6 +684,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
       cctvConfigured: isCctvConfigured(process.env)
     },
     pipelines: {
+      aws,
       roadObs: roadObsPipe,
       roadRisk012: roadRiskPipe,
       rwis: { status: 'healthy', note: 'Cloudflare Edge RWIS 워커 프록시' },

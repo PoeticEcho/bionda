@@ -8,6 +8,7 @@ import {
   APIHUB_FCST_BASE,
   SHORT_TERM_12_REGIONS,
   fetchAwsRegions,
+  summarizeAwsHealth,
   SHORT_TERM_HARD_COOLDOWN_SEC,
   SHORT_TERM_HARD_META_URL,
   getServiceKey,
@@ -883,11 +884,65 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
  * STEP 4: 전 데이터 파이프라인 신선도·불변식·시차 통합 진단 엔드포인트 (/api/data-health)
  * - 모바일·콜드 PoP에서도 단일 Worker 6소켓 경합으로 타임아웃되지 않도록 Edge Cache 우선 재사용 + 파이프라인별 개별 데드라인 적용
  */
+async function serveAwsObservations(request, env, ctx, requestUrl) {
+  const key = getServiceKey(env);
+  if (!key) return jsonResponse(request, env, 503, { ok: false, code: 'KEY_MISSING' });
+  const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
+    || requestUrl.searchParams.get('refresh') === '1'
+    || requestUrl.searchParams.get('hard') === '1';
+  const awsCacheReq = new Request('https://bionda-edge-cache.internal/api/short-term-12?view=aws', { method: 'GET' });
+  if (!bypassAwsEdge) {
+    const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
+    if (awsEdgeHit) return awsEdgeHit;
+  }
+  let data;
+  let sourceError;
+  try {
+    data = await withInFlight('aws-observations', () => fetchAwsRegions(key, {
+      getCached, setCached, force: bypassAwsEdge
+    }));
+  } catch (error) {
+    sourceError = {
+      code: error.code || 'AWS_UNAVAILABLE',
+      error: error.code ? error.message : 'AWS 관측을 수신할 수 없습니다.',
+      upstreamStatus: error.upstreamStatus ?? null
+    };
+  }
+  if (data?.regions.some(row => row.obsTimeKst)) {
+    const res = jsonResponse(request, env, 200, data, { 'Cache-Control': 'public, max-age=0, s-maxage=90' });
+    putEdgeCache(ctx, awsCacheReq, res);
+    const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
+    putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
+    return res;
+  }
+  const noStore = { 'Cache-Control': 'no-store' };
+  if (!bypassAwsEdge) {
+    const previous = await readEdgeCachedJson(AWS_LAST_GOOD_PATH);
+    const now = Date.now();
+    const day = isoKst(kst(now)).slice(0, 10);
+    const regions = previous?.regions.map(row => {
+      const age = now - Date.parse(row.obsTimeKst);
+      if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < 15 * 60000) return row;
+      return { id: row.id, obsStnId: row.obsStnId, obsStnName: row.obsStnName,
+        obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
+    });
+    if (regions?.some(row => row.obsTimeKst)) {
+      return jsonResponse(request, env, 200, {
+        ...previous, regions, servedFromLastGood: true,
+        sourceError: sourceError || { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' }
+      }, noStore);
+    }
+  }
+  return sourceError
+    ? jsonResponse(request, env, 502, { ok: false, ...sourceError }, noStore)
+    : jsonResponse(request, env, 200, data, noStore);
+}
+
 async function buildDataHealthPayload(env, request, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
   const roadLine = getRoadLineCode(env);
 
-  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes] = await Promise.allSettled([
+  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, awsRes] = await Promise.allSettled([
     getRoadKey(env)
       ? withDeadline(
           (!force ? readEdgeCachedJson(`/api/road-obs?line=${encodeURIComponent(roadLine)}`) : Promise.resolve(null))
@@ -921,7 +976,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey(env)
       ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
-      : Promise.reject(new Error('SERVICE_KEY_MISSING'))
+      : Promise.reject(new Error('SERVICE_KEY_MISSING')),
+    serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json())
   ]);
 
   const ageMinOf = raw => {
@@ -1046,7 +1102,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = { status: 'degraded', error: errMessage(wrnRes.reason || '특보 조회 지연') };
   }
 
-  const allStatuses = [roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status];
+  const aws = summarizeAwsHealth(awsRes);
+  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status];
   const overallStatus = allStatuses.includes('critical')
     ? 'critical'
     : allStatuses.includes('degraded')
@@ -1066,6 +1123,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       cctvConfigured: isCctvConfigured(env)
     },
     pipelines: {
+      aws,
       roadObs: roadObsPipe,
       roadRisk012: roadRiskPipe,
       rwis: rwisPipe,
@@ -1630,57 +1688,7 @@ export default {
     }
 
     if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
-      const key = getServiceKey(env);
-      if (!key) return jsonResponse(request, env, 503, { ok: false, code: 'KEY_MISSING' });
-      const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
-        || requestUrl.searchParams.get('refresh') === '1'
-        || requestUrl.searchParams.get('hard') === '1';
-      const awsCacheReq = new Request('https://bionda-edge-cache.internal/api/short-term-12?view=aws', { method: 'GET' });
-      if (!bypassAwsEdge) {
-        const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
-        if (awsEdgeHit) return awsEdgeHit;
-      }
-      let data;
-      let sourceError;
-      try {
-        data = await withInFlight('aws-observations', () => fetchAwsRegions(key, {
-          getCached, setCached, force: bypassAwsEdge
-        }));
-      } catch (error) {
-        sourceError = {
-          code: error.code || 'AWS_UNAVAILABLE',
-          error: error.code ? error.message : 'AWS 관측을 수신할 수 없습니다.',
-          upstreamStatus: error.upstreamStatus ?? null
-        };
-      }
-      if (data?.regions.some(row => row.obsTimeKst)) {
-        const res = jsonResponse(request, env, 200, data, { 'Cache-Control': 'public, max-age=0, s-maxage=90' });
-        putEdgeCache(ctx, awsCacheReq, res);
-        const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
-        putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
-        return res;
-      }
-      const noStore = { 'Cache-Control': 'no-store' };
-      if (!bypassAwsEdge) {
-        const previous = await readEdgeCachedJson(AWS_LAST_GOOD_PATH);
-        const now = Date.now();
-        const day = isoKst(kst(now)).slice(0, 10);
-        const regions = previous?.regions.map(row => {
-          const age = now - Date.parse(row.obsTimeKst);
-          if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < 15 * 60000) return row;
-          return { id: row.id, obsStnId: row.obsStnId, obsStnName: row.obsStnName,
-            obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
-        });
-        if (regions?.some(row => row.obsTimeKst)) {
-          return jsonResponse(request, env, 200, {
-            ...previous, regions, servedFromLastGood: true,
-            sourceError: sourceError || { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' }
-          }, noStore);
-        }
-      }
-      return sourceError
-        ? jsonResponse(request, env, 502, { ok: false, ...sourceError }, noStore)
-        : jsonResponse(request, env, 200, data, noStore);
+      return serveAwsObservations(request, env, ctx, requestUrl);
     }
 
     // Check Edge Cache API (normalized radar key unless force / hard / refresh / refreshShort / refreshUltra / revalidate)

@@ -153,6 +153,7 @@ export function evaluateAwsHealth(payload, nowMs = Date.now()) {
   const hamyang = observations.get('hamyang')?.obsTemp;
   return {
     status: temperatures.length === expected.size && !payload.servedFromLastGood ? 'healthy' : 'degraded',
+    ...(payload.source && { source: payload.source }),
     received: temperatures.length,
     expected: expected.size,
     latest,
@@ -313,6 +314,7 @@ if (typeof document !== 'undefined') {
             ${kvRow('관측 수신', aws.received != null ? `${aws.received} / ${aws.expected}곳` : '—')}
             ${kvRow('최신 관측시각', aws.status === 'checking' ? '조회 중…' : fmtTime(aws.latest))}
             ${kvRow('함양읍 현재 기온', aws.exampleTemp)}
+            ${aws.source ? kvRow('관측 출처', aws.source === 'weather.go.kr' ? '기상청 날씨누리' : '기상청 API허브') : ''}
             ${kvRow('수신 상태', aws.cached ? `직전 관측 사용 · ${aws.error || '원천 지연'}` : (aws.error || (aws.status === 'healthy' ? '조회 정상' : aws.received > 0 ? '일부 지역 미수신' : '—')))}
           </div>
         </article>
