@@ -134,6 +134,43 @@ test('/rwis/api/rwis 는 RWIS_SOURCE_URL 사전 계산 JSON 을 그대로 중계
   assert.equal(hit, 'https://example.com/rwis_latest.json');
 });
 
+test('FSM 수집은 발행 대기 중 위험표를 생략하고 백필은 대상 회차를 직접 조회한다', async () => {
+  const { fetchFsmCollectionSlot } = await import('../cloudflare/rwis-worker.js');
+  const tm = '202612012230';
+  let latest = '202612012225';
+  let resultCode = '03';
+  let metadataCalls = 0;
+  const tableSlots = [];
+  await withFetch(async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/getNrmRoadRiskTimeSet')) {
+      metadataCalls++;
+      assert.equal(url.searchParams.get('riskCd'), 'FR');
+      return new Response(JSON.stringify({ body: { items: [{ nrmMaxTm: latest }] } }));
+    }
+    if (url.pathname.endsWith('/getConZoneByRoadNo.do')) {
+      const dir = new URLSearchParams(init.body).get('cdpntTmnlDirDvCd');
+      return new Response(JSON.stringify({ data: [{ conzoneId: `0120CZ${dir}160`, linkIdArrStr: `link-${dir}` }] }));
+    }
+    if (url.pathname.endsWith('/getNrmRiskRoadTableAll')) {
+      tableSlots.push(url.searchParams.get('tm'));
+      const items = resultCode === '00' ? ['E', 'S'].map(dir => ({ LINK_ID: `link-${dir}`, FSM: 2 })) : [];
+      return new Response(JSON.stringify({ header: { resultCode }, body: { items } }));
+    }
+    throw new Error(`unexpected upstream: ${url}`);
+  }, async () => {
+    await assert.rejects(fetchFsmCollectionSlot({}, tm), { code: 'RWIS_NOT_PUBLISHED' });
+    assert.deepEqual(tableSlots, []);
+    latest = tm;
+    await assert.rejects(fetchFsmCollectionSlot({}, tm), { code: 'RWIS_NOT_PUBLISHED' });
+    resultCode = '00';
+    const rows = await fetchFsmCollectionSlot({}, tm, { checkPublication: false });
+    assert.deepEqual(tableSlots, [tm, tm]);
+    assert.equal(metadataCalls, 2);
+    assert.deepEqual(rows.filter(row => row.suffix === '160').map(row => row.fsm.level), [2, 2]);
+  });
+});
+
 test('/rwis/api/status 는 CCTV·RWIS 를 한 번에 돌려주고 실패한 쪽만 errors 에 담는다', async () => {
   const worker = await loadWorker();
   await withFetch(
