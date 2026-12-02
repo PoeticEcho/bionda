@@ -32,6 +32,7 @@ import {
   parseNcstValues,
   mergeObservationResult,
   parseWrnNowSnapshot,
+  parseWarningNotices,
   sortWarnings,
   extractCapLinksFromRss,
   populateCapPolygons,
@@ -1507,9 +1508,22 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
+async function fetchOfficialWarningNotices(env, from, until) {
+  const key = getServiceKey(env);
+  if (!key) throw new Error('기상청 특보 인증키 미설정');
+  const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php');
+  const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
+  u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
+    disp: '0', help: '2', authKey: deEncodedKey(key) });
+  const response = await fetchWithTimeout(u.toString(), {}, 6500);
+  if (!response.ok) throw upstreamAlertError(response, '기상청 특보 통보자료');
+  return parseWarningNotices(new TextDecoder('euc-kr').decode(await response.arrayBuffer()));
+}
+
 function collectionSources(env) {
   return {
     warnings: () => fetchWarningCollectionSnapshot(env),
+    officialWarnings: (from, until) => fetchOfficialWarningNotices(env, from, until),
     fsm: slot => fetchFsmCollectionSlot(env, new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, '')),
     frg: slot => fetchFrgCollectionSlot(env, slot)
   };
@@ -1538,11 +1552,11 @@ export default {
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
-    if ((pathname === '/api/alert-collection' || pathname === '/api/alert-collection/history') && request.method !== 'OPTIONS') {
+    if ((['/api/alert-collection', '/api/alert-collection/history', '/api/alert-collection/warning-notices'].includes(pathname)) && request.method !== 'OPTIONS') {
       if (request.method !== 'GET') return jsonResponse(request, env, 405, { ok: false }, { Allow: 'GET' });
       const collector = alertCollectionStub(env);
       if (!collector) return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' });
-      const view = pathname.endsWith('/history') ? 'history' : 'status';
+      const view = pathname === '/api/alert-collection' ? 'status' : pathname.split('/').at(-1);
       try {
         const response = await collector.fetch(`https://collector.internal/${view}${requestUrl.search}`);
         return jsonResponse(request, env, response.status, await response.json(), { 'Cache-Control': 'no-store' });

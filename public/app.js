@@ -1,3 +1,4 @@
+import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
 import { branchAlertItems, enrichZonesWithBionda } from './rwis-data.js';
 import { mountCctv } from './cctv-player.js';
 import { loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
@@ -405,11 +406,13 @@ function updateMonitorStatusBar() {
 
 // 인앱 특보/위험 변동 토스트 배너 (요구사항 5 — 12초 후 자동 닫힘으로 하단 화면 가림 방지)
 let toastTargetPlace = null;
+let officialWarningFeedReady = false;
 let toastAutoTimer = null;
 export function showAlertToast(place, badgeLabel, message, isClear = false) {
   const toast = $('alertToast');
   if (!toast) return;
   toastTargetPlace = place;
+  $('toastDetailBtn').hidden = !place;
   toast.classList.toggle('theme-clear', isClear);
   $('toastBadge').textContent = badgeLabel;
   $('toastText').textContent = message;
@@ -435,19 +438,20 @@ function checkRiskDiffs() {
     const [prevWrn, , prevIceStr] = prev.split('|');
     const prevIce = Number(prevIceStr || 0);
 
-    if (wrnTop && wrnTop !== prevWrn) {
+    const officialType = title => officialWarningFeedReady && /^(대설|호우|태풍)/.test(title);
+    if (wrnTop && wrnTop !== prevWrn && !officialType(wrnTop)) {
       const topObj = rec.wrn.top;
       const iceNote = iceRank === 2 ? " · 도로 살얼음 '주의' 단계 동시 발효 중" : '';
       showAlertToast(
         p,
-        '🚨 특보 상향 발효',
+        '🚨 특보 현황 변경',
         `${p.name}(${p.site || ''}) · ${topObj.title} 발효 (${topObj.effectiveText})  해제예정: ${topObj.expiresText}${iceNote}`,
         false
       );
       playAlertTone('warning');
       break;
-    } else if (!wrnTop && prevWrn) {
-      showAlertToast(p, '✅ 특보 해제', `${p.name}(${p.site || ''}) · ${prevWrn} 해제 완료`, true);
+    } else if (!wrnTop && prevWrn && !officialType(prevWrn)) {
+      showAlertToast(p, '특보 현황 변경', `${p.name}(${p.site || ''}) · ${prevWrn} 현황 목록에서 제외 · 공식 해제 확인 전`, true);
       playAlertTone('clear');
       break;
     } else if (iceRank > prevIce && iceRank >= 1) {
@@ -2985,6 +2989,16 @@ syncWakeLock();
 notificationState();
 hydrateOverviewFromCache();
 route();
+startOfficialWarningNotices($('officialWarningNotices'), {
+  onStatus: ready => { officialWarningFeedReady = ready; },
+  onNotice: events => {
+    const latest = events[0];
+    const cleared = events.every(event => ['해제', '변경해제'].includes(event.action) && event.effectiveAt <= Date.now());
+    const count = events.length > 1 ? ` 외 ${events.length - 1}건` : '';
+    showAlertToast(null, '기상청 특보 통보', `${latest.region} ${warningNoticeTitle(latest)}${count}`, cleared);
+    playAlertTone(cleared ? 'clear' : 'warning');
+  }
+});
 // 화면 캐시가 최신이라 일반 갱신을 미뤄도 경보는 즉시 조회한다.
 if (!overviewRefreshPromise) {
   const bootGen = overviewRefreshGen;

@@ -1,3 +1,4 @@
+import { startOfficialWarningNotices } from './official-warning-notices.js';
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
@@ -2739,6 +2740,7 @@ function scheduleAlignedFiveMinRefresh() {
   }, waitMs);
 }
 scheduleAlignedFiveMinRefresh();
+startOfficialWarningNotices($('officialWarningNotices'));
 
 setInterval(() => {
   if (!document.hidden && (!state.lastSyncedAt || Date.now() - state.lastSyncedAt >= OVERVIEW_REFRESH_MS + 30000 || getRoadObsAgeMs() >= 5 * 60000)) {

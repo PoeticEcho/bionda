@@ -2,6 +2,8 @@ import { WATCH_WARNING_REGIONS, ZONE_INTEGRATION_MAP } from '../public/rwis-scop
 
 export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
+const NOTICE_HISTORY_MS = 24 * 60 * MINUTE;
+const WARNING_NOTICE_SOURCE = 'official-warning-notices';
 const SCHEDULE = {
   warnings: { interval: 2, delay: 0 },
   fsm: { interval: 5, delay: 1, backfillAt: 14 },
@@ -111,6 +113,11 @@ export class AlertCollection {
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
+      CREATE TABLE IF NOT EXISTS warning_notices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE,
+        announced_at INTEGER NOT NULL, received_at INTEGER NOT NULL, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS warning_notices_announced ON warning_notices(announced_at);
     `);
   }
 
@@ -217,11 +224,49 @@ export class AlertCollection {
     });
   }
 
+  async collectWarningNotices(now) {
+    if (!this.sources.officialWarnings) return;
+    const minute = Math.floor(now / MINUTE);
+    const claim = this.storage.transactionSync(() => {
+      const previous = this.head(WARNING_NOTICE_SOURCE);
+      if (previous.attemptMinute >= minute || previous.retryAt > now) return null;
+      this.saveHead(WARNING_NOTICE_SOURCE, { ...previous, attemptMinute: minute, lastAttemptAt: now });
+      return { from: Math.max(now - NOTICE_HISTORY_MS, (previous.lastReceivedAt || 0) - 30 * MINUTE) };
+    });
+    if (!claim) return;
+    let events;
+    let failure;
+    try {
+      events = await this.sources.officialWarnings(claim.from, now);
+    } catch (error) {
+      failure = error;
+    }
+    const receivedAt = Date.now();
+    this.storage.transactionSync(() => {
+      const head = this.head(WARNING_NOTICE_SOURCE);
+      if (head.attemptMinute !== minute) return;
+      if (failure) {
+        this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'failed',
+          retryAt: failure.retryAt || null, error: String(failure.message || '특보 통보자료 수신 오류').slice(0, 160) });
+        return;
+      }
+      for (const event of events) {
+        if (event.announcedAt < claim.from || event.announcedAt > receivedAt) continue;
+        this.sql.exec('INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data) VALUES (?, ?, ?, ?)',
+          event.key, event.announcedAt, receivedAt, JSON.stringify(event));
+      }
+      this.sql.exec('DELETE FROM warning_notices WHERE announced_at < ?', receivedAt - NOTICE_HISTORY_MS);
+      this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'complete', lastReceivedAt: receivedAt, retryAt: null, error: null });
+    });
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/tick') {
       const now = Date.now();
-      const results = await Promise.allSettled(Object.keys(SCHEDULE).map(source => this.collect(source, now)));
+      const results = await Promise.allSettled([
+        ...Object.keys(SCHEDULE).map(source => this.collect(source, now)), this.collectWarningNotices(now)
+      ]);
       if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
       this.sql.exec("INSERT INTO alert_heads VALUES ('scheduler', ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data",
         JSON.stringify({ lastRunAt: Math.max(now, this.head('scheduler').lastRunAt || 0) }));
@@ -237,6 +282,18 @@ export class AlertCollection {
       }));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       return Response.json({ ok: true, warningCoverage: 'current_list', scheduler: this.head('scheduler').lastRunAt ?? null, sources, cursor: latest.id ?? 0 });
+    }
+    if (url.pathname === '/warning-notices') {
+      const head = this.head(WARNING_NOTICE_SOURCE);
+      const rows = [...this.sql.exec(
+        'SELECT id, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
+        Date.now() - NOTICE_HISTORY_MS
+      )];
+      return Response.json({ ok: true, status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
+        cursor: rows[0]?.id || 0, events: rows.map(row => ({
+          ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
+        }))
+      });
     }
     if (url.pathname === '/history') {
       const source = url.searchParams.get('source') || '';

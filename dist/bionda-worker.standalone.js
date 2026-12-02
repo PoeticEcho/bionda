@@ -647,6 +647,60 @@ function parseWrnNowSnapshot(rawText) {
   return parseWrnNow(rows.join('\n'));
 }
 
+// KMA wrn_reg.php의 고령지사 감시 지역과 세부 특보구역.
+const WARNING_NOTICE_REGIONS = new Map(Object.entries({
+  L1083200: '함양군', L1083210: '함양중부', L1083220: '함양서북부',
+  L1083300: '거창군', L1083310: '거창군북부', L1083320: '거창군남부',
+  L1083400: '합천군', L1083410: '합천군서북부', L1083420: '합천군중부', L1083430: '합천군남부',
+  L1070800: '고령군',
+  L1140200: '달성군', L1140210: '달성군북부', L1140220: '달성군남부'
+}));
+const WARNING_NOTICE_TYPES = { R: '호우', S: '대설', T: '태풍' };
+const WARNING_NOTICE_LEVELS = { 1: '예비특보', 2: '주의보', 3: '경보' };
+const WARNING_NOTICE_COMMANDS = {
+  1: '발표', 2: '대치', 3: '해제', 4: '대치해제', 5: '연장', 6: '변경', 7: '변경해제'
+};
+
+function parseWarningNoticeTime(stamp) {
+  const iso = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(8, 10)}:${stamp.slice(10, 12)}:00+09:00`;
+  return Date.parse(iso);
+}
+
+function parseWarningNotices(raw) {
+  const lines = String(raw || '').trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const heading = lines.findIndex(line => /^#\s*TM_FC,\s*TM_EF,\s*TM_IN,.*REG_ID,\s*WRN,\s*LVL,\s*CMD,/.test(line));
+  if (lines[0] !== '#START7777' || heading < 1 || lines.at(-1) !== '#7777END') {
+    throw new Error('기상청 특보 통보자료 완결성 확인 불가');
+  }
+
+  const events = [];
+  for (const line of lines.slice(heading + 1, -1)) {
+    const [fc, ef, , , regionCode, type, grade, command, , status] = line.split(',').map(value => value.trim());
+    if (!/^\d{12}$/.test(fc) || !/^\d{12}$/.test(ef) || !/^[A-Z]\d{7}$/.test(regionCode)
+      || !/^[A-Z]$/.test(type) || !/^\d$/.test(grade) || !/^\d$/.test(command) || !/,\s*=$/.test(line)) {
+      throw new Error('기상청 특보 통보자료 행 형식 오류');
+    }
+    const region = WARNING_NOTICE_REGIONS.get(regionCode);
+    const kind = WARNING_NOTICE_TYPES[type];
+    const level = WARNING_NOTICE_LEVELS[grade];
+    const action = WARNING_NOTICE_COMMANDS[command];
+    if (status !== '4' || !region || !kind || !level || !action) continue;
+    const announcedAt = parseWarningNoticeTime(fc);
+    const effectiveAt = parseWarningNoticeTime(ef);
+    if (!Number.isFinite(announcedAt) || !Number.isFinite(effectiveAt)) throw new Error('기상청 특보 통보시각 오류');
+    events.push({ key: [fc, ef, regionCode, type, grade, command].join('|'),
+      regionCode, region, kind, level, action, announcedAt, effectiveAt });
+  }
+  const replacedLevels = new Map(events.filter(event => event.action === '대치해제').map(event =>
+    [`${event.regionCode}|${event.kind}|${event.announcedAt}`, event.level]));
+  for (const event of events) {
+    if (event.action !== '대치') continue;
+    const previousLevel = replacedLevels.get(`${event.regionCode}|${event.kind}|${event.announcedAt}`);
+    if (previousLevel && previousLevel !== event.level) event.previousLevel = previousLevel;
+  }
+  return events;
+}
+
 function sortWarnings(warnings) {
   return [...(warnings || [])].sort((a, b) => (a.priorityScore ?? 999) - (b.priorityScore ?? 999));
 }
@@ -4212,6 +4266,8 @@ const WATCH_WARNING_REGIONS = [
 
 const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
+const NOTICE_HISTORY_MS = 24 * 60 * MINUTE;
+const WARNING_NOTICE_SOURCE = 'official-warning-notices';
 const SCHEDULE = {
   warnings: { interval: 2, delay: 0 },
   fsm: { interval: 5, delay: 1, backfillAt: 14 },
@@ -4321,6 +4377,11 @@ class AlertCollection {
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
+      CREATE TABLE IF NOT EXISTS warning_notices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE,
+        announced_at INTEGER NOT NULL, received_at INTEGER NOT NULL, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS warning_notices_announced ON warning_notices(announced_at);
     `);
   }
 
@@ -4427,11 +4488,49 @@ class AlertCollection {
     });
   }
 
+  async collectWarningNotices(now) {
+    if (!this.sources.officialWarnings) return;
+    const minute = Math.floor(now / MINUTE);
+    const claim = this.storage.transactionSync(() => {
+      const previous = this.head(WARNING_NOTICE_SOURCE);
+      if (previous.attemptMinute >= minute || previous.retryAt > now) return null;
+      this.saveHead(WARNING_NOTICE_SOURCE, { ...previous, attemptMinute: minute, lastAttemptAt: now });
+      return { from: Math.max(now - NOTICE_HISTORY_MS, (previous.lastReceivedAt || 0) - 30 * MINUTE) };
+    });
+    if (!claim) return;
+    let events;
+    let failure;
+    try {
+      events = await this.sources.officialWarnings(claim.from, now);
+    } catch (error) {
+      failure = error;
+    }
+    const receivedAt = Date.now();
+    this.storage.transactionSync(() => {
+      const head = this.head(WARNING_NOTICE_SOURCE);
+      if (head.attemptMinute !== minute) return;
+      if (failure) {
+        this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'failed',
+          retryAt: failure.retryAt || null, error: String(failure.message || '특보 통보자료 수신 오류').slice(0, 160) });
+        return;
+      }
+      for (const event of events) {
+        if (event.announcedAt < claim.from || event.announcedAt > receivedAt) continue;
+        this.sql.exec('INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data) VALUES (?, ?, ?, ?)',
+          event.key, event.announcedAt, receivedAt, JSON.stringify(event));
+      }
+      this.sql.exec('DELETE FROM warning_notices WHERE announced_at < ?', receivedAt - NOTICE_HISTORY_MS);
+      this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'complete', lastReceivedAt: receivedAt, retryAt: null, error: null });
+    });
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/tick') {
       const now = Date.now();
-      const results = await Promise.allSettled(Object.keys(SCHEDULE).map(source => this.collect(source, now)));
+      const results = await Promise.allSettled([
+        ...Object.keys(SCHEDULE).map(source => this.collect(source, now)), this.collectWarningNotices(now)
+      ]);
       if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
       this.sql.exec("INSERT INTO alert_heads VALUES ('scheduler', ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data",
         JSON.stringify({ lastRunAt: Math.max(now, this.head('scheduler').lastRunAt || 0) }));
@@ -4447,6 +4546,18 @@ class AlertCollection {
       }));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       return Response.json({ ok: true, warningCoverage: 'current_list', scheduler: this.head('scheduler').lastRunAt ?? null, sources, cursor: latest.id ?? 0 });
+    }
+    if (url.pathname === '/warning-notices') {
+      const head = this.head(WARNING_NOTICE_SOURCE);
+      const rows = [...this.sql.exec(
+        'SELECT id, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
+        Date.now() - NOTICE_HISTORY_MS
+      )];
+      return Response.json({ ok: true, status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
+        cursor: rows[0]?.id || 0, events: rows.map(row => ({
+          ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
+        }))
+      });
     }
     if (url.pathname === '/history') {
       const source = url.searchParams.get('source') || '';
@@ -5923,9 +6034,22 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
+async function fetchOfficialWarningNotices(env, from, until) {
+  const key = getServiceKey(env);
+  if (!key) throw new Error('기상청 특보 인증키 미설정');
+  const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php');
+  const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
+  u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
+    disp: '0', help: '2', authKey: deEncodedKey(key) });
+  const response = await fetchWithTimeout(u.toString(), {}, 6500);
+  if (!response.ok) throw upstreamAlertError(response, '기상청 특보 통보자료');
+  return parseWarningNotices(new TextDecoder('euc-kr').decode(await response.arrayBuffer()));
+}
+
 function collectionSources(env) {
   return {
     warnings: () => fetchWarningCollectionSnapshot(env),
+    officialWarnings: (from, until) => fetchOfficialWarningNotices(env, from, until),
     fsm: slot => fetchFsmCollectionSlot(env, new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, '')),
     frg: slot => fetchFrgCollectionSlot(env, slot)
   };
@@ -5954,11 +6078,11 @@ export default {
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
-    if ((pathname === '/api/alert-collection' || pathname === '/api/alert-collection/history') && request.method !== 'OPTIONS') {
+    if ((['/api/alert-collection', '/api/alert-collection/history', '/api/alert-collection/warning-notices'].includes(pathname)) && request.method !== 'OPTIONS') {
       if (request.method !== 'GET') return jsonResponse(request, env, 405, { ok: false }, { Allow: 'GET' });
       const collector = alertCollectionStub(env);
       if (!collector) return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' });
-      const view = pathname.endsWith('/history') ? 'history' : 'status';
+      const view = pathname === '/api/alert-collection' ? 'status' : pathname.split('/').at(-1);
       try {
         const response = await collector.fetch(`https://collector.internal/${view}${requestUrl.search}`);
         return jsonResponse(request, env, response.status, await response.json(), { 'Cache-Control': 'no-store' });

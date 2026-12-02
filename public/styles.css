@@ -2910,3 +2910,22 @@ body.dark-mode .src-micro-tag.is-model {
 .footer-ops-links a:hover {
   text-decoration: underline;
 }
+
+.official-warning-notices {
+  margin-block: 6px;
+  font-size: 13px;
+}
+.official-warning-notices summary {
+  cursor: pointer;
+  font-weight: 750;
+}
+.official-warning-notices ul {
+  max-height: 14rem;
+  overflow: auto;
+  padding-inline-start: 24px;
+}
+.official-warning-notices li {
+  padding-block: 4px;
+}
+.official-warning-status:empty { display: none; }
+.official-warning-status { font-size: 13px; font-weight: 750; margin: 6px 0; }
