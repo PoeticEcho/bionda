@@ -434,3 +434,12 @@ test('P3-1: /api/rwis/api/rwis 는 5.6MB 대용량 위험표를 ReadableStream �
     }
   );
 });
+
+test('단독 Worker 번들(dist/bionda-worker.standalone.js)이 최신 원본 모듈과 정확히 일치한다', () => {
+  const { execFileSync } = require('node:child_process');
+  const path = require('node:path');
+  const out = execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'check-worker-bundle.js')], {
+    encoding: 'utf8'
+  });
+  assert.match(out, /일치 확인/);
+});
