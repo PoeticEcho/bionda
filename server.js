@@ -52,6 +52,7 @@ const {
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
   collectShortTerm12,
+  collectWeatherNuriShortTerm12,
   SHORT_TERM_12_REGIONS,
   fetchAwsRegions,
   summarizeAwsHealth,
@@ -342,11 +343,15 @@ async function fetchShortTerm12(optionsOrForce = false) {
       return { items: await fetchKma('getUltraSrtFcst', grid, activeBase, 6000, refreshUltra), base: isoKst(activeBase) };
     };
 
-    let payload = await collectShortTerm12({
+    const nuriPayload = await collectWeatherNuriShortTerm12({ now });
+    let payload = nuriPayload || await collectShortTerm12({
       now,
       fetchShort: (grid) => fetchWithFallback('getVilageFcst', grid, sBase, 180, refreshShort),
       fetchUltra: fetchUltraSmart
     });
+    if (!nuriPayload) {
+      payload.sources = { ...payload.sources, provider: 'kma-api' };
+    }
     const verifiedKey = `short12-last-verified|h${curHour}`;
     const lastVerified = getCached(verifiedKey);
     const curShortMs = Date.parse(payload.sources?.shortBase || '');
@@ -366,7 +371,7 @@ async function fetchShortTerm12(optionsOrForce = false) {
     }
 
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
-    if (!preservedStale && completeRegions >= 13) {
+    if (!nuriPayload && !preservedStale && completeRegions >= 13) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlayNode(payload, now, { forceOverlay: Boolean(opts.hard) });
         if (overlaid?.payload) payload = overlaid.payload;
@@ -379,7 +384,7 @@ async function fetchShortTerm12(optionsOrForce = false) {
       setCached('short12-global-last-good', payload, 12 * 3600000);
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
-    const pendingUltra = !resolvedUBase || resolvedUBase.getTime() < uBase.getTime();
+    const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
     const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
@@ -1180,7 +1185,8 @@ const server = http.createServer(async (req, res) => {
             const value = await fetchShortTerm12({ force: true, refreshShort: true, refreshUltra: true, hard: true });
             const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
             const vsrt10mBase = value?.sources?.vsrt10mBase || null;
-            const hardSource = vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force';
+            const hardSource = value.sources?.provider === 'weather.go.kr'
+              ? 'weather.go.kr' : (vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force');
             const lastHardSuccessAt = new Date().toISOString();
             if (completeRegions >= 13) {
               setCached('short12-hard-meta', { lastHardSuccessAt, source: hardSource, vsrt10mBase, payload: value }, 12 * 3600000);

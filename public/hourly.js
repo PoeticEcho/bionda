@@ -551,7 +551,9 @@ function openRegionDetail(regionId) {
   });
   $('dSubTag').innerHTML = renderHourlyObservation(region);
   $('dTitle').textContent = `${region.county} ${region.name}`;
-  $('dMeta').textContent = `기상청 DFS 격자 (${region.grid.nx}, ${region.grid.ny}) · ${sharedText} · 단기 ${formatMdHm(region.sources?.short) || '-'} · 초단기 ${formatMdHm(effUltraIso) || '-'}`;
+  const provider = region.sources?.provider || state.payload?.sources?.provider;
+  const sourceLabel = provider === 'weather.go.kr' ? '날씨누리' : (provider === 'kma-api' ? '기상청 API 보완' : '기상청');
+  $('dMeta').textContent = `${sourceLabel} DFS 격자 (${region.grid.nx}, ${region.grid.ny}) · ${sharedText} · 단기 ${formatMdHm(region.sources?.short) || '-'} · 초단기 ${formatMdHm(effUltraIso) || '-'}`;
 
   const kmaOriginLink = $('dKmaOriginLink');
   if (kmaOriginLink) {
@@ -581,7 +583,8 @@ function openRegionDetail(regionId) {
 
   let tbl = '<table class="hr-kma-tbl"><thead><tr><th>항목</th>';
   for (const h of hours) {
-    tbl += `<th>${esc(h.dateLabel.slice(3))}일<br>${String(h.hourKst).padStart(2, '0')}시</th>`;
+    const release = h.release ? ` · 발표 ${formatMdHm(h.release)}` : '';
+    tbl += `<th title="${esc((h.source || '예보') + release)}">${esc(h.dateLabel.slice(3))}일<br>${String(h.hourKst).padStart(2, '0')}시</th>`;
   }
   tbl += '</tr></thead><tbody>';
 
@@ -701,7 +704,9 @@ function updateSourceStatus() {
   const genNote = !state.fromSnapshot && p.sources?.mixedGeneration
     ? ' · 일부 직전발표 보완'
     : (!state.fromSnapshot && p.sources?.isFallback ? ' · 직전발표 유지' : '');
-  const stampText = `${dayLabel(shortDay || ultraDay)}단기예보 ${shortTime || '—'} · ${ultraDate}초단기 ${ultraTime || '—'} · ${received}곳 수신${genNote}`;
+  const providerNote = p.sources?.provider === 'weather.go.kr'
+    ? ' · 날씨누리' : (p.sources?.provider === 'kma-api' ? ' · 기상청 API 보완' : '');
+  const stampText = `${dayLabel(shortDay || ultraDay)}단기예보 ${shortTime || '—'} · ${ultraDate}초단기 ${ultraTime || '—'} · ${received}곳 수신${providerNote}${genNote}`;
   stamp.textContent = stampText;
   if (footerStamp) {
     const label = state.fromSnapshot ? '저장 자료' : '갱신';

@@ -1581,6 +1581,134 @@ function buildShortTerm12Payload({ now = Date.now(), regionResults = [] }) {
   };
 }
 
+const KMA_NURI_HOURLY_URL = 'https://www.weather.go.kr/w/wnuri-fct2021/main/digital-forecast.do';
+
+function readNuriRelease(html, product, now) {
+  const release = html.match(new RegExp(String.raw`(?:^|[\s>])` + product + String.raw`예보\(현재부터[^)]*\)\s*:\s*<b>\s*(\d{1,2})\.(\d{1,2})\.[^<]*?(\d{2}):(\d{2})\s*</b>`));
+  if (!release) return null;
+  const [month, day, hour, minute] = release.slice(1).map(Number);
+  const year = kst(now).getUTCFullYear();
+  // 새해 첫 호출에서 전날 발표시각의 연도를 복원한다.
+  for (const y of [year, year - 1]) {
+    const d = new Date(Date.UTC(y, month - 1, day, hour, minute));
+    if (d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day || hour > 23 || minute > 59) return null;
+    const age = now - Date.parse(isoKst(d));
+    if (age >= 0 && age < 12 * 3600000) return isoKst(d);
+  }
+  return null;
+}
+
+function parseNuriHourlyRegion(html, region, now) {
+  if (!html || html.length > 400000 || html.match(/const dongCode\s*=\s*"([0-9]+)"/)?.[1] !== region.dongCode) return null;
+  const json = html.match(/const rawDailyItems\s*=\s*(\[[^\r\n]+\]);/)?.[1];
+  if (!json) return null;
+  const short = readNuriRelease(html, '단기', now);
+  const ultra = readNuriRelease(html, '초단기', now);
+  if (!short || !ultra) return null;
+  if (now - Date.parse(ultra) > 75 * 60000 || Date.parse(short) < Date.parse(isoKst(baseShort(now)))) return null;
+
+  const hours = [];
+  const today = kst(now).toISOString().slice(0, 10);
+  const tomorrow = kst(now + 86400000).toISOString().slice(0, 10);
+  const yesterday = kst(now - 86400000).toISOString().slice(0, 10);
+  const currentHour = Math.floor(now / 3600000) * 3600000;
+  const readNumber = value => value != null && String(value).trim() !== '' && Number.isFinite(Number(value))
+    ? Number(value) : null;
+  const normalizeAmount = (value, unit) => {
+    const text = String(value ?? '').trim();
+    if (!text || text === '-') return null;
+    const under = text.match(/^~\s*(\d+(?:\.\d+)?)$/);
+    return under ? `${under[1]}${unit} 미만` : text;
+  };
+
+  for (const day of JSON.parse(json)) {
+    if (day.date !== yesterday && day.date !== today && day.date !== tomorrow) continue;
+    if (!Array.isArray(day.items)) return null;
+    for (const item of day.items) {
+      if (item.type !== 'V' && item.type !== 'S') continue;
+      const timeMatch = String(item.time).match(/^(\d{1,2})시$/);
+      if (!timeMatch || Number(timeMatch[1]) > 23) return null;
+      const hourKst = Number(timeMatch[1]);
+      // 날씨누리의 일별 묶음은 끝의 '0시'를 다음 날 자정으로 표현한다.
+      const date = hourKst === 0
+        ? new Date(Date.parse(day.date) + 86400000).toISOString().slice(0, 10) : day.date;
+      const time = `${date}T${pad(hourKst)}:00:00+09:00`;
+      if (Date.parse(time) < currentHour || date > tomorrow) continue;
+      const temp = readNumber(item.temp);
+      const humidity = readNumber(item.reh);
+      const pop = readNumber(item.pop);
+      const wind = readNumber(item.wsValue) ?? readNumber(item.ws);
+      const pty = String(item.pty ?? '');
+      if (temp === null || !/^[0-7]$/.test(pty) || !item.weatherText) return null;
+      const amount = normalizeAmount(item.pcp, 'mm');
+      const snow = normalizeAmount(item.sno, 'cm');
+      const rainMm = amountNumber(amount);
+      const snowCm = amountNumber(snow);
+      const wet = pty !== '0' || rainMm > 0 || snowCm > 0;
+      const sky = ({ '맑음': '1', '구름많음': '3', '흐림': '4' })[item.weatherText.replace(/\s/g, '')] || '4';
+      const windDirection = WIND_DIRS_16.indexOf(item.wdKor);
+      const source = item.type === 'V' ? '초단기예보' : '단기예보';
+      hours.push({
+        offset: hours.length, time, dateLabel: date.slice(5), dayNum: Number(date.slice(8)),
+        isTomorrow: date !== today, hourKst, isNight: hourKst >= 18 || hourKst < 6,
+        temp, humidity, pop, pty, lightning: item.lgtExists === true, sky, skyLabel: item.weatherText,
+        type: wet ? precipType(pty !== '0' ? pty : (snowCm > 0 ? '3' : '1')) : '없음',
+        wet, rainMm, snowCm, amount, snow, wind, vec: windDirection >= 0 ? windDirection * 22.5 : null,
+        windDir: windDirection >= 0 ? item.wdKor : '-', source, popSource: pop === null ? null : source,
+        release: item.type === 'V' ? ultra : short
+      });
+    }
+  }
+
+  const ultraCount = hours.filter(h => h.source === '초단기예보').length;
+  if (hours.length < 24 || !ultraCount || ultraCount > 6 || hours[ultraCount - 1].source !== '초단기예보') return null;
+  const firstMs = Date.parse(hours[0].time);
+  if (firstMs > currentHour + 3600000) return null;
+  for (const [idx, hour] of hours.entries()) {
+    if (Date.parse(hour.time) !== firstMs + idx * 3600000 || (hour.source === '초단기예보') !== (idx < ultraCount)) return null;
+  }
+  return {
+    ...region, windowStart: hours[0].time,
+    sources: { short, ultra, provider: 'weather.go.kr' },
+    hours,
+    summaries: {
+      h6: summarizeHourlyWindow(hours.slice(0, 6)),
+      h12: summarizeHourlyWindow(hours.slice(0, 12)),
+      h24: summarizeHourlyWindow(hours.slice(0, 24)),
+      tomorrow: summarizeHourlyWindow(hours)
+    }
+  };
+}
+
+async function collectWeatherNuriShortTerm12({ now = Date.now(), fetchImpl = fetch } = {}) {
+  // 날씨누리 페이지의 시간별 응답을 한 번에 파싱하고, 회차가 섞인 배치는 폐기한다.
+  const signal = AbortSignal.timeout(6500);
+  const results = [];
+  for (let index = 0; index < SHORT_TERM_12_REGIONS.length; index += 4) {
+    try {
+      const group = await Promise.all(SHORT_TERM_12_REGIONS.slice(index, index + 4).map(async region => {
+        const url = new URL(KMA_NURI_HOURLY_URL);
+        url.search = new URLSearchParams({
+          code: region.dongCode, unit: 'm/s', hr1: 'Y', lat: String(region.lat), lon: String(region.lon)
+        });
+        const response = await fetchImpl(url, { signal, headers: { Accept: 'text/html' } });
+        if (!response.ok) return null;
+        return parseNuriHourlyRegion(await response.text(), region, now);
+      }));
+      if (group.some(row => !row)) return null;
+      results.push(...group);
+    } catch {
+      return null;
+    }
+  }
+  const first = results[0];
+  if (results.some(r => r.windowStart !== first.windowStart || r.hours.length !== first.hours.length ||
+    r.sources.short !== first.sources.short || r.sources.ultra !== first.sources.ultra ||
+    r.hours.some((hour, index) => hour.source !== first.hours[index].source))) return null;
+  const payload = buildShortTerm12Payload({ now, regionResults: results });
+  return { ...payload, sources: { ...payload.sources, provider: 'weather.go.kr' } };
+}
+
 function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 12 * 3600000 } = {}) {
   if (!payload || !payload.ok || !Array.isArray(payload.regions) || !payload.regions.length) {
     return null;
@@ -1591,6 +1719,10 @@ function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 1
   }
 
   const startK = forecastWindowStart(nowMs);
+  const nuriFirstHour = Date.parse(payload.regions[0]?.windowStart || '');
+  if (payload.sources?.provider === 'weather.go.kr' && Number.isFinite(nuriFirstHour)) {
+    startK.setTime(Math.max(startK.getTime(), kst(nuriFirstHour).getTime()));
+  }
   const startIso = isoKst(startK);
   const startMs = Date.parse(startIso);
   const todayDayNum = kst(nowMs).getUTCDate();
@@ -1633,6 +1765,8 @@ function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 1
       ...rebuilt.sources,
       ...(payload.sources || {}),
       servedFromLastGood: true,
+      isFallback: true,
+      status: 'stale-preserved',
       revalidating: true
     }
   };
@@ -4658,11 +4792,15 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
       return { items: await fetchKma(env, 'getUltraSrtFcst', grid, activeBase, 6000, refreshUltra), base: isoKst(activeBase) };
     };
 
-    let payload = await collectShortTerm12({
+    const nuriPayload = await collectWeatherNuriShortTerm12({ now });
+    let payload = nuriPayload || await collectShortTerm12({
       now,
       fetchShort: (grid) => fetchWithFallback(env, 'getVilageFcst', grid, sBase, 180, refreshShort),
       fetchUltra: fetchUltraSmart
     });
+    if (!nuriPayload) {
+      payload.sources = { ...payload.sources, provider: 'kma-api' };
+    }
     const verifiedKey = `short12-last-verified|h${curHour}`;
     const lastVerified = getCached(verifiedKey);
     const curShortMs = Date.parse(payload.sources?.shortBase || '');
@@ -4685,7 +4823,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
     // 기상청 날씨누리(short-term.do)와 동일한 10분 간격 초단기예보(nph-dfs_vsrt_grd)로 +1h~+6h 정합화
     // - typ02(:30 1회/시간) 대비 최신 10분 슬롯(:40/:50/:00/:10/:20)이 발표된 경우 일반/강제 조회 모두 자동 반영
-    if (!preservedStale && completeRegions >= 13) {
+    if (!nuriPayload && !preservedStale && completeRegions >= 13) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlay(env, payload, now, {
           forceOverlay: Boolean(opts.hard),
@@ -4710,7 +4848,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
       }
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
-    const pendingUltra = !resolvedUBase || resolvedUBase.getTime() < uBase.getTime();
+    const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
     const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
@@ -5359,6 +5497,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     const status = (complete < 13 || mixed || isFb) ? 'degraded' : 'healthy';
     short13Pipe = {
       status,
+      provider: s12.sources?.provider || null,
       shortBase: s12.sources?.shortBase || null,
       ultraBase: s12.sources?.ultraBase || null,
       shortAgeMinutes: ageMinOf(s12.sources?.shortBase),
@@ -6051,7 +6190,8 @@ export default {
         const expectedShortIso = isoKst(baseShort(nowMs));
         const expectedUltraIso = isoKst(baseUltra(nowMs));
         const pendingShortRelease = !value?.sources?.shortBase || Date.parse(value.sources.shortBase) < Date.parse(expectedShortIso);
-        const pendingUltraRelease = !value?.sources?.ultraBase || Date.parse(value.sources.ultraBase) < Date.parse(expectedUltraIso);
+        const pendingUltraRelease = value?.sources?.provider !== 'weather.go.kr'
+          && (!value?.sources?.ultraBase || Date.parse(value.sources.ultraBase) < Date.parse(expectedUltraIso));
         const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
         const isMixed = Boolean(value?.sources?.mixedGeneration);
         const capSec = (pendingShortRelease || pendingUltraRelease || isMixed) ? 45 : 300;
@@ -6089,7 +6229,8 @@ export default {
             });
             const finalValue = value;
             const vsrt10mBase = finalValue?.sources?.vsrt10mBase || null;
-            const hardSource = vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force';
+            const hardSource = finalValue.sources?.provider === 'weather.go.kr'
+              ? 'weather.go.kr' : (vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force');
             const lastHardSuccessAt = new Date().toISOString();
             if (completeRegions >= 13) {
               storeWorkerHardMeta(ctx, {

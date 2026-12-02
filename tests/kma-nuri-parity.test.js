@@ -234,3 +234,46 @@ test('기상청 날씨누리 13개 읍·면·동 지역별 딥링크(buildKmaSho
     '2026-11-28T23:30:00+09:00'
   );
 });
+
+test('날씨누리 시간별 표의 6시간 초단기와 이후 단기예보를 원본 회차·자정과 함께 보존한다', async () => {
+  const now = Date.parse('2026-12-02T14:23:00+09:00');
+  const makeItem = (hour, type = 'S') => ({
+    time: hour + '시', type, temp: String(hour + 1), reh: '55', pop: '30',
+    pty: 0, weatherText: '흐림', wdKor: '북동', wsValue: 1, pcp: '-', sno: '-'
+  });
+  const items = Array.from({ length: 9 }, (_, i) => makeItem(i + 15, i < 6 ? 'V' : 'S'));
+  items.push({ ...makeItem(0), pty: 1, pcp: '~1' });
+  const next = Array.from({ length: 24 }, (_, i) => makeItem((i + 1) % 24));
+  const days = [{ date: '2026-12-02', items }, { date: '2026-12-03', items: next }];
+  const calls = [];
+  const get = (mixed = false) => async url => {
+    const code = url.searchParams.get('code');
+    calls.push(code);
+    const release = mixed && code === '4887035000' ? '14:10' : '14:00';
+    return new Response(`
+      초단기예보(현재부터 +6시간까지): <b>12.02.(수) ${release}</b>
+      단기예보(현재부터 +<span>3</span>일까지): <b>12.02.(수) 14:00</b>
+      const dongCode = "${code}";
+      const rawDailyItems = ${JSON.stringify(days)};
+    `);
+  };
+
+  const value = await core.collectWeatherNuriShortTerm12({ now, fetchImpl: get() });
+  assert.equal(value.sources.provider, 'weather.go.kr');
+  assert.equal(value.regions.length, 13);
+  assert.equal(new Set(calls).size, 13);
+  const jigok = value.regions.find(row => row.id === 'jigok');
+  assert.equal(jigok.windowStart, '2026-12-02T15:00:00+09:00');
+  assert.deepEqual(jigok.hours.slice(0, 7).map(row => row.source), [...Array(6).fill('초단기예보'), '단기예보']);
+  assert.equal(jigok.hours[0].release, '2026-12-02T14:00:00+09:00');
+  assert.equal(jigok.hours[0].humidity, 55);
+  assert.equal(jigok.hours[0].windDir, '북동');
+  const midnight = jigok.hours.find(row => row.hourKst === 0);
+  assert.equal(midnight.time, '2026-12-03T00:00:00+09:00');
+  assert.equal(midnight.amount, '1mm 미만');
+  assert.equal(jigok.hours.at(-1).time, '2026-12-03T23:00:00+09:00');
+  const fallback = core.alignShortTermSnapshotToNow(value, now);
+  assert.equal(fallback.sources.status, 'stale-preserved');
+  assert.equal(fallback.sources.servedFromLastGood, true);
+  assert.equal(await core.collectWeatherNuriShortTerm12({ now, fetchImpl: get(true) }), null);
+});
