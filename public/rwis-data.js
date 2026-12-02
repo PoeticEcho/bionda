@@ -547,7 +547,7 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
         rawS: collected.S,
         rawMax: collected.level,
         liveLevel: collected.source === 'FSM' ? collected.level : null,
-        analysisLevel: collected.source === 'FRG' ? collected.level : null,
+        analysisLevel: collected.frgLevel ?? (collected.source === 'FRG' ? collected.level : null),
         mergedFrom: collected.source === 'FRG' ? 'FRG' : null,
         statusLabel: collected.level === null ? '정보 없음' : LEVEL_NAME[collected.level],
         missing: collected.level === null,

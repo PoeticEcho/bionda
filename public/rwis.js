@@ -363,6 +363,20 @@ function formatKstHm(msOrIso) {
   return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
 
+function iceSourcesLabel(zone) {
+  if (state.metric !== 'fsm') return '';
+  const { liveLevel, analysisLevel } = zone.fsm;
+  if (Number.isFinite(liveLevel) && liveLevel === analysisLevel) return '';
+  const collected = sharedReport?.zones[zone.suffix];
+  const tm = getRwisCore()?.tm;
+  const fsmSlot = collected ? collected.slot : typeof tm === 'string' ? tm : tm?.FR;
+  const frgSlot = collected ? collected.frgSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst;
+  const label = (level, slot) => Number.isFinite(level)
+    ? `${LEVEL_NAME[level]}(${level}) ${formatKstHm(slot).slice(6) || '시각 미상'}` : '자료 없음';
+  const source = Number.isFinite(liveLevel) ? 'FSM' : Number.isFinite(analysisLevel) ? 'FRG' : '';
+  return `FSM ${label(liveLevel, fsmSlot)} · FRG ${label(analysisLevel, frgSlot)}${source ? ' · ' + source + ' 적용' : ''}`;
+}
+
 function getZoneLevel(zone) {
   const bucket = state.metric === 'vir' ? zone.vir : zone.fsm;
   if (state.dir === 'E') return bucket.E;
@@ -752,7 +766,7 @@ function renderCorridorMap(enriched) {
     }
 
     // Invisible wide hit target for clicking a zone
-    out.push(`<path class="zone-hit" data-zone="${esc(zone.suffix)}" d="${centerPath}" fill="none" stroke="transparent" stroke-width="40" stroke-linecap="round"><title>${esc(zone.name)} (${zone.startKm}–${zone.endKm}km)</title></path>`);
+    out.push(`<path class="zone-hit" data-zone="${esc(zone.suffix)}" d="${centerPath}" fill="none" stroke="transparent" stroke-width="40" stroke-linecap="round"><title>${esc(zone.name)} (${zone.startKm}–${zone.endKm}km) ${esc(iceSourcesLabel(zone))}</title></path>`);
   }
   out.push('</g>');
 
@@ -1061,6 +1075,7 @@ function renderZoneCards(enriched) {
       fcstText = bits.join(' · ');
     }
 
+    const comparison = iceSourcesLabel(z);
     const selCls = state.selectedZoneSuffix === z.suffix ? ' is-selected' : '';
     const iceAlertCls = isVir ? '' : (z.fsm?.rawMax ?? -1) >= 3
       ? ' is-ice-alert-danger'
@@ -1097,6 +1112,7 @@ function renderZoneCards(enriched) {
           <span>${esc(fcstText)}</span>
           <span style="opacity:.78;font-size:11px;">${esc(sf.regionNames.slice(0, 2).join('·'))}</span>
         </div>
+        ${comparison ? `<small class="rzc-source-compare">${esc(comparison)}</small>` : ''}
         <div class="rzc-foot">
           <span>${z.startKm.toFixed(1)}–${z.endKm.toFixed(1)} km</span>
           <button type="button" class="rzc-cctv-btn" data-zone-cctv="${esc(z.suffix)}">📹 인근 CCTV</button>
@@ -2800,7 +2816,6 @@ function scheduleAlignedFiveMinRefresh() {
 }
 scheduleAlignedFiveMinRefresh();
 startOfficialWarningNotices($('officialWarningNotices'), {
-  cursorKey: 'weather-watch:official-warning-notice-cursor:rwis:v1',
   onNotice: events => {
     iceAlertModal?.showWarningNotices(events, {
       warningsPayload: sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload

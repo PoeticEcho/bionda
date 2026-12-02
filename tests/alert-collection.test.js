@@ -155,7 +155,9 @@ test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 
   assert(history.items.some(row => row.source === 'warnings' && row.kind === 'gap'));
   assert(history.items.some(row => row.source === 'fsm' && row.kind === 'gap'));
   const page = await (await worker.fetch(new Request(`${historyApi}&after=${history.cursor}`), env)).json();
-  assert.equal(page.items.length, 0);
+  assert.equal(page.hasMore, false);
+  assert.equal(page.cursor, read.cursor);
+  assert.ok(page.items.every(row => row.id > history.cursor));
   const gapPage = await (await worker.fetch(new Request(`${historyApi}&source=fsm&type=gap&from=${start}`), env)).json();
   assert.deepEqual(gapPage.items.map(row => row.kind), ['gap', 'gap_recovered']);
   assert.equal((await worker.fetch(new Request(dashboardUrl), env)).status, 204);
@@ -449,4 +451,73 @@ test('특보 공백은 정확 회차로 한 번만 복구하고 현재 특보와
   assert.equal(history.items.some(row => row.kind === 'first_seen'), false);
   const snapshot = history.items.find(r => r.data.backfill && r.data.status === 'complete').data.snapshot;
   assert.equal(Object.keys(snapshot.rows).length, 1);
+});
+
+test('백필 전후 회차가 역순으로 도착해도 양방향 실제 전이는 한 번만 보존한다', { skip: !DatabaseSync }, async () => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const ctx = sqliteContext();
+  const collector = new AlertCollection(ctx, {});
+  const minute = 60000;
+  const start = Date.parse('2026-12-02T01:30:00+09:00');
+  function insert(m, level) {
+    const rows = Object.fromEntries(['E', 'S'].map(direction => [
+      '170:' + direction, { zone: '170', direction, complete: true, level }
+    ]));
+    ctx.storage.sql.exec("INSERT INTO alert_slots(source,slot,attempts,status,data) VALUES ('fsm',?,1,'complete',?)",
+      start + m * minute, JSON.stringify({ complete: true, rows }));
+  }
+  insert(0, 0);
+  insert(365, 0);
+  insert(360, 2);
+  insert(5, 2);
+  const active = { active: { '170:E': { zone: '170', level: 3 } }, episodes: { '170': { since: start, level: 3 } } };
+  collector.saveHead('fsm', active);
+  collector.auditStoredFsm(start + 380 * minute);
+  new AlertCollection(ctx, {}).auditStoredFsm(start + 381 * minute);
+  collector.recordFsmTransition(start + 5 * minute, start + 382 * minute);
+  const h = await (await collector.fetch(new Request('https://test/history?source=fsm&type=event'))).json();
+  assert.deepEqual(h.items.map(r => [r.kind, r.data.transition, r.data.key]), [
+    ['historical_transition', 'escalated', '170:E'], ['historical_transition', 'escalated', '170:S'],
+    ['historical_transition', 'reduced', '170:E'], ['historical_transition', 'reduced', '170:S']
+  ]);
+  assert.deepEqual(collector.head('fsm'), active);
+});
+
+test('FRG 정규·+16분 백필 실패 후 다음 정상 회차의 여유 시간에 과거 회차 재시도', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const start = Date.UTC(2026, 11, 2, 14);
+  let now;
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const collector = new AlertCollection(sqliteContext(), { frg(slot, late) {
+    if (slot === start) {
+      calls.push(late);
+      if (calls.length < 5) throw new Error('timeout');
+    }
+    return Object.values(ZONE_INTEGRATION_MAP).flatMap(({ stnIds }) =>
+      stnIds.map(stnId => ({ stnId, iceLevel: slot === start ? 3 : 0 })));
+  } });
+  for (let m = 3; m <= 22; m++) {
+    now = start + m * 60000;
+    await collector.collect('frg', now);
+  }
+  assert.deepEqual(calls, [false,false,false,true,true]);
+  assert.equal(collector.head('frg').lastRecoveredSlot, start);
+  assert.equal(collector.head('frg').active['170'].level, 0);
+});
+
+test('190존 동일 경보를 탭·원천 간 공유하고 실제 해제 후 재격상과 위험 격상은 다시 알림', async () => {
+  const { claimIceAnnouncements } = await import('../public/ice-alert-modal.js');
+  const storage = {};
+  const apply = (id, iceLevel, tm, notify = true) => claimIceAnnouncements(storage,
+    [{ id, iceLevel, notify, referenceTime: '20261202' + tm }]);
+  assert.deepEqual(apply('zone:190', 2, '1800'), ['zone:190']);
+  assert.deepEqual(apply('zone:190', 2, '1800'), []);
+  assert.deepEqual(apply('frg-zone:190', 2, '1810'), []);
+  apply('zone:190', 0, '1840', false);
+  assert.deepEqual(apply('zone:190', 2, '1850'), ['zone:190']);
+  assert.deepEqual(apply('zone:190', 3, '1855'), ['zone:190']);
+  apply('frg-zone:190', 0, '1820', false);
+  assert.deepEqual(apply('zone:190', 3, '1900'), []);
 });

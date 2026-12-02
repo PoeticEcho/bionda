@@ -139,7 +139,8 @@ function alertDashboard(heads, now) {
     };
     const east = select('fsm', 'E');
     const south = select('fsm', 'S');
-    const frg = east || south ? null : select('frg');
+    const analysis = select('frg');
+    const frg = east || south ? null : analysis;
     const rows = [east, south, frg].filter(Boolean);
     if (!rows.length) return [zone, { E: null, S: null, level: null }];
     const source = frg ? 'frg' : 'fsm';
@@ -153,6 +154,8 @@ function alertDashboard(heads, now) {
       S: south?.level ?? frg?.level ?? null,
       level,
       source: source.toUpperCase(),
+      frgLevel: analysis?.level ?? null,
+      frgSlot: analysis?.slot ?? null,
       slot: latest,
       since,
       fromLevel: episode?.level === level ? episode.fromLevel : null,
@@ -183,6 +186,7 @@ export class AlertCollection {
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, slot INTEGER NOT NULL,
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS alert_history_source_slot ON alert_history(source, slot, kind);
       CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
       CREATE INDEX IF NOT EXISTS alert_history_ended ON alert_history(recorded_at, id)
         WHERE kind IN ('no_longer_listed', 'reduced');
@@ -207,6 +211,40 @@ export class AlertCollection {
   history(source, slot, at, kind, data) {
     this.sql.exec('INSERT INTO alert_history(source, slot, recorded_at, kind, data) VALUES (?, ?, ?, ?, ?)',
       source, slot, at, kind, JSON.stringify(data));
+  }
+
+  recordFsmTransition(slot, recordedAt) {
+    const previousSlot = slot - SCHEDULE.fsm.interval * MINUTE;
+    const pair = [...this.sql.exec(`SELECT data FROM alert_slots WHERE source = 'fsm' AND status = 'complete'
+      AND slot IN (?, ?) ORDER BY slot`, previousSlot, slot)];
+    if (pair.length !== 2) return;
+    const [before, after] = pair.map(row => JSON.parse(row.data).rows);
+    const changes = Object.entries(after).filter(([key, row]) =>
+      row.complete && before[key]?.complete && before[key].level !== row.level);
+    if (!changes.length) return;
+    const recorded = [...this.sql.exec(`SELECT kind, data FROM alert_history WHERE source = 'fsm' AND slot = ?
+      AND kind IN ('reduced','escalated','historical_transition')`, slot)].map(row => JSON.parse(row.data));
+    for (const [key, value] of changes) {
+      const previous = before[key];
+      if (recorded.some(event => event.key === key && event.previous?.level === previous.level
+          && event.value?.level === value.level)) continue;
+      this.history('fsm', slot, recordedAt, 'historical_transition', { key, previous, value, previousSlot,
+        transition: value.level > previous.level ? 'escalated' : 'reduced' });
+    }
+  }
+
+  // Resume across Worker upgrades. Only a bounded page of existing snapshots is read per tick.
+  auditStoredFsm(now) {
+    this.storage.transactionSync(() => {
+      const progress = this.head('fsm-history-audit');
+      if (progress.done) return;
+      const [latest] = this.sql.exec("SELECT MAX(slot) AS slot FROM alert_slots WHERE source = 'fsm'");
+      const end = progress.end ?? latest.slot;
+      const slots = [...this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'fsm' AND status = 'complete'
+        AND slot > ? AND slot <= ? ORDER BY slot LIMIT 24`, progress.after ?? -1, end ?? -1)];
+      for (const { slot } of slots) this.recordFsmTransition(slot, now);
+      this.saveHead('fsm-history-audit', { end, after: slots.at(-1)?.slot ?? progress.after ?? -1, done: slots.length < 24 });
+    });
   }
 
   warningHealth(now) {
@@ -330,7 +368,7 @@ export class AlertCollection {
         head.recoveryAfter = Math.max(head.recoveryAfter, failure?.retryAt || 0,
           now + (2 ** head.recoveryFailures) * MINUTE);
       }
-      if (!late && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+      if (!claim.recovery && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
         const consecutiveFailures = head.consecutiveFailures || 0;
         Object.assign(head, {
@@ -356,6 +394,10 @@ export class AlertCollection {
           Object.assign(head, { lastRecoveredSlot: slot, lastRecoveredAt: checkedAt });
         }
         this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
+      }
+      if (source === 'fsm' && snapshot?.complete) {
+        this.recordFsmTransition(slot, checkedAt);
+        if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt);
       }
       this.saveHead(source, head);
     });
@@ -404,6 +446,7 @@ export class AlertCollection {
       const results = await Promise.allSettled([
         ...Object.keys(SCHEDULE).map(source => this.collect(source, now)), this.collectWarningNotices(now)
       ]);
+      this.auditStoredFsm(now);
       if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
       this.sql.exec("INSERT INTO alert_heads VALUES ('scheduler', ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data",
         JSON.stringify({ lastRunAt: Math.max(now, this.head('scheduler').lastRunAt || 0) }));

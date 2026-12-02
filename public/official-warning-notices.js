@@ -64,8 +64,10 @@ export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY,
       }
       const notify = () => {
         try {
-          const stored = localStorage.getItem(cursorKey);
-          if (stored !== null) cursor = Math.max(cursor ?? 0, Number(stored) || 0);
+          for (const key of [cursorKey, 'weather-watch:official-warning-notice-cursor:rwis:v1']) {
+            const stored = localStorage.getItem(key);
+            if (stored !== null) cursor = Math.max(cursor ?? 0, Number(stored) || 0);
+          }
         } catch {}
         const fresh = cursor === null ? [] : report.events.filter(event => event.id > cursor);
         cursor = Math.max(cursor ?? 0, report.cursor);

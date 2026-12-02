@@ -435,6 +435,8 @@ body.rwis-page .top-header {
 .rzc-fcst.is-warn { color: #fde047; }
 .rzc-fcst.is-overlap { color: #fda4af; font-weight: 850; }
 
+.rzc-source-compare { font-size: .75rem; line-height: 1.2; }
+
 .rzc-foot {
   display: flex;
   align-items: center;

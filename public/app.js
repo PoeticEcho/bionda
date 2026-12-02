@@ -413,10 +413,11 @@ function checkRiskDiffs() {
     const rec = getEffectiveRecord(p);
     const id = coord(p);
     const iceRank = rec.w?.ice?.rank || 0;
-    const wrnTop = rec.wrn?.top?.title || '';
-    const wrnCount = rec.wrn?.count || 0;
-    const sig = `${wrnTop}|${wrnCount}|${iceRank}`;
     const prev = prevRiskSnapshot.get(id);
+    const [lastTitle = '', lastCount = '0'] = (prev || '').split('|');
+    const wrnTop = rec.wrn?.confirmed ? rec.wrn.top?.title || '' : lastTitle;
+    const wrnCount = rec.wrn?.confirmed ? rec.wrn.count || 0 : lastCount;
+    const sig = `${wrnTop}|${wrnCount}|${iceRank}`;
     prevRiskSnapshot.set(id, sig);
 
     if (!initialSnapshotDone || !prev || prev === sig) continue;
