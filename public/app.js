@@ -13,7 +13,7 @@ import {
   normalizeRiskGrade,
   evaluateStandbyReturnDirective
 } from './ice.js';
-import { mountIceAlertModal } from './ice-alert-modal.js';
+import { mountIceAlertModal, startRepeatingAlertChime, stopAlertChime } from './ice-alert-modal.js';
 import {
   ACTION_STAGE_META,
   formatKstClock,
@@ -305,32 +305,16 @@ function getEffectiveRecord(p) {
   return { ...baseRec, roadRisk: baseRec.roadRisk || findPlaceRoadRisk(p) };
 }
 
-// Web Audio API 합성 차임벨 (요구사항 7.2)
-let audioCtx = null;
+// Web Audio API 합성 차임벨 (요구사항 7.2 — 실제 특보·위험 알림은 약 10초간 일정 간격 반복, 설정 테스트는 1회 재생)
 export function playAlertTone(type = 'warning') {
   if (!settings.sound && type !== 'test') return;
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!audioCtx) audioCtx = new Ctx();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-
-    const now = audioCtx.currentTime;
-    const notes = type === 'clear' ? [587.33, 783.99] : [523.25, 659.25, 880.0];
-    notes.forEach((freq, idx) => {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.14 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.28);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start(now + idx * 0.14);
-      osc.stop(now + idx * 0.14 + 0.3);
-    });
-  } catch {}
+  const isTest = type === 'test';
+  startRepeatingAlertChime({
+    kind: type === 'clear' ? 'clear' : 'warning',
+    level: 2,
+    repeat: !isTest,
+    canPlay: () => isTest || settings.sound
+  });
 }
 
 // Screen Wake Lock API 연동 및 탭 복귀 자동 재획득 (요구사항 7.3)
@@ -2644,6 +2628,7 @@ $('toggleSound').onclick = () => {
   persistSettings();
   syncSettingsUI();
   if (settings.sound) playAlertTone('test');
+  else stopAlertChime();
 };
 $('testSoundBtn').onclick = e => {
   e.stopPropagation();
@@ -2700,9 +2685,11 @@ $('resetApiBaseBtn').onclick = async () => {
 };
 
 $('toastCloseBtn').onclick = () => {
+  stopAlertChime();
   $('alertToast').hidden = true;
 };
 $('toastDetailBtn').onclick = () => {
+  stopAlertChime();
   if (toastTargetPlace) {
     location.hash = detailURL(toastTargetPlace);
     $('alertToast').hidden = true;
@@ -2981,6 +2968,11 @@ window.addEventListener('storage', e => {
   if (e.key === SETTINGS_KEY) {
     try {
       const next = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+      if (typeof next?.sound === 'boolean' && next.sound !== settings.sound) {
+        settings.sound = next.sound;
+        if (!settings.sound) stopAlertChime();
+        syncSettingsUI();
+      }
       if (typeof next?.darkMode === 'boolean' && next.darkMode !== settings.darkMode) {
         settings.darkMode = next.darkMode;
         syncSettingsUI();

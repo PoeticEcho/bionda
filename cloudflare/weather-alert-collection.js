@@ -1,4 +1,4 @@
-import { WATCH_WARNING_REGIONS, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
+import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
 
 export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
@@ -24,9 +24,7 @@ function normalize(source, data) {
   if (source === 'warnings') {
     const rows = {};
     for (const warning of data) {
-      // Include subzones belonging to the county, even if the representative point is elsewhere.
-      const region = WATCH_WARNING_REGIONS.find(({ name }) =>
-        warning.regUpKo === name || warning.regKo.startsWith(name));
+      const region = matchWatchedWarningZone(warning);
       if (!region) continue;
       const key = `${warning.regId}|${warning.kind}`;
       if (!rows[key] || rows[key].tmFc <= warning.tmFc) rows[key] = { ...warning, region: region.name };

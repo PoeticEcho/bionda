@@ -7,13 +7,19 @@
  *   3) 4칸(4열) 그리드 분할 + 동일 격상 시각(예: 10:35 동시 격상) 자동 그룹 묶음 및 격상 시각 명시
  */
 
+import { WATCH_WARNING_REGIONS, matchWatchedWarningZone } from './rwis-scope.js';
+import { warningNoticeTitle } from './official-warning-notices.js';
+
 export const ICE_ALERT_ACK_KEY = 'weather-watch:ice-alert-ack:v1';
 export const ICE_ALERT_DISMISS_KEY = 'weather-watch:ice-alert-dismiss:v1';
 export const ICE_ALERT_STATE_KEY = 'weather-watch:ice-alert-state:v1';
+export const WARNING_NOTICE_ACK_KEY = 'weather-watch:official-warning-ack:v1';
 export const POPUP_AUTO_CLOSE_SEC = 60;      // 1분(60초) 카운트다운 후 자동 닫힘 (무조작 TV 기준)
 export const POPUP_MAX_EXTEND_SEC = 300;     // 스크롤·터치 시 최초 노출 시점 기준 최대 5분(300초)까지 유예
 export const POPUP_INTERACTION_GRACE_SEC = 30; // 스크롤·터치 후 읽기 유예 연장 폭(초)
 export const POPUP_READING_PAUSE_MS = 5000;  // 스크롤·터치 직후 카운트다운 일시정지 표시 시간(ms)
+export const ALERT_CHIME_INTERVAL_MS = 2200; // 약 2.2초 간격 반복
+export const ALERT_CHIME_REPEAT_COUNT = 5;   // 0s, 2.2s, 4.4s, 6.6s, 8.8s (약 10초간 반복 알림음)
 
 const ACK_TTL_MS = 3 * 3600 * 1000;     // 사용자 직접 확인(Ack) 3시간 유지 (등급 해제 시 즉시 초기화, 2->3 격상 시 즉시 재알림)
 const DISMISS_TTL_MS = 3 * 3600 * 1000; // 자동 닫힘(재오픈 방지) 상태 3시간 유지 (등급 해제·재격상 시 즉시 초기화)
@@ -563,6 +569,211 @@ export function evaluateBranchIceEscalations({
   };
 }
 
+function formatKstNoticeHm(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  const k = new Date(ms + 9 * 3600000);
+  const mo = String(k.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(k.getUTCDate()).padStart(2, '0');
+  const hh = String(k.getUTCHours()).padStart(2, '0');
+  const mm = String(k.getUTCMinutes()).padStart(2, '0');
+  return `${mo}-${d} ${hh}:${mm}`;
+}
+
+function formatKstNoticeFull(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  const k = new Date(ms + 9 * 3600000);
+  const y = k.getUTCFullYear();
+  const mo = String(k.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(k.getUTCDate()).padStart(2, '0');
+  const hh = String(k.getUTCHours()).padStart(2, '0');
+  const mm = String(k.getUTCMinutes()).padStart(2, '0');
+  return `${y}-${mo}-${d} ${hh}:${mm}`;
+}
+
+function buildWarningNoticeActionNote(event, toLevel, nowMs) {
+  const futureTxt = event.effectiveAt > nowMs ? ' (발효 예정)' : '';
+  if (toLevel === 0) {
+    if (event.level === '예비특보') return `✅ ${event.kind} 예비특보 취소 · 관할 구간 기상 변화 지속 확인`;
+    if (event.kind === '대설') return `✅ ${event.kind}${event.level} 해제${futureTxt} · 잔설·재결빙 유무 최종 확인 후 복귀 검토`;
+    return `✅ ${event.kind}${event.level} 해제${futureTxt} · 노면·배수 이상 유무 확인 후 평시 복귀 검토`;
+  }
+  if (toLevel >= 3) {
+    if (event.kind === '대설') return `🚨 대설경보${futureTxt} · 관할 제설·살포 장비 즉시 가동 및 취약구간 집중 점검`;
+    return `🚨 ${event.kind}경보${futureTxt} · 취약구간 배수·비탈면·강풍 집중 순찰 및 감속 유도`;
+  }
+  if (toLevel === 2) {
+    if (event.kind === '대설') return `⚠️ 대설주의보${futureTxt} · 제설 대기태세 전환 및 노면온도·결빙 추세 밀착 감시`;
+    return `⚠️ ${event.kind}주의보${futureTxt} · 배수로·교량 풍속 및 시정 변화 상시 감시`;
+  }
+  return `🟡 ${event.kind} 예비특보 · 발효 예정 시간대 장비·자재 사전 점검 및 기상 변화 주시`;
+}
+
+export function evaluateWarningNoticeModal(notices = [], {
+  warningsPayload = null,
+  ackMap = {},
+  skipAckFilter = false,
+  nowMs = Date.now()
+} = {}) {
+  const rawList = Array.isArray(notices) ? notices : [];
+  const validItems = [];
+  for (const event of rawList) {
+    const matchedZone = matchWatchedWarningZone(event);
+    if (!matchedZone) continue;
+    const noticeKey = String(event.key || `${event.regionCode || matchedZone.regId}|${event.kind}|${event.level}|${event.action}|${event.announcedAt}`);
+    if (!skipAckFilter && ackMap?.[noticeKey] && (nowMs - Number(ackMap[noticeKey].atMs || 0) <= ACK_TTL_MS)) {
+      continue;
+    }
+    const isClear = ['해제', '대치해제', '변경해제'].includes(event.action);
+    const toLevel = isClear
+      ? 0
+      : event.level === '경보'
+        ? 3
+        : event.level === '주의보'
+          ? 2
+          : 1;
+    const title = warningNoticeTitle(event, nowMs);
+    const announcedFull = formatKstNoticeFull(event.announcedAt);
+    const announcedHm = formatKstNoticeHm(event.announcedAt);
+    const effectiveHm = formatKstNoticeHm(event.effectiveAt);
+    validItems.push({
+      id: `warn-zone:${matchedZone.zoneSuffix || '210'}`,
+      noticeKey,
+      zoneId: matchedZone.id,
+      zoneSuffix: matchedZone.zoneSuffix || '',
+      region: matchedZone.name,
+      regionCode: event.regionCode || matchedZone.regId,
+      kind: event.kind,
+      level: event.level,
+      action: event.action,
+      previousLevel: event.previousLevel || null,
+      title,
+      isClear,
+      toLevel,
+      announcedAt: event.announcedAt,
+      effectiveAt: event.effectiveAt,
+      announcedFull,
+      announcedHm,
+      effectiveHm,
+      actionNote: buildWarningNoticeActionNote(event, toLevel, nowMs)
+    });
+  }
+
+  if (!validItems.length) {
+    return { shouldPopup: false, items: [], groups: [], zoneOverview: [], noticeKeys: [] };
+  }
+
+  validItems.sort((a, b) => (b.toLevel - a.toLevel) || (b.announcedAt - a.announcedAt));
+  const maxActiveLevel = Math.max(...validItems.map(x => x.toLevel));
+  const isAllClear = maxActiveLevel === 0;
+  const popupLevel = isAllClear ? 0 : maxActiveLevel;
+
+  // 감시 5개 특보구역(함양중부 · 거창군남부 · 합천군서북부 · 고령군 · 달성군남부) 한눈에 보기 현황
+  const activeWarnItems = Object.values(warningsPayload?.items || {});
+  const zoneOverview = WATCH_WARNING_REGIONS.map((z, idx) => {
+    const zoneNotices = validItems.filter(it => it.region === z.name);
+    if (zoneNotices.length) {
+      const top = zoneNotices[0];
+      const hm = top.announcedHm.slice(-5);
+      const statusLabel = top.isClear
+        ? (top.level === '예비특보' ? `${top.kind}취소` : `${top.kind}해제`)
+        : (top.level === '예비특보' ? `${top.kind}예비` : `${top.kind}${top.level}`);
+      return {
+        id: `warn-zone:${z.zoneSuffix || ''}`,
+        sortOrder: idx,
+        label: z.name,
+        shortLabel: z.name,
+        mobileLabel: z.shortName || z.name,
+        level: top.toLevel,
+        levelName: statusLabel,
+        escalatedHm: hm,
+        isNew: true
+      };
+    }
+    const payloadEntry = activeWarnItems.find(entry => entry?.name === z.name || entry?.name === z.countyName);
+    const severeList = (payloadEntry?.warnings || []).filter(w => /^(대설|호우|태풍)/.test(String(w?.kind || w?.title || '')));
+    if (severeList.length) {
+      const topW = severeList[0];
+      const lv = topW.level === '경보' ? 3 : topW.level === '주의보' ? 2 : 1;
+      return {
+        id: `warn-zone:${z.zoneSuffix || ''}`,
+        sortOrder: idx,
+        label: z.name,
+        shortLabel: z.name,
+        mobileLabel: z.shortName || z.name,
+        level: lv,
+        levelName: topW.level === '예비특보' ? `${topW.kind}예비` : `${topW.kind}${topW.level}`,
+        escalatedHm: '',
+        isNew: false
+      };
+    }
+    return {
+      id: `warn-zone:${z.zoneSuffix || ''}`,
+      sortOrder: idx,
+      label: z.name,
+      shortLabel: z.name,
+      mobileLabel: z.shortName || z.name,
+      level: 0,
+      levelName: '특보없음',
+      escalatedHm: '',
+      isNew: false
+    };
+  });
+
+  // 발표 시각 기준 그룹 묶음 (기존 4칸 그리드 레이아웃 공유)
+  const groupMap = new Map();
+  for (const it of validItems) {
+    const k = it.announcedFull;
+    if (!groupMap.has(k)) groupMap.set(k, []);
+    groupMap.get(k).push(it);
+  }
+  const groups = [...groupMap.entries()].map(([announcedFull, grpItems]) => {
+    const count = grpItems.length;
+    const spanCols = count >= 4 ? 4 : count;
+    const innerCols = count >= 4 ? 4 : count;
+    const maxLv = Math.max(...grpItems.map(x => x.toLevel));
+    return {
+      announcedFull,
+      count,
+      spanCols,
+      innerCols,
+      maxLevel: maxLv,
+      items: grpItems
+    };
+  });
+  if (groups.length === 1 && groups[0].count < 4) {
+    groups[0].spanCols = 4;
+    groups[0].innerCols = groups[0].count;
+  }
+
+  const top = validItems[0];
+  const extraCount = validItems.length > 1 ? ` 외 ${validItems.length - 1}건` : '';
+  const headline = `기상청 공식 특보 · ${top.region} ${top.title}${extraCount}`;
+  const directive = isAllClear
+    ? '관할 노면 잔류 결빙·배수 상태 확인 후 평시 복귀 검토'
+    : popupLevel >= 3
+      ? '관할 구간 제설·수방 비상대응 및 취약구간 집중 감시'
+      : '관할 구간 기상·노면 변화 감시 및 제설·수방 사전 대비';
+  const subDirective = '고령지사 감시 5개 특보구역(고령군·함양중부·거창군남부·합천군서북부·달성군남부) 공식 통보';
+  const latestAnnouncedMs = Math.max(...validItems.map(x => x.announcedAt));
+
+  return {
+    shouldPopup: true,
+    isAllClear,
+    popupLevel,
+    theme: isAllClear ? 'clear' : popupLevel >= 3 ? 'level-3' : popupLevel === 2 ? 'level-2' : 'level-1',
+    arrowSymbol: isAllClear ? '✓' : popupLevel >= 3 ? '🚨' : '⚠',
+    refTimeText: formatKstNoticeFull(latestAnnouncedMs),
+    headline,
+    directive,
+    subDirective,
+    countBadgeText: `공식 특보 통보 ${validItems.length}건 · 감시 5개 특보구역`,
+    items: validItems,
+    groups,
+    zoneOverview,
+    noticeKeys: validItems.map(x => x.noticeKey)
+  };
+}
+
 function readJsonStorage(key) {
   try {
     return JSON.parse(localStorage.getItem(key) || '{}') || {};
@@ -634,6 +845,8 @@ function injectModalStylesOnce() {
     }
     .kec-ice-modal.is-level-3 { box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68), 0 0 0 3.5px #e11d48; }
     .kec-ice-modal.is-level-2 { box-shadow: 0 28px 72px rgba(0, 0, 0, 0.62), 0 0 0 3.5px #f97316; }
+    .kec-ice-modal.is-level-1 { box-shadow: 0 28px 72px rgba(0, 0, 0, 0.62), 0 0 0 3.5px #eab308; }
+    .kec-ice-modal.is-warning-clear { box-shadow: 0 28px 72px rgba(0, 0, 0, 0.62), 0 0 0 3.5px #0d9488; }
 
     .kec-ice-head {
       display: flex;
@@ -718,6 +931,14 @@ function injectModalStylesOnce() {
       background: linear-gradient(90deg, #fff1f2 0%, #ffe4e6 100%);
       border: 1.5px solid #fda4af;
     }
+    .kec-ice-modal.is-level-1 .kec-ice-banner {
+      background: linear-gradient(90deg, #fefce8 0%, #fef9c3 100%);
+      border: 1.5px solid #fde047;
+    }
+    .kec-ice-modal.is-warning-clear .kec-ice-banner {
+      background: linear-gradient(90deg, #f0fdfa 0%, #ccfbf1 100%);
+      border: 1.5px solid #5eead4;
+    }
     .kec-ice-banner-main {
       display: flex;
       align-items: center;
@@ -743,6 +964,14 @@ function injectModalStylesOnce() {
       background: #e11d48;
       color: #ffffff;
     }
+    .kec-ice-modal.is-level-1 .kec-ice-arrow {
+      background: #ca8a04;
+      color: #ffffff;
+    }
+    .kec-ice-modal.is-warning-clear .kec-ice-arrow {
+      background: #0d9488;
+      color: #ffffff;
+    }
     .kec-ice-modal.is-level-2 .kec-ice-banner-txt strong,
     .kec-ice-modal.is-level-2 .kec-ice-banner-txt em {
       color: #c2410c;
@@ -751,6 +980,14 @@ function injectModalStylesOnce() {
     .kec-ice-modal.is-level-3 .kec-ice-banner-txt strong,
     .kec-ice-modal.is-level-3 .kec-ice-banner-txt em {
       color: #be123c;
+    }
+    .kec-ice-modal.is-level-1 .kec-ice-banner-txt strong,
+    .kec-ice-modal.is-level-1 .kec-ice-banner-txt em {
+      color: #a16207;
+    }
+    .kec-ice-modal.is-warning-clear .kec-ice-banner-txt strong,
+    .kec-ice-modal.is-warning-clear .kec-ice-banner-txt em {
+      color: #0f766e;
     }
     .kec-ice-banner-txt {
       display: flex;
@@ -983,6 +1220,8 @@ function injectModalStylesOnce() {
       border-color: #94a3b8;
     }
     .kec-ice-stn-item:focus-visible { outline: 2.5px solid #2563eb; outline-offset: 1px; }
+    .kec-ice-stn-item.lv-0 { border-left-color: #0d9488; background: #f8fafc; }
+    .kec-ice-stn-item.lv-1 { border-left-color: #eab308; background: #fefef8; }
     .kec-ice-stn-item.lv-2 { border-left-color: #f97316; }
     .kec-ice-stn-item.lv-3 { border-left-color: #e11d48; background: #fffafb; }
 
@@ -1024,6 +1263,8 @@ function injectModalStylesOnce() {
       white-space: nowrap;
       flex-shrink: 0;
     }
+    .kec-ice-lv-pill.lv-0 { background: #ccfbf1; color: #0f766e; border: 1px solid #5eead4; }
+    .kec-ice-lv-pill.lv-1 { background: #fef9c3; color: #854d0e; border: 1px solid #fde047; }
     .kec-ice-lv-pill.lv-2 { background: #ffedd5; color: #c2410c; border: 1px solid #fdba74; }
     .kec-ice-lv-pill.lv-3 { background: #ffe4e6; color: #be123c; border: 1px solid #fda4af; }
 
@@ -1338,30 +1579,101 @@ function injectModalStylesOnce() {
   document.head.appendChild(style);
 }
 
-function playIceEscalationChime(level = 2) {
+let sharedAudioCtx = null;
+let activeChimeTimers = [];
+let activeOscillators = [];
+
+export function stopAlertChime() {
+  for (const timer of activeChimeTimers) {
+    clearTimeout(timer);
+  }
+  activeChimeTimers = [];
+  for (const osc of activeOscillators) {
+    try {
+      osc.stop();
+    } catch {}
+  }
+  activeOscillators = [];
+}
+
+function playSingleChimeBurst(kind = 'warning', level = 2) {
   try {
+    if (typeof window === 'undefined') return false;
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-    const now = ctx.currentTime;
-    const notes = level >= 3
-      ? [587.33, 783.99, 987.77, 1174.66]
-      : [523.25, 659.25, 880.0];
+    if (!Ctx) return false;
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new Ctx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    const now = sharedAudioCtx.currentTime;
+    const notes = kind === 'clear'
+      ? [587.33, 783.99]
+      : level >= 3
+        ? [587.33, 783.99, 987.77, 1174.66]
+        : [523.25, 659.25, 880.0];
+    const oscType = kind !== 'clear' && level >= 3 ? 'sawtooth' : 'triangle';
     notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = level >= 3 ? 'sawtooth' : 'triangle';
+      const osc = sharedAudioCtx.createOscillator();
+      const gain = sharedAudioCtx.createGain();
+      osc.type = oscType;
       osc.frequency.setValueAtTime(freq, now + idx * 0.13);
       gain.gain.setValueAtTime(0.001, now + idx * 0.13);
       gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.13 + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.13 + 0.28);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(sharedAudioCtx.destination);
+      activeOscillators.push(osc);
+      osc.onended = () => {
+        activeOscillators = activeOscillators.filter(o => o !== osc);
+      };
       osc.start(now + idx * 0.13);
       osc.stop(now + idx * 0.13 + 0.31);
     });
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function startRepeatingAlertChime({
+  kind = 'warning',
+  level = 2,
+  repeat = true,
+  canPlay = () => true,
+  intervalMs = ALERT_CHIME_INTERVAL_MS,
+  repeatCount = ALERT_CHIME_REPEAT_COUNT
+} = {}) {
+  stopAlertChime();
+  if (!canPlay()) return { burstsScheduled: 0, offsetsMs: [] };
+  const totalBursts = repeat ? Math.max(1, repeatCount) : 1;
+  const offsetsMs = Array.from({ length: totalBursts }, (_, idx) => idx * intervalMs);
+  const played = playSingleChimeBurst(kind, level);
+  if (!played || totalBursts <= 1) {
+    return { burstsScheduled: played ? 1 : 0, offsetsMs: played ? [0] : [] };
+  }
+  for (let i = 1; i < totalBursts; i++) {
+    const timer = setTimeout(() => {
+      activeChimeTimers = activeChimeTimers.filter(t => t !== timer);
+      if (!canPlay()) {
+        stopAlertChime();
+        return;
+      }
+      playSingleChimeBurst(kind, level);
+    }, offsetsMs[i]);
+    timer?.unref?.();
+    activeChimeTimers.push(timer);
+  }
+  return { burstsScheduled: totalBursts, offsetsMs };
+}
+
+export function getActiveAlertChimeCount() {
+  return activeChimeTimers.length;
+}
+
+function playIceEscalationChime(level = 2, canPlay = () => true) {
+  startRepeatingAlertChime({ kind: 'warning', level, repeat: true, canPlay });
 }
 
 export function mountIceAlertModal({
@@ -1373,7 +1685,12 @@ export function mountIceAlertModal({
   maxExtendSec = POPUP_MAX_EXTEND_SEC
 } = {}) {
   if (typeof document === 'undefined') {
-    return { update: () => ({ activeAlertIds: [], escalatedIds: [] }), showPreview: () => {}, close: () => {} };
+    return {
+      update: () => ({ activeAlertIds: [], escalatedIds: [] }),
+      showPreview: () => {},
+      showWarningNotices: () => ({ shouldPopup: false }),
+      close: () => {}
+    };
   }
   injectModalStylesOnce();
 
@@ -1381,11 +1698,29 @@ export function mountIceAlertModal({
   let prevEscalations = {};
   let initialized = false;
   let activeEvaluation = null;
+  let activeMode = null; // 'ice' | 'warning-notice' | null
+  let activeWarningNoticeKeys = [];
+  let pendingIcePopup = null;
   let countdownTimer = null;
   let modalOpenedAtMs = 0;
   let lastBodyInteractionMs = null;
 
+  const DEFAULT_ICE_HEAD = '[알림] 고령지사 도로살얼음 위험정보';
+  const DEFAULT_WARNING_HEAD = '[특보알림] 기상청 공식 특보 통보 (대설·호우·태풍)';
   const DEFAULT_SCOPE_NOTE = '* 기상청 RWIS · 결측 시 012 분석 · 고령지사 관할 알림 · 1분 후 자동 닫힘 (제목·카드 클릭 시 닫힘/지도 포커스)';
+  const WARNING_SCOPE_NOTE = '* 기상청 공식 특보 통보문(대설·호우·태풍) · 고령지사 감시 5개 특보구역 · 1분 후 자동 닫힘 (확인·카드 클릭 시 닫힘)';
+  const ICE_LEGEND_HTML = `
+    <span><i style="background:#0ea5e9"></i>안전</span>
+    <span><i style="background:#eab308"></i>관심</span>
+    <span><i style="background:#f97316"></i>주의</span>
+    <span><i style="background:#e11d48"></i>위험</span>
+  `;
+  const WARNING_LEGEND_HTML = `
+    <span><i style="background:#e11d48"></i>경보</span>
+    <span><i style="background:#f97316"></i>주의보</span>
+    <span><i style="background:#eab308"></i>예비</span>
+    <span><i style="background:#0ea5e9"></i>해제·평시</span>
+  `;
 
   let backdrop = document.getElementById('kecIceAlertBackdrop');
   if (!backdrop) {
@@ -1473,7 +1808,7 @@ export function mountIceAlertModal({
         const capSec = String(tick.maxRemainSec % 60).padStart(2, '0');
         scopeNoteEl.textContent = `📖 읽는 중 자동 닫힘 보호 · 최초 노출 기준 최대 5분 내 닫힘 (최대 잔여 ${capMin}:${capSec})`;
       } else {
-        scopeNoteEl.textContent = DEFAULT_SCOPE_NOTE;
+        scopeNoteEl.textContent = activeMode === 'warning-notice' ? WARNING_SCOPE_NOTE : DEFAULT_SCOPE_NOTE;
       }
     }
   }
@@ -1504,9 +1839,50 @@ export function mountIceAlertModal({
     writeJsonStorage(storageKey, map);
   }
 
+  function recordWarningNoticeAck(mode = 'ack') {
+    if (!activeWarningNoticeKeys.length) return;
+    const nowMs = Date.now();
+    const map = pruneExpiredMap(readJsonStorage(WARNING_NOTICE_ACK_KEY), ACK_TTL_MS, nowMs);
+    for (const k of activeWarningNoticeKeys) {
+      map[k] = { atMs: nowMs, mode };
+    }
+    writeJsonStorage(WARNING_NOTICE_ACK_KEY, map);
+    activeWarningNoticeKeys = [];
+  }
+
+  function flushPendingIcePopupIfAny() {
+    if (!pendingIcePopup) return false;
+    const nextEv = pendingIcePopup;
+    pendingIcePopup = null;
+    const checkList = nextEv.triggeredItems?.length ? nextEv.triggeredItems : (nextEv.activeItems || []);
+    if (checkList.length) {
+      const ack = readJsonStorage(ICE_ALERT_ACK_KEY);
+      const dismiss = readJsonStorage(ICE_ALERT_DISMISS_KEY);
+      const states = readJsonStorage(ICE_ALERT_STATE_KEY);
+      const alreadyHandled = checkList.every(t => {
+        const aliases = t.ackStnIds ?? t.stnIds;
+        return isItemAcknowledged(ack, t.id, aliases, t.toLevel)
+          || isItemDismissedSameState(dismiss, t.id, aliases, t.toLevel, t.escalatedAt)
+          || coveredByFsm(t.alertSource, t.id, t.toLevel, ack, dismiss, states);
+      });
+      if (alreadyHandled) return false;
+    }
+    renderPopup(nextEv, { silent: false });
+    return true;
+  }
+
   // 사용자 직접 확인(Ack) — ICE_ALERT_ACK_KEY에 mode:'ack' 기록, 타 탭/페이지 동시 닫힘 및 중복 알림 차단
   const acknowledgeAndClose = (source = 'button') => {
     stopCountdown();
+    stopAlertChime();
+    if (activeMode === 'warning-notice') {
+      recordWarningNoticeAck('ack');
+      activeMode = null;
+      backdrop.hidden = true;
+      onAcknowledge?.({ mode: 'ack', source, kind: 'warning-notice' });
+      flushPendingIcePopupIfAny();
+      return;
+    }
     const itemsToAck = getActiveItemsForClose();
     if (itemsToAck.length) {
       const nowMs = Date.now();
@@ -1527,6 +1903,7 @@ export function mountIceAlertModal({
       }
       if (dismissChanged) writeJsonStorage(ICE_ALERT_DISMISS_KEY, dismiss);
     }
+    activeMode = null;
     backdrop.hidden = true;
     onAcknowledge?.({ mode: 'ack', source });
   };
@@ -1534,6 +1911,15 @@ export function mountIceAlertModal({
   // 1분 자동 닫힘 또는 5분 최대 유예 도달 — ICE_ALERT_ACK_KEY와 분리된 ICE_ALERT_DISMISS_KEY에 기록해 다음 폴링 재오픈 방지
   const autoCloseModal = (reason = 'auto-close') => {
     stopCountdown();
+    stopAlertChime();
+    if (activeMode === 'warning-notice') {
+      recordWarningNoticeAck(reason);
+      activeMode = null;
+      backdrop.hidden = true;
+      onAutoClose?.({ mode: reason, kind: 'warning-notice' });
+      flushPendingIcePopupIfAny();
+      return;
+    }
     const itemsToDismiss = getActiveItemsForClose();
     if (itemsToDismiss.length) {
       const nowMs = Date.now();
@@ -1544,6 +1930,7 @@ export function mountIceAlertModal({
         escalatedAt: t.escalatedAt || ''
       }));
     }
+    activeMode = null;
     backdrop.hidden = true;
     onAutoClose?.({ mode: reason });
   };
@@ -1613,7 +2000,23 @@ export function mountIceAlertModal({
 
   // 타 탭/페이지에서 직접 확인(Ack) 처리된 경고는 즉시 닫기 (storage + visibilitychange 양쪽 연동)
   function syncExternalAck() {
-    if (backdrop.hidden || !activeEvaluation) return;
+    if (backdrop.hidden) return;
+    if (activeMode === 'warning-notice') {
+      if (!activeWarningNoticeKeys.length) return;
+      const wAck = readJsonStorage(WARNING_NOTICE_ACK_KEY);
+      const nowMs = Date.now();
+      const allWarnAcked = activeWarningNoticeKeys.every(k => wAck[k] && (nowMs - Number(wAck[k].atMs || 0) <= ACK_TTL_MS));
+      if (allWarnAcked) {
+        stopCountdown();
+        stopAlertChime();
+        activeWarningNoticeKeys = [];
+        activeMode = null;
+        backdrop.hidden = true;
+        flushPendingIcePopupIfAny();
+      }
+      return;
+    }
+    if (!activeEvaluation) return;
     const checkList = activeEvaluation.triggeredItems?.length
       ? activeEvaluation.triggeredItems
       : (activeEvaluation.activeItems || []);
@@ -1629,12 +2032,14 @@ export function mountIceAlertModal({
     });
     if (allAcked) {
       stopCountdown();
+      stopAlertChime();
+      activeMode = null;
       backdrop.hidden = true;
     }
   }
 
   window.addEventListener('storage', e => {
-    if (!e.key || e.key === ICE_ALERT_ACK_KEY || e.key === ICE_ALERT_DISMISS_KEY) {
+    if (!e.key || e.key === ICE_ALERT_ACK_KEY || e.key === ICE_ALERT_DISMISS_KEY || e.key === WARNING_NOTICE_ACK_KEY) {
       syncExternalAck();
     }
   });
@@ -1714,41 +2119,88 @@ export function mountIceAlertModal({
     return box;
   }
 
-  function renderPopup(ev, { silent = false } = {}) {
-    activeEvaluation = ev;
-    modalEl.classList.toggle('is-level-3', ev.popupLevel >= 3);
-    modalEl.classList.toggle('is-level-2', ev.popupLevel === 2);
-    backdrop.querySelector('#kecIceRefTime').textContent = ev.refTimeText || '—';
-    backdrop.querySelector('#kecIceAlertHeadline').textContent = ev.headline || '';
-    backdrop.querySelector('#kecIceAlertDirective').textContent = ev.directive || '';
-    backdrop.querySelector('#kecIceAlertSub').textContent = ev.subDirective || '';
+  function buildWarningCardNode(item) {
+    const box = document.createElement('div');
+    box.className = `kec-ice-stn-item lv-${item.toLevel}`;
+    box.setAttribute('role', 'button');
+    box.setAttribute('tabindex', '0');
+    box.title = `${item.region} 특보구역 확인 및 닫기`;
+    box.addEventListener('click', () => selectItemAndClose(item));
+    box.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectItemAndClose(item);
+      }
+    });
 
-    const displayItems = ev.activeItems?.length ? ev.activeItems : (ev.triggeredItems || []);
-    const newCount = (ev.triggeredItems || []).length;
-    const corridor = ev.corridorOverview || [];
-    const totalMonitored = corridor.length || 8;
-    backdrop.querySelector('#kecIceCountBadge').textContent =
-      newCount > 0 && displayItems.length > newCount
-        ? `신규 격상 ${newCount}구간 · 현재 발효 총 ${displayItems.length}/${totalMonitored}구간`
-        : `현재 주의·위험 발효 ${displayItems.length} / 전체 ${totalMonitored}구간`;
+    const r1 = document.createElement('div');
+    r1.className = 'kec-ice-stn-row1';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'kec-ice-stn-title-wrap';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'kec-ice-stn-title';
+    titleSpan.textContent = item.region;
+    const subMeta = document.createElement('span');
+    subMeta.className = 'kec-ice-stn-submeta';
+    subMeta.textContent = `특보구역 ${item.regionCode} · 기상청 공식 통보`;
+    titleWrap.append(titleSpan, subMeta);
 
-    // 1) 상단 8개 전 구간(함양IC~옥포JC) 한눈에 보기 바 렌더링 (CSS 미디어쿼리에 레이아웃 위임)
+    const pill = document.createElement('span');
+    pill.className = `kec-ice-lv-pill lv-${item.toLevel}`;
+    const icon = item.isClear ? '✓ ' : item.toLevel >= 3 ? '🚨 ' : item.toLevel === 2 ? '⚠ ' : '🟡 ';
+    pill.textContent = `${icon}${item.title}`;
+    r1.append(titleWrap, pill);
+
+    const chips = document.createElement('div');
+    chips.className = 'kec-ice-chip-row';
+
+    const kindChip = document.createElement('span');
+    kindChip.className = 'kec-ice-chip' + (item.toLevel >= 3 ? ' is-cold' : item.toLevel === 2 ? ' is-wet' : '');
+    const kindSmall = document.createElement('small');
+    kindSmall.textContent = '특보 ';
+    kindChip.append(kindSmall, document.createTextNode(`${item.kind} (${item.level})`));
+
+    const fcChip = document.createElement('span');
+    fcChip.className = 'kec-ice-chip';
+    const fcSmall = document.createElement('small');
+    fcSmall.textContent = '발표 ';
+    fcChip.append(fcSmall, document.createTextNode(item.announcedHm));
+
+    const efChip = document.createElement('span');
+    efChip.className = 'kec-ice-chip' + (!item.isClear && item.toLevel >= 2 ? ' is-wet' : '');
+    const efSmall = document.createElement('small');
+    efSmall.textContent = '발효 ';
+    efChip.append(efSmall, document.createTextNode(item.effectiveHm));
+
+    chips.append(kindChip, fcChip, efChip);
+
+    const r3 = document.createElement('div');
+    r3.className = 'kec-ice-stn-note' + (item.toLevel >= 3 ? ' is-cold' : '');
+    r3.textContent = item.actionNote;
+
+    box.append(r1, chips, r3);
+    return box;
+  }
+
+  function renderOverviewStrip(cells, { titleText, legendHtml, cols, showHmWhen = c => c.level >= 2 }) {
     const stripSec = backdrop.querySelector('#kecIceCorridorStrip');
     const stripCells = backdrop.querySelector('#kecIceCorridorCells');
     const stripTitle = backdrop.querySelector('#kecIceCorridorTitle');
-    if (corridor.length > 0) {
+    const legendEl = backdrop.querySelector('.kec-ice-corridor-legend');
+    if (legendEl && legendHtml) legendEl.innerHTML = legendHtml;
+    if (cells.length > 0) {
       stripSec.hidden = false;
-      stripTitle.textContent = `🛣️ 고령지사 감시 ${corridor.length}개 전 구간 현황 (함양IC 95.0k → 옥포JC 176.0k)`;
+      stripTitle.textContent = titleText;
       stripCells.style.removeProperty('grid-template-columns');
-      stripCells.style.setProperty('--kec-corridor-cols', String(Math.min(8, corridor.length)));
+      stripCells.style.setProperty('--kec-corridor-cols', String(cols || Math.min(8, cells.length)));
       stripCells.replaceChildren(
-        ...corridor.map(c => {
+        ...cells.map(c => {
           const cell = document.createElement('div');
           const lvKey = c.level === null || c.level === undefined ? 'null' : String(c.level);
           cell.className = `kec-cor-cell lv-${lvKey}${c.isNew ? ' is-new' : ''}`;
           cell.setAttribute('role', 'button');
           cell.setAttribute('tabindex', '0');
-          cell.title = `${c.label} 구간으로 이동하고 알림 닫기`;
+          cell.title = `${c.label} 확인 및 닫기`;
           cell.addEventListener('click', () => selectItemAndClose(c));
           cell.addEventListener('keydown', e => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -1771,7 +2223,7 @@ export function mountIceAlertModal({
           const lvSpan = document.createElement('span');
           lvSpan.textContent = c.levelName || '안전';
           const tmSpan = document.createElement('span');
-          tmSpan.textContent = c.level >= 2 && c.escalatedHm ? c.escalatedHm : '';
+          tmSpan.textContent = showHmWhen(c) && c.escalatedHm ? c.escalatedHm : '';
           mt.append(lvSpan, tmSpan);
           cell.append(nm, mt);
           return cell;
@@ -1780,6 +2232,107 @@ export function mountIceAlertModal({
     } else {
       stripSec.hidden = true;
     }
+  }
+
+  function renderWarningNoticePopup(ev, { silent = false } = {}) {
+    activeMode = 'warning-notice';
+    activeWarningNoticeKeys = [...(ev.noticeKeys || [])];
+    modalEl.classList.toggle('is-level-3', ev.theme === 'level-3');
+    modalEl.classList.toggle('is-level-2', ev.theme === 'level-2');
+    modalEl.classList.toggle('is-level-1', ev.theme === 'level-1');
+    modalEl.classList.toggle('is-warning-clear', ev.theme === 'clear');
+
+    const headTitle = backdrop.querySelector('.kec-ice-head-left strong');
+    if (headTitle) headTitle.textContent = DEFAULT_WARNING_HEAD;
+    const arrowEl = backdrop.querySelector('.kec-ice-arrow');
+    if (arrowEl) arrowEl.textContent = ev.arrowSymbol || '⚠';
+
+    backdrop.querySelector('#kecIceRefTime').textContent = ev.refTimeText || '—';
+    backdrop.querySelector('#kecIceAlertHeadline').textContent = ev.headline || '';
+    backdrop.querySelector('#kecIceAlertDirective').textContent = ev.directive || '';
+    backdrop.querySelector('#kecIceAlertSub').textContent = ev.subDirective || '';
+    backdrop.querySelector('#kecIceCountBadge').textContent = ev.countBadgeText || '—';
+
+    renderOverviewStrip(ev.zoneOverview || [], {
+      titleText: '🧭 고령지사 감시 5개 특보구역 현황 (함양중부 · 거창군남부 · 합천군서북부 · 고령군 · 달성군남부)',
+      legendHtml: WARNING_LEGEND_HTML,
+      cols: 5,
+      showHmWhen: c => Boolean(c.isNew)
+    });
+
+    const listEl = backdrop.querySelector('#kecIceStnList');
+    listEl.replaceChildren(
+      ...(ev.groups || []).map(grp => {
+        const gBox = document.createElement('section');
+        gBox.className = `kec-ice-time-group span-${grp.spanCols} lv-${grp.maxLevel} is-new-group`;
+
+        const gHead = document.createElement('div');
+        gHead.className = 'kec-ice-group-head';
+        const tBadge = document.createElement('span');
+        tBadge.className = 'kec-ice-time-badge';
+        tBadge.textContent = `🔔 발표 시각 : ${grp.announcedFull}`;
+
+        const gTag = document.createElement('span');
+        gTag.className = 'kec-ice-group-tag';
+        gTag.textContent = `기상청 공식 통보 · ${grp.count}건`;
+        gHead.append(tBadge, gTag);
+
+        const cardsWrap = document.createElement('div');
+        cardsWrap.className = `kec-ice-group-cards cols-${grp.innerCols}`;
+        cardsWrap.append(...grp.items.map(buildWarningCardNode));
+
+        gBox.append(gHead, cardsWrap);
+        return gBox;
+      })
+    );
+
+    backdrop.hidden = false;
+    if (bodyEl && !silent) bodyEl.scrollTop = 0;
+    if (!silent) {
+      startCountdown();
+      confirmBtn?.focus({ preventScroll: true });
+      if (soundEnabled()) {
+        startRepeatingAlertChime({
+          kind: ev.isAllClear ? 'clear' : 'warning',
+          level: ev.isAllClear ? 2 : Math.max(2, ev.popupLevel || 2),
+          repeat: true,
+          canPlay: soundEnabled
+        });
+      }
+    }
+  }
+
+  function renderPopup(ev, { silent = false } = {}) {
+    activeMode = 'ice';
+    activeEvaluation = ev;
+    modalEl.classList.toggle('is-level-3', ev.popupLevel >= 3);
+    modalEl.classList.toggle('is-level-2', ev.popupLevel === 2);
+    modalEl.classList.remove('is-level-1', 'is-warning-clear');
+    const headTitle = backdrop.querySelector('.kec-ice-head-left strong');
+    if (headTitle) headTitle.textContent = DEFAULT_ICE_HEAD;
+    const arrowEl = backdrop.querySelector('.kec-ice-arrow');
+    if (arrowEl) arrowEl.textContent = '⬆';
+    backdrop.querySelector('#kecIceRefTime').textContent = ev.refTimeText || '—';
+    backdrop.querySelector('#kecIceAlertHeadline').textContent = ev.headline || '';
+    backdrop.querySelector('#kecIceAlertDirective').textContent = ev.directive || '';
+    backdrop.querySelector('#kecIceAlertSub').textContent = ev.subDirective || '';
+
+    const displayItems = ev.activeItems?.length ? ev.activeItems : (ev.triggeredItems || []);
+    const newCount = (ev.triggeredItems || []).length;
+    const corridor = ev.corridorOverview || [];
+    const totalMonitored = corridor.length || 8;
+    backdrop.querySelector('#kecIceCountBadge').textContent =
+      newCount > 0 && displayItems.length > newCount
+        ? `신규 격상 ${newCount}구간 · 현재 발효 총 ${displayItems.length}/${totalMonitored}구간`
+        : `현재 주의·위험 발효 ${displayItems.length} / 전체 ${totalMonitored}구간`;
+
+    // 1) 상단 8개 전 구간(함양IC~옥포JC) 한눈에 보기 바 렌더링 (CSS 미디어쿼리에 레이아웃 위임)
+    renderOverviewStrip(corridor, {
+      titleText: `🛣️ 고령지사 감시 ${corridor.length}개 전 구간 현황 (함양IC 95.0k → 옥포JC 176.0k)`,
+      legendHtml: ICE_LEGEND_HTML,
+      cols: Math.min(8, corridor.length || 8),
+      showHmWhen: c => c.level >= 2
+    });
 
     // 2) 격상 시각(escalatedAt) 기준 묶음 + 4칸(4열) 그리드 렌더링
     const groups = ev.escalationGroups?.length
@@ -1821,7 +2374,7 @@ export function mountIceAlertModal({
     if (!silent) {
       startCountdown();
       confirmBtn?.focus({ preventScroll: true });
-      if (soundEnabled()) playIceEscalationChime(ev.popupLevel);
+      if (soundEnabled()) playIceEscalationChime(ev.popupLevel, soundEnabled);
     }
   }
 
@@ -1849,10 +2402,14 @@ export function mountIceAlertModal({
       writeJsonStorage(ICE_ALERT_STATE_KEY, ev.nextStateMap);
 
       if (ev.shouldPopup) {
-        renderPopup(ev, { silent: false });
-      } else if (!backdrop.hidden && activeEvaluation) {
+        if (!backdrop.hidden && activeMode === 'warning-notice') {
+          pendingIcePopup = ev;
+        } else {
+          renderPopup(ev, { silent: false });
+        }
+      } else if (!backdrop.hidden && activeMode === 'ice' && activeEvaluation) {
         syncExternalAck();
-        if (!backdrop.hidden && roadStations?.length) {
+        if (!backdrop.hidden && activeMode === 'ice' && roadStations?.length) {
           const curList = activeEvaluation.activeItems?.length
             ? activeEvaluation.activeItems
             : (activeEvaluation.triggeredItems || []);
@@ -1878,6 +2435,16 @@ export function mountIceAlertModal({
           }
         }
       }
+      return ev;
+    },
+    showWarningNotices(notices = [], { warningsPayload = null, skipAckFilter = false } = {}) {
+      const ackMap = readJsonStorage(WARNING_NOTICE_ACK_KEY);
+      const ev = evaluateWarningNoticeModal(notices, { warningsPayload, ackMap, skipAckFilter });
+      if (!ev.shouldPopup) return ev;
+      if (!backdrop.hidden && activeMode === 'ice' && activeEvaluation) {
+        pendingIcePopup = activeEvaluation;
+      }
+      renderWarningNoticePopup(ev, { silent: false });
       return ev;
     },
     showPreview(ev) {

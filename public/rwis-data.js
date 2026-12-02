@@ -652,7 +652,9 @@ function formatHmKst(msOrIso) {
 export function hasCompleteWarningCoverage(warningsPayload) {
   if (warningsPayload?.warningsConfirmed !== true || warningsPayload.stale) return false;
   const items = Object.values(warningsPayload.items || {});
-  return WATCH_WARNING_REGIONS.every(region => items.some(item => item?.name === region.name && Array.isArray(item.warnings)));
+  return WATCH_WARNING_REGIONS.every(region => items.some(item =>
+    (item?.name === region.name || item?.name === region.countyName) && Array.isArray(item.warnings)
+  ));
 }
 
 export function extractRegionWarningsMap(warningsPayload) {
@@ -663,7 +665,9 @@ export function extractRegionWarningsMap(warningsPayload) {
   for (const item of Object.values(warningsPayload.items)) {
     if (!item) continue;
     const name = String(item.name || '').trim();
-    const matched = WATCH_WARNING_REGIONS.find(r => r.name === name || name.includes(r.shortName));
+    const matched = WATCH_WARNING_REGIONS.find(r =>
+      r.name === name || r.countyName === name || (r.shortName && name.includes(r.shortName))
+    );
     if (matched) {
       map.set(matched.name, Array.isArray(item.warnings) ? item.warnings : []);
     }

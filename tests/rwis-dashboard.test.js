@@ -266,35 +266,35 @@ test('특이사항 속보: 5개 지역 특보 묶음 규칙(1개=1장, 2개=각�
     return { ok: true, warningsConfirmed: true, items };
   };
 
-  // 1) 5개 지역 중 1개 지역만 특보 → 1장 단독 카드
-  const c1 = buildSpecialBulletinCards({ warningsPayload: makeWarnPayload(['함양군']), nowMs });
+  // 1) 5개 특보구역 중 1개 구역만 특보 → 1장 단독 카드
+  const c1 = buildSpecialBulletinCards({ warningsPayload: makeWarnPayload(['함양중부']), nowMs });
   assert.equal(c1.length, 1);
   assert.equal(c1[0].badge, '6h 특보 발표');
-  assert.ok(c1[0].title.includes('함양군'));
+  assert.ok(c1[0].title.includes('함양중부'));
 
-  // 2) 5개 지역 중 2개 지역 특보 → 각각 1장씩 총 2장 카드
-  const c2 = buildSpecialBulletinCards({ warningsPayload: makeWarnPayload(['함양군', '거창군']), nowMs });
+  // 2) 5개 특보구역 중 2개 구역 특보 → 각각 1장씩 총 2장 카드
+  const c2 = buildSpecialBulletinCards({ warningsPayload: makeWarnPayload(['함양중부', '거창군남부']), nowMs });
   assert.equal(c2.length, 2);
-  assert.ok(c2[0].title.includes('함양군'));
-  assert.ok(c2[1].title.includes('거창군'));
+  assert.ok(c2[0].title.includes('함양중부'));
+  assert.ok(c2[1].title.includes('거창군남부'));
 
-  // 3) 5개 지역 중 3개 지역 특보 → 1장의 묶음 카드
-  const c3 = buildSpecialBulletinCards({ warningsPayload: makeWarnPayload(['함양군', '거창군', '합천군']), nowMs });
+  // 3) 5개 특보구역 중 3개 구역 특보 → 1장의 묶음 카드
+  const c3 = buildSpecialBulletinCards({ warningsPayload: makeWarnPayload(['함양중부', '거창군남부', '합천군서북부']), nowMs });
   assert.equal(c3.length, 1);
   assert.equal(c3[0].count, 3);
   assert.ok(c3[0].title.includes('3개 지역'));
-  assert.ok(c3[0].detail.includes('함양·거창·합천'));
+  assert.ok(c3[0].detail.includes('함양중부·거창군남부·합천군서북부'));
 
-  // 4) 5개 전 지역 특보 → 전 구간 5개 지역 1장 묶음 카드
+  // 4) 5개 전 특보구역 특보 → 전 구간 5개 지역 1장 묶음 카드
   const c5 = buildSpecialBulletinCards({
-    warningsPayload: makeWarnPayload(['함양군', '거창군', '합천군', '고령군', '달성군']),
+    warningsPayload: makeWarnPayload(['함양중부', '거창군남부', '합천군서북부', '고령군', '달성군남부']),
     nowMs
   });
   assert.equal(c5.length, 1);
   assert.ok(c5[0].title.includes('전 구간 5개 지역'));
 
-  // 5) 특보 해제 감지: 2개 지역 발효 → 해제 시 각각 2장 해제 카드, 6시간 초과 시 자동 만료
-  let hist = updateWarningHistory(null, makeWarnPayload(['함양군', '거창군']), nowMs);
+  // 5) 특보 해제 감지: 2개 구역 발효 → 해제 시 각각 2장 해제 카드, 6시간 초과 시 자동 만료
+  let hist = updateWarningHistory(null, makeWarnPayload(['함양중부', '거창군남부']), nowMs);
   hist = updateWarningHistory(hist, makeWarnPayload([]), nowMs + 30 * 60 * 1000);
   const lifted2 = buildSpecialBulletinCards({
     warningsPayload: makeWarnPayload([]),

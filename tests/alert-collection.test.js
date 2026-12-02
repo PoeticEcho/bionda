@@ -40,7 +40,7 @@ test('특보 원천은 정상 0건과 오류·잘린 응답을 구별한다', as
   const current = await (await worker.fetch(new Request(url), env)).json();
   assert.equal(current.warningsConfirmed, true);
   const history = updateWarningHistory(null, current, now);
-  assert.equal(history.activeByRegion['함양군'][0].title, '호우경보');
+  assert.equal(history.activeByRegion['함양중부'][0].title, '호우경보');
 
   globalThis.fetch.mock.mockImplementation(async () => new Response(malformed));
   const stale = await (await worker.fetch(new Request(url), env)).json();
@@ -259,13 +259,18 @@ test('공식 통보는 지역·종류별로 격상과 다른 특보의 해제, �
     makeRow('L1083210', 'S', '3', '2'),
     makeRow('L1083210', 'S', '2', '4'),
     makeRow('L1083210', 'R', '2', '3'),
-    makeRow('L1083310', 'T', '1', '3'),
-    makeRow('L1083420', 'R', '2', '3', '3'),
+    makeRow('L1083320', 'T', '1', '3'),
+    makeRow('L1083310', 'T', '2', '1'),
+    makeRow('L1083220', 'S', '2', '1'),
+    makeRow('L1083430', 'R', '3', '1'),
+    makeRow('L1140210', 'R', '2', '1'),
+    makeRow('L1083410', 'R', '2', '3', '3'),
     makeRow('L1010100', 'R', '2', '3')
   ];
   const raw = head + rows.join('\n') + '\n#7777END';
   const notices = parseWarningNotices(raw);
   assert.equal(notices.length, 4);
+  assert.deepEqual(notices.map(n => n.region), ['함양중부', '함양중부', '함양중부', '거창군남부']);
   assert.equal(notices[0].previousLevel, '주의보');
   let now = Date.parse('2026-12-02T14:02:00+09:00');
   assert.deepEqual(notices.map(value => warningNoticeTitle(value, now)),
@@ -294,4 +299,116 @@ test('공식 통보는 지역·종류별로 격상과 다른 특보의 해제, �
   assert.equal(delayed.status, 'failed');
   assert.equal(delayed.lastReceivedAt, complete.lastReceivedAt);
   assert.deepEqual(delayed.events, complete.events);
+});
+
+test('관할 5개 특보구역 정밀 매칭, 살얼음상황판 중앙 알림판 카드 변환, 10초 반복 알림음 제어를 검증한다', async () => {
+  const { WATCH_WARNING_REGIONS, matchWatchedWarningZone } = await import('../public/rwis-scope.js');
+  const { warningMatchesPlace } = require('../lib/bionda-core');
+  const {
+    ALERT_CHIME_INTERVAL_MS,
+    ALERT_CHIME_REPEAT_COUNT,
+    evaluateWarningNoticeModal,
+    startRepeatingAlertChime,
+    stopAlertChime,
+    getActiveAlertChimeCount
+  } = await import('../public/ice-alert-modal.js');
+
+  assert.deepEqual(
+    WATCH_WARNING_REGIONS.map(z => z.name),
+    ['함양중부', '거창군남부', '합천군서북부', '고령군', '달성군남부']
+  );
+
+  // 5개 감시 특보구역은 정확히 매칭되고, 인접 비관할 세부 특보구역은 제외된다.
+  for (const [regId, regKo, expected] of [
+    ['L1070800', '고령군', '고령군'],
+    ['L1083210', '함양중부', '함양중부'],
+    ['L1083320', '거창군남부', '거창군남부'],
+    ['L1083410', '합천군서북부', '합천군서북부'],
+    ['L1140220', '달성군남부', '달성군남부'],
+    ['L1083220', '함양서북부', null],
+    ['L1083310', '거창군북부', null],
+    ['L1083420', '합천군중부', null],
+    ['L1083430', '합천군남부', null],
+    ['L1140210', '달성군북부', null]
+  ]) {
+    const m = matchWatchedWarningZone({ regId, regKo, regUpKo: regKo.slice(0, 3) });
+    assert.equal(m?.name ?? null, expected, `${regId} ${regKo}`);
+  }
+
+  // warningMatchesPlace도 명시적 세부 특보구역 간 오매칭을 차단한다.
+  assert.equal(warningMatchesPlace({ regKo: '거창군남부', regUpKo: '거창군' }, '거창군남부', 35.644, 127.910, new Map()), true);
+  assert.equal(warningMatchesPlace({ regKo: '거창군북부', regUpKo: '거창군' }, '거창군남부', 35.644, 127.910, new Map([['거창군북부', ['35.0,127.0 36.0,127.0 36.0,129.0 35.0,129.0']]])), false);
+  assert.equal(warningMatchesPlace({ regKo: '달성군북부', regUpKo: '달성군' }, '대구 달성군남부', 35.697, 128.447, new Map()), false);
+  assert.equal(warningMatchesPlace({ regKo: '달성군남부', regUpKo: '달성군' }, '대구 달성군남부', 35.697, 128.447, new Map()), true);
+
+  // 살얼음상황판 중앙 알림판 카드 평가 (격상 + 해제 혼합 & 전체 해제 테마 & 기확인 Ack 제외)
+  const nowMs = Date.parse('2026-12-02T16:10:00+09:00');
+  const sampleNotices = [
+    { key: 'k1', regionCode: 'L1083210', region: '함양중부', kind: '대설', level: '경보', action: '대치', previousLevel: '주의보', announcedAt: nowMs, effectiveAt: nowMs + 600000 },
+    { key: 'k2', regionCode: 'L1070800', region: '고령군', kind: '호우', level: '주의보', action: '해제', announcedAt: nowMs, effectiveAt: nowMs },
+    { key: 'ignored', regionCode: 'L1083310', region: '거창군북부', kind: '대설', level: '경보', action: '발표', announcedAt: nowMs, effectiveAt: nowMs }
+  ];
+  const modalEv = evaluateWarningNoticeModal(sampleNotices, { nowMs });
+  assert.equal(modalEv.shouldPopup, true);
+  assert.equal(modalEv.theme, 'level-3');
+  assert.equal(modalEv.items.length, 2);
+  assert.equal(modalEv.zoneOverview.length, 5);
+  assert.deepEqual(modalEv.items.map(x => x.region), ['함양중부', '고령군']);
+  assert.equal(modalEv.zoneOverview.find(z => z.label === '함양중부').levelName, '대설경보');
+  assert.equal(modalEv.zoneOverview.find(z => z.label === '고령군').levelName, '호우해제');
+
+  const clearOnlyEv = evaluateWarningNoticeModal([sampleNotices[1]], { nowMs });
+  assert.equal(clearOnlyEv.shouldPopup, true);
+  assert.equal(clearOnlyEv.isAllClear, true);
+  assert.equal(clearOnlyEv.theme, 'clear');
+
+  const ackedEv = evaluateWarningNoticeModal(sampleNotices, {
+    nowMs,
+    ackMap: { k1: { atMs: nowMs - 1000 }, k2: { atMs: nowMs - 1000 } }
+  });
+  assert.equal(ackedEv.shouldPopup, false);
+
+  // 약 10초 반복 알림음 스케줄(2.2초 간격 × 5회 = 0~8.8초) 및 즉시 중지 검증
+  const prevWindow = globalThis.window;
+  let createdOscCount = 0;
+  globalThis.window = {
+    AudioContext: class MockAudioContext {
+      constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
+      createOscillator() {
+        createdOscCount++;
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime() {} },
+          connect() {},
+          start() {},
+          stop() {}
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect() {}
+        };
+      }
+    }
+  };
+  try {
+    const rep = startRepeatingAlertChime({ kind: 'warning', level: 3, repeat: true });
+    assert.equal(rep.burstsScheduled, ALERT_CHIME_REPEAT_COUNT);
+    assert.deepEqual(rep.offsetsMs, [0, 2200, 4400, 6600, 8800]);
+    assert.equal(ALERT_CHIME_INTERVAL_MS * (ALERT_CHIME_REPEAT_COUNT - 1), 8800);
+    assert.equal(getActiveAlertChimeCount(), 4);
+    assert.ok(createdOscCount >= 4);
+    stopAlertChime();
+    assert.equal(getActiveAlertChimeCount(), 0);
+
+    const single = startRepeatingAlertChime({ kind: 'warning', level: 2, repeat: false });
+    assert.equal(single.burstsScheduled, 1);
+    assert.equal(getActiveAlertChimeCount(), 0);
+    stopAlertChime();
+  } finally {
+    stopAlertChime();
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
 });
