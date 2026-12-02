@@ -381,7 +381,7 @@ function zoneCardObservation(suffix, stations) {
   };
 }
 
-export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadRisk = null, shortTerm13 = null } = {}) {
+export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadRisk = null, shortTerm13 = null, collectedZones = null } = {}) {
   const stnById = new Map();
   let corridorPresentCount = 0;
   for (const s of roadStations || []) {
@@ -523,10 +523,24 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
       if (r.firstOverlap) fcstHasOverlap = true;
     }
 
+    const collected = collectedZones?.[zone.suffix];
     return {
       ...zone,
       county: mapInfo.county,
-      fsm: {
+      fsm: collected ? {
+        E: collected.E ?? 0,
+        S: collected.S ?? 0,
+        max: collected.level ?? 0,
+        rawE: collected.E,
+        rawS: collected.S,
+        rawMax: collected.level,
+        liveLevel: collected.source === 'FSM' ? collected.level : null,
+        analysisLevel: collected.source === 'FRG' ? collected.level : null,
+        mergedFrom: collected.source === 'FRG' ? 'FRG' : null,
+        statusLabel: collected.level === null ? '정보 없음' : LEVEL_NAME[collected.level],
+        missing: collected.level === null,
+        hasLive: collected.source === 'FSM'
+      } : {
         E: levelFsmE,
         S: levelFsmS,
         max: Math.max(levelFsmE, levelFsmS),
