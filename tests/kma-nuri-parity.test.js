@@ -246,7 +246,7 @@ test('날씨누리 시간별 표의 6시간 초단기와 이후 단기예보를 
   const next = Array.from({ length: 24 }, (_, i) => makeItem((i + 1) % 24));
   const days = [{ date: '2026-12-02', items }, { date: '2026-12-03', items: next }];
   const calls = [];
-  const get = (mixed = false) => async url => {
+  const get = (mixed = false, forecastDays = days) => async url => {
     const code = url.searchParams.get('code');
     calls.push(code);
     const release = mixed && code === '4887035000' ? '14:10' : '14:00';
@@ -254,7 +254,7 @@ test('날씨누리 시간별 표의 6시간 초단기와 이후 단기예보를 
       초단기예보(현재부터 +6시간까지): <b>12.02.(수) ${release}</b>
       단기예보(현재부터 +<span>3</span>일까지): <b>12.02.(수) 14:00</b>
       const dongCode = "${code}";
-      const rawDailyItems = ${JSON.stringify(days)};
+      const rawDailyItems = ${JSON.stringify(forecastDays)};
     `);
   };
 
@@ -276,4 +276,13 @@ test('날씨누리 시간별 표의 6시간 초단기와 이후 단기예보를 
   assert.equal(fallback.sources.status, 'stale-preserved');
   assert.equal(fallback.sources.servedFromLastGood, true);
   assert.equal(await core.collectWeatherNuriShortTerm12({ now, fetchImpl: get(true) }), null);
+
+  const shiftedDays = [{ ...days[0], items: items.slice(1) }, days[1]];
+  const shifted = await core.collectWeatherNuriShortTerm12({
+    now: Date.parse('2026-12-02T14:35:00+09:00'),
+    fetchImpl: get(false, shiftedDays)
+  });
+  const shiftedJigok = shifted.regions.find(row => row.id === 'jigok');
+  assert.equal(shiftedJigok.windowStart, '2026-12-02T16:00:00+09:00');
+  assert.deepEqual(shiftedJigok.hours.slice(0, 6).map(row => row.source), [...Array(5).fill('초단기예보'), '단기예보']);
 });
