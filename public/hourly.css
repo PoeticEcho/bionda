@@ -1,6 +1,7 @@
 /* 관심 읍면동 1시간 단기예보 상황판 전용 스타일 (styles.css 라이트/다크 토큰과 완전 통합) */
 :root {
-  --hr-label: 180px;
+  --hr-label: 118px;
+  --hr-aws: 62px;
   --hr-sum: 140px;
   --hr-cols: 24;
   --hr-min-col: 58px;
@@ -8,7 +9,7 @@
   --hr-head-bg: #eef4f3;
   --hr-head-ink: #0b2427;
   --hr-cell-border: #d7e3df;
-  --hr-sticky-shadow: 4px 0 8px rgba(16, 60, 62, 0.05);
+  --hr-sticky-shadow: 4px 0 8px rgba(16, 60, 62, 0.08);
 }
 
 body.dark-mode {
@@ -280,13 +281,13 @@ body.dark-mode .hr-tbtn.active {
   box-shadow: 0 2px 8px rgba(16, 46, 48, 0.05);
 }
 .hr-scroll {
-  scroll-padding-inline-start: calc(var(--hr-label) + var(--hr-sum));
+  scroll-padding-inline-start: var(--hr-label);
   overflow-x: auto;
   max-width: 100%;
 }
 .hr-scroller {
   width: 100%;
-  min-width: calc(var(--hr-label) + var(--hr-sum) + var(--hr-cols) * var(--hr-min-col));
+  min-width: calc(var(--hr-label) + var(--hr-aws) + var(--hr-sum) + var(--hr-cols) * var(--hr-min-col));
 }
 body:not(.dark-mode) .kma-snow g,
 body:not(.dark-mode) .kma-sleet g {
@@ -302,7 +303,7 @@ body:not(.dark-mode) .kma-sleet g {
 .hr-headrow,
 .hr-datarow {
   display: grid;
-  grid-template-columns: var(--hr-label) var(--hr-sum) repeat(var(--hr-cols), minmax(var(--hr-min-col), 1fr));
+  grid-template-columns: var(--hr-label) var(--hr-aws) var(--hr-sum) repeat(var(--hr-cols), minmax(var(--hr-min-col), 1fr));
   align-items: stretch;
 }
 .hr-headrow {
@@ -328,17 +329,31 @@ body:not(.dark-mode) .kma-sleet g {
 }
 .hr-th-name {
   align-items: flex-start;
-  padding-left: 11px;
+  padding-left: 10px;
   position: sticky;
   left: 0;
-  z-index: 8;
+  z-index: 10;
   background: var(--hr-head-bg);
+  border-right: 1px solid transparent;
+  transition: box-shadow 0.14s ease, border-color 0.14s ease;
+}
+.hr-th-name small {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-top: 1px;
+}
+.hr-th-aws {
+  padding: 0;
+  background: var(--hr-head-bg);
+  border-right: 1px solid var(--hr-cell-border);
 }
 .hr-th-sum {
-  position: sticky;
-  left: var(--hr-label);
-  z-index: 8;
   background: var(--hr-head-bg);
+}
+.hr-scroll.is-scrolled-x .hr-th-name,
+.hr-scroll.is-scrolled-x .hr-namecol {
+  border-right-color: var(--hr-cell-border);
   box-shadow: var(--hr-sticky-shadow);
 }
 .hr-hour small {
@@ -390,14 +405,24 @@ body.dark-mode .hr-datarow.groupstart {
 .hr-namecol {
   position: sticky;
   left: 0;
-  z-index: 4;
-  background: inherit;
+  z-index: 6;
+  background-color: var(--card-bg);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-right: 1px solid var(--hr-cell-border);
+  gap: 7px;
+  padding: 4px 6px 4px 8px;
+  border-right: 1px solid transparent;
   min-width: 0;
+  transition: background-color 0.12s, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+.hr-datarow:nth-child(even) .hr-namecol {
+  background-color: var(--hr-surface-alt);
+}
+.hr-datarow:hover .hr-namecol {
+  background-color: #e6f3ef;
+}
+body.dark-mode .hr-datarow:hover .hr-namecol {
+  background-color: #1b363a;
 }
 .hr-groupbar {
   width: 4px;
@@ -422,6 +447,29 @@ body.dark-mode .hr-datarow.groupstart {
   color: var(--muted);
   white-space: nowrap;
 }
+.hr-awscol {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+  padding: 4px 7px 4px 2px;
+  border-right: 1px solid var(--hr-cell-border);
+  min-width: 0;
+}
+.hr-aws-spacer {
+  font-size: 12.5px;
+  line-height: 1.4;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.hr-aws-slot {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  min-height: 1em;
+}
 .forecast-aws-temp,
 .forecast-aws-rain {
   color: #075985;
@@ -432,17 +480,14 @@ body.dark-mode :is(.forecast-aws-temp, .forecast-aws-rain) {
 }
 
 .hr-sumcol {
-  position: sticky;
-  left: var(--hr-label);
-  z-index: 4;
-  background: inherit;
-  box-shadow: var(--hr-sticky-shadow);
   display: flex;
   flex-direction: column;
   justify-content: center;
   padding: 3px 7px;
   border-right: 1px solid var(--hr-cell-border);
   gap: 1px;
+  min-width: 0;
+  overflow: hidden;
 }
 .hr-sum-top {
   display: flex;
@@ -485,6 +530,12 @@ body.dark-mode .hr-sum-overlap { color: #fca5a5; }
 body.dark-mode .hr-sum-missing { color: #fbbf24; }
 .hr-datarow.is-missing-row {
   background-color: rgba(245, 158, 11, 0.04);
+}
+.hr-datarow.is-missing-row .hr-namecol {
+  background-color: #fffcf5;
+}
+body.dark-mode .hr-datarow.is-missing-row .hr-namecol {
+  background-color: #151f30;
 }
 .hr-cell.is-missing {
   background-color: rgba(148, 163, 184, 0.07);
@@ -609,12 +660,14 @@ body.dark-mode .hr-cell.flash-overlap::after {
 .hr-cell.flash-freezing { animation: hrFlashFreezing 1.55s cubic-bezier(0.22, 1, 0.36, 1); }
 .hr-cell.flash-overlap { animation: hrFlashOverlap 1.55s cubic-bezier(0.22, 1, 0.36, 1); }
 .hr-datarow.flash-row .hr-namecol,
-.hr-datarow:nth-child(even).flash-row .hr-namecol {
+.hr-datarow:nth-child(even).flash-row .hr-namecol,
+.hr-datarow.flash-row .hr-awscol {
   background-color: #e6f4fc;
   transition: background-color 0.24s ease;
 }
 body.dark-mode .hr-datarow.flash-row .hr-namecol,
-body.dark-mode .hr-datarow:nth-child(even).flash-row .hr-namecol {
+body.dark-mode .hr-datarow:nth-child(even).flash-row .hr-namecol,
+body.dark-mode .hr-datarow.flash-row .hr-awscol {
   background-color: #173a48;
 }
 
@@ -916,49 +969,33 @@ body.dark-mode .hr-link-btn.is-primary {
   .hr-c2 {
     font-size: clamp(10px, calc(7.6px + 0.26vh), 11.5px);
   }
-  .hr-geo-main { font-size: 13px; }
+  .hr-geo-main,
+  .hr-aws-spacer { font-size: 13px; }
   .hr-sum-top { font-size: 11px; }
   .hr-sum-bot { font-size: 10.5px; }
 }
 
 @media (max-width: 900px) {
-  .hr-scroll { scroll-padding-inline-start: var(--hr-label); }
   .hr-hint { display: none; }
-  /* 모바일·태블릿 가로 스크롤 시 '대상 지역' 열만 좌측 고정하고 '시작·요약'은 함께 스크롤해 시간표 가독 공간 극대화 */
-  .hr-th-sum,
-  .hr-sumcol {
-    position: static;
-    left: auto;
-    z-index: 1;
-    box-shadow: none;
-  }
-  .hr-th-name {
-    z-index: 12;
-    box-shadow: var(--hr-sticky-shadow);
-  }
-  .hr-namecol {
-    z-index: 8;
-    background-color: var(--card-bg);
-    box-shadow: var(--hr-sticky-shadow);
-  }
-  .hr-datarow:nth-child(even) .hr-namecol {
-    background-color: var(--hr-surface-alt);
-  }
 }
 
 @media (max-width: 640px) {
   :root {
-    --hr-label: 170px;
-    --hr-sum: 84px;
+    --hr-label: 108px;
+    --hr-aws: 58px;
+    --hr-sum: 104px;
     --hr-min-col: 58px;
   }
   .hourly-wrap { padding: 6px 8px 34px; }
   .hr-subhead { gap: 4px; margin-bottom: 8px; }
   .hr-title { font-size: 15.5px; }
   .hr-toolbar { padding: 7px 9px; gap: 6px; }
-  .hr-geo-main { font-size: 11px; }
-  .hr-namecol { gap: 5px; padding-inline: 5px; }
-  .hr-geo-sub { font-size: 10.5px; gap: 4px; }
+  .hr-geo-main,
+  .hr-aws-spacer { font-size: 11.5px; }
+  .hr-namecol { gap: 5px; padding-inline: 6px 4px; }
+  .hr-geo-sub,
+  .hr-aws-slot { font-size: 10.5px; gap: 4px; }
+  .hr-awscol { padding-inline: 2px 5px; }
   .hr-sumcol { padding: 3px 5px; }
   .hr-sum-top, .hr-sum-bot { font-size: 9px; }
   .hr-modal-boxes { grid-template-columns: repeat(2, minmax(0, 1fr)); }

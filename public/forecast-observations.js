@@ -42,15 +42,19 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[c]);
 
-export function renderForecastObservation(region, obs, { tempClass = '', rainClass = '' } = {}) {
+export function renderForecastAwsRain(obs, { rainClass = '' } = {}) {
+  const rain = obs?.obsDayRainMm;
+  if (!Number.isFinite(rain) || rain < 0.1) return '';
+  const source = escapeHtml(formatAwsSource(obs));
+  return `<span class="forecast-aws-rain ${rainClass}" title="일누적 강수량 · ${source}" aria-label="일누적 강수량 ${rain.toFixed(1)} mm">💧${rain.toFixed(1)}mm</span>`;
+}
+
+export function renderForecastObservation(region, obs, { tempClass = '', rainClass = '', includeRain = true } = {}) {
   const area = forecastArea(region);
   const hasTemp = Number.isFinite(obs?.obsTemp);
   const source = escapeHtml(formatAwsSource(obs));
   const temperature = hasTemp ? `${obs.obsTemp.toFixed(1)}°` : '—';
-  const rain = obs?.obsDayRainMm;
-  const rainHtml = Number.isFinite(rain) && rain >= 0.1
-    ? `<span class="forecast-aws-rain ${rainClass}" title="일누적 강수량 · ${source}" aria-label="일누적 강수량 ${rain.toFixed(1)} mm">💧${rain.toFixed(1)}mm</span>`
-    : '';
+  const rainHtml = includeRain ? renderForecastAwsRain(obs, { rainClass }) : '';
   return `<span>${escapeHtml(area.label)}</span><span class="forecast-aws-temp ${tempClass}" title="${hasTemp ? source : '기상청 AWS 최신 기온 관측값 없음'}">현재 ${temperature}</span>${rainHtml}`;
 }
 
@@ -93,7 +97,7 @@ async function fetchIfDue(scope) {
       const payload = await response.json();
       if (payload?.ok && payload.kind === 'aws-observations' && Array.isArray(payload.regions)) {
         incoming = payload.regions;
-        if (!payload.servedFromLastGood && incoming.some(row => freshAwsObservation(row))) nextCheckMs = REFRESH_MS;
+        if (incoming.some(row => freshAwsObservation(row))) nextCheckMs = REFRESH_MS;
       }
     }
   } catch {}

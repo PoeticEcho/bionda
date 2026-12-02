@@ -17,7 +17,7 @@ import {
 import { mountNetHealthMonitor, reportApiSuccess, reportApiFailure } from './net-health.js';
 import { mountTvGuard } from './tv-guard.js';
 import {
-  SHORT13_ROUTE_ORDER, forecastArea, freshAwsObservation, renderForecastObservation, watchAwsObservations
+  SHORT13_ROUTE_ORDER, forecastArea, freshAwsObservation, renderForecastAwsRain, renderForecastObservation, watchAwsObservations
 } from './forecast-observations.js';
 
 const SETTINGS_KEY = 'weather-watch:settings:v2';
@@ -376,12 +376,25 @@ function renderHourlyObservation(region) {
   return renderForecastObservation(region, freshAwsObservation(state.awsByRegion.get(region.id)));
 }
 
+function renderHourlyRegionSub(region) {
+  return renderForecastObservation(region, freshAwsObservation(state.awsByRegion.get(region.id)), { includeRain: false });
+}
+
+function renderHourlyAwsSlot(region) {
+  const rainHtml = renderForecastAwsRain(freshAwsObservation(state.awsByRegion.get(region.id)));
+  return `<span class="hr-aws-spacer" aria-hidden="true">&nbsp;</span><span class="hr-aws-slot">${rainHtml}</span>`;
+}
+
 function updateHourlyObservations(rows) {
   state.awsByRegion = rows;
   const regions = new Map((state.payload?.regions || []).map(region => [region.id, region]));
   for (const row of $('sheet').querySelectorAll('[data-region-id]')) {
     const region = regions.get(row.dataset.regionId);
-    if (region) row.querySelector('.hr-geo-sub').innerHTML = renderHourlyObservation(region);
+    if (!region) continue;
+    const subEl = row.querySelector('.hr-geo-sub');
+    if (subEl) subEl.innerHTML = renderHourlyRegionSub(region);
+    const awsEl = row.querySelector('.hr-awscol');
+    if (awsEl) awsEl.innerHTML = renderHourlyAwsSlot(region);
   }
   const selected = regions.get(state.selectedRegionId);
   if (selected && $('detailDialog').open) $('dSubTag').innerHTML = renderHourlyObservation(selected);
@@ -412,7 +425,8 @@ function renderSheet() {
 
   // Header Row
   let html = '<div class="hr-headrow">';
-  html += `<div class="hr-th hr-th-name">${state.sort === 'route' ? '대상 지역 (서→동 순)' : '대상 지역 (권역별)'}</div>`;
+  html += `<div class="hr-th hr-th-name"><span>대상 지역</span><small>${state.sort === 'route' ? '서→동 순' : '권역별'}</small></div>`;
+  html += '<div class="hr-th hr-th-aws" aria-hidden="true"></div>';
   html += `<div class="hr-th hr-th-sum">시작·요약 (${state.range === 'tomorrow' ? '내일' : state.range + 'h'})</div>`;
 
   const nowHst = new Date(Date.now() + 9 * 3600000).getUTCHours();
@@ -461,7 +475,8 @@ function renderSheet() {
     }
 
     html += `<div class="hr-datarow ${isGroupStart ? 'groupstart' : ''} ${allMissing ? 'is-missing-row' : ''}" tabindex="0" role="button" data-region-id="${esc(r.id)}" aria-label="${esc(r.county)} ${esc(r.name)} 1시간 상세예보 보기">`;
-    html += `<div class="hr-namecol"><span class="hr-groupbar" style="background:${forecastArea(r).color}"></span><div class="hr-geo"><div class="hr-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="hr-geo-sub">${renderHourlyObservation(r)}</div></div></div>`;
+    html += `<div class="hr-namecol"><span class="hr-groupbar" style="background:${forecastArea(r).color}"></span><div class="hr-geo"><div class="hr-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="hr-geo-sub">${renderHourlyRegionSub(r)}</div></div></div>`;
+    html += `<div class="hr-awscol">${renderHourlyAwsSlot(r)}</div>`;
     html += `<div class="hr-sumcol"><div class="hr-sum-top">${sumTopHtml}</div><div class="hr-sum-bot">${sumBotHtml}</div></div>`;
 
     for (let j = 0; j < headerHours.length; j++) {
@@ -504,6 +519,8 @@ function renderSheet() {
   }
 
   sheet.innerHTML = html;
+  const hrScroll = sheet.closest('.hr-scroll');
+  if (hrScroll) hrScroll.classList.toggle('is-scrolled-x', hrScroll.scrollLeft > 2);
 
   sheet.querySelectorAll('.hr-datarow').forEach(el => {
     const open = () => openRegionDetail(el.dataset.regionId);
@@ -1383,6 +1400,13 @@ function bindEvents() {
     apiDlg.close();
     fetchShortTerm12Data(true);
   });
+
+  const hrScroll = document.querySelector('.hr-scroll');
+  if (hrScroll) {
+    hrScroll.addEventListener('scroll', () => {
+      hrScroll.classList.toggle('is-scrolled-x', hrScroll.scrollLeft > 2);
+    }, { passive: true });
+  }
 
   // 1) 매 정시(시간축 즉시 시프트), 단기 발표 직후(+11분20초), 초단기 발표 직후(:36분15초) 스케줄링
   scheduleTopOfHourRefresh();

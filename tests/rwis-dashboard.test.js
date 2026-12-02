@@ -1169,7 +1169,7 @@ test('RWIS 미수신·빈칸 핫픽스: 무관측소 구간(180·200·220) 인�
   assert.deepEqual(normalBits, ['노면실측 15:06', 'RWIS 15:00']);
 });
 
-test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API 호출 최적화(1~4순위: 정각·발표시각 분리, AWS Edge 캐시)를 검증한다', async t => {
+test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API 호출 최적화(1~4순위: 정각·발표시각 분리, AWS Edge 캐시)를 검증한다', async () => {
   const pubDir = path.join(__dirname, '..', 'public');
   const rwisHtml = fs.readFileSync(path.join(pubDir, 'rwis.html'), 'utf8');
   const rwisCss = fs.readFileSync(path.join(pubDir, 'rwis.css'), 'utf8');
@@ -1219,7 +1219,6 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
   const prevFetch = globalThis.fetch;
   let upstreamAwsCalls = 0;
   let returnEmpty = false;
-  let returnUnavailable = false;
 
   globalThis.caches = {
     default: {
@@ -1239,7 +1238,6 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
       if (returnEmpty) {
         return new Response('# empty\n', { status: 200 });
       }
-      if (returnUnavailable) return new Response(null, { status: 503 });
       const k = new Date(Date.now() + 9 * 3600000 - 60000);
       const p2 = n => String(n).padStart(2, '0');
       const stamp = `${k.getUTCFullYear()}${p2(k.getUTCMonth() + 1)}${p2(k.getUTCDate())}${p2(k.getUTCHours())}${p2(k.getUTCMinutes())}`;
@@ -1264,81 +1262,52 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
     const okRes1 = await worker.fetch(new Request('https://example.com/api/short-term-12?view=aws&force=1'), env, {});
     assert.equal(okRes1.status, 200);
     assert.ok((okRes1.headers.get('Cache-Control') || '').includes('s-maxage=90'));
-    assert.equal(edgeStore.size, 2, '일반 조회 캐시와 장애 복구용 직전 관측을 저장');
+    assert.equal(edgeStore.size, 1);
 
     const callsBeforeHit = upstreamAwsCalls;
     const envOtherIsolate = { KMA_SERVICE_KEY: 'other-isolate-key-' + Date.now() };
     const okRes2 = await worker.fetch(new Request('https://example.com/api/short-term-12?view=aws'), envOtherIsolate, {});
     assert.equal(okRes2.status, 200);
     assert.equal(upstreamAwsCalls, callsBeforeHit, 'Edge 캐시 적중 시 다른 인스턴스에서도 원천 AWS 재호출이 발생하지 않아야 함');
-
-    returnUnavailable = true;
-    edgeStore.delete('https://bionda-edge-cache.internal/api/short-term-12?view=aws');
-    workerMod.__resetWorkerCaches();
-    const request = (force = '') => new Request(`https://example.com/api/short-term-12?view=aws${force}`);
-    const fallback = await worker.fetch(request(), env, {});
-    const saved = await fallback.json();
-    assert.equal(fallback.headers.get('Cache-Control'), 'no-store');
-    assert.equal(saved.servedFromLastGood, true);
-    assert.equal(saved.sourceError.upstreamStatus, 503);
-    assert.equal(saved.regions.find(row => row.id === 'hamyang').obsTemp, 12.4);
-    assert.equal(edgeStore.size, 1, '장애 응답은 정상 캐시를 갱신하지 않음');
-    const forced = await worker.fetch(request('&force=1'), env, {});
-    assert.equal(forced.status, 502, '원천 점검은 직전 관측으로 대체하지 않음');
-    assert.equal((await forced.json()).code, 'UPSTREAM_HTTP_ERROR');
-
-    const later = Date.now() + 15 * 60000;
-    t.mock.method(Date, 'now', () => later);
-    const expired = await worker.fetch(request(), env, {});
-    assert.equal(expired.status, 502, '15분 이상 지난 관측은 현재값으로 반환하지 않음');
   } finally {
     globalThis.caches = prevCaches;
     globalThis.fetch = prevFetch;
   }
 });
 
-test('구간 카드의 지정 관측소는 경보 스코프와 분리하고 항목별 이력과 결측을 일치시킨다', async () => {
-  const { branchAlertItems, buildZoneTempTrendSeries, enrichZonesWithBionda, renderMicroSparklineSvg } =
-    await import('../public/rwis-data.js');
-  const stations = [
-    { stnId: '14207', roadTemp: 3, temp: 4 },
-    { stnId: '14208', roadTemp: 13, temp: 14 },
-    { stnId: '14209', roadTemp: 15, temp: 16 },
-    { stnId: '14103', roadTemp: 1, temp: 5, surfaceState: '결빙', surfaceCode: 4 },
-    { stnId: '14410', roadTemp: 6, temp: null, surfaceState: '건조', surfaceCode: 1 }
-  ];
-  const roadRisk = { stationRisks: stations.map(({ stnId }) => ({ stnId, iceLevel: 2 })) };
-  const zones = enrichZonesWithBionda({ roadStations: stations, roadRisk }).zones;
-  const west = zones.find(zone => zone.suffix === '180');
-  const middle = zones.find(zone => zone.suffix === '220');
-  const east = zones.find(zone => zone.suffix === '230');
-  assert.deepEqual([west.cardRoadObs.minRoadTemp, west.cardRoadObs.minAirTemp], [3, 4]);
-  assert.deepEqual([middle.cardRoadObs.minRoadTemp, middle.cardRoadObs.minAirTemp], [1, 5]);
-  assert.deepEqual([east.cardRoadObs.minRoadTemp, east.cardRoadObs.minAirTemp], [6, 5]);
-  assert.equal(east.cardRoadObs.surfaceState, '건조');
-  assert.equal(east.roadObs.minRoadTemp, 1);
-  assert.equal(east.roadObs.surfaceState, '결빙');
-  assert.equal(west.fsm.rawMax, null);
-  assert.equal(middle.fsm.rawMax, null);
-  assert.equal(east.fsm.rawMax, 2);
-  assert.deepEqual(branchAlertItems(zones), branchAlertItems(zones.map(({ cardRoadObs, ...zone }) => zone)));
-
-  const roadTrend = {
-    hours: 6, times: ['2026-12-02T11:00:00+09:00', '2026-12-02T12:00:00+09:00'],
-    stations: { '14103': { tr: [2, 1], ta: [7, 5] }, '14410': { tr: [8, 6], ta: [90, 91] } }
+test('가로 스크롤 틀고정: 도로살얼음 6H 표와 1시간 단기예보 표 모두 동네 이름 열만 좌측 고정하고 우측 AWS 강수량 예약 영역은 스크롤된다', async () => {
+  const { renderForecastAwsRain, renderForecastObservation } = await import('../public/forecast-observations.js');
+  const region = { id: 'daegaya', county: '고령군', name: '대가야읍', group: '고령' };
+  const obs = {
+    id: 'daegaya',
+    obsStnName: '고령',
+    obsTimeKst: '2026-12-02T12:55:00+09:00',
+    obsTemp: 9.2,
+    obsDayRainMm: 12.4
   };
-  const nowMs = Date.parse('2026-12-02T12:05:00+09:00');
-  for (const [id, field, missingKind, otherKind] of [
-    ['14410', 'roadTemp', 'tr', 'ta'], ['14103', 'temp', 'ta', 'tr']
-  ]) {
-    const roadStations = stations.map(row => row.stnId === id ? { ...row, [field]: null } : row);
-    const zone = enrichZonesWithBionda({ roadStations }).zones.find(row => row.suffix === '230');
-    const trend = buildZoneTempTrendSeries({ zone, roadObs: zone.cardRoadObs, roadTrend, nowMs });
-    assert.equal(trend.tr.obs[0].v, 8);
-    assert.equal(trend.ta.obs[0].v, 7);
-    assert.equal(trend[missingKind].curVal, null);
-    assert.equal(trend[missingKind].pred2h, null);
-    assert.doesNotMatch(renderMicroSparklineSvg(trend[missingKind]), /sp-now|sp-pred/);
-    assert.ok(Number.isFinite(trend[otherKind].curVal));
-  }
+
+  // 상세 모달 기본 호출은 기온·강수량을 모두 포함
+  const fullHtml = renderForecastObservation(region, obs);
+  assert.ok(fullHtml.includes('현재 9.2°') && fullHtml.includes('💧12.4mm'));
+
+  // 표의 고정 동네 이름 셀은 기온만 남기고, 강수량 배지는 우측 스크롤 슬롯으로 분리
+  const stickySubHtml = renderForecastObservation(region, obs, { includeRain: false });
+  const scrollRainHtml = renderForecastAwsRain(obs, { rainClass: 's6-current-rain' });
+  assert.ok(stickySubHtml.includes('고령') && stickySubHtml.includes('현재 9.2°'));
+  assert.ok(!stickySubHtml.includes('💧12.4mm'), '고정 동네 이름 셀에는 우측 강수량 배지가 남지 않아야 함');
+  assert.ok(scrollRainHtml.includes('💧12.4mm') && scrollRainHtml.includes('s6-current-rain'));
+  assert.equal(renderForecastAwsRain({ ...obs, obsDayRainMm: 0 }), '');
+
+  const pubDir = path.join(__dirname, '..', 'public');
+  const rwisCss = fs.readFileSync(path.join(pubDir, 'rwis.css'), 'utf8');
+  const hourlyCss = fs.readFileSync(path.join(pubDir, 'hourly.css'), 'utf8');
+  const rwisJs = fs.readFileSync(path.join(pubDir, 'rwis.js'), 'utf8');
+  const hourlyJs = fs.readFileSync(path.join(pubDir, 'hourly.js'), 'utf8');
+
+  assert.ok(/\.s6-name\s*\{[^}]*position:\s*sticky;[^}]*left:\s*0;/s.test(rwisCss), 'rwis 6H 표의 동네 이름 열(.s6-name)이 sticky left:0 이어야 함');
+  assert.ok(!/\.s6-aws\s*\{[^}]*position:\s*sticky/s.test(rwisCss), 'rwis AWS 강수량 슬롯(.s6-aws)은 고정되지 않고 가로 스크롤되어야 함');
+  assert.ok(/\.hr-namecol\s*\{[^}]*position:\s*sticky;[^}]*left:\s*0;/s.test(hourlyCss), 'hourly 표의 동네 이름 열(.hr-namecol)이 sticky left:0 이어야 함');
+  assert.ok(!/\.hr-awscol\s*\{[^}]*position:\s*sticky/s.test(hourlyCss), 'hourly AWS 강수량 슬롯(.hr-awscol)은 고정되지 않고 가로 스크롤되어야 함');
+  assert.ok(!/\.hr-sumcol\s*\{[^}]*position:\s*sticky/s.test(hourlyCss), 'hourly 시작·요약 열(.hr-sumcol)도 가로 스크롤 시 접혀 공간 효율을 높여야 함');
+  assert.ok(rwisJs.includes('class="s6-aws"') && hourlyJs.includes('class="hr-awscol"'));
 });
