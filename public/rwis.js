@@ -1,3 +1,4 @@
+import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices } from './official-warning-notices.js';
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
@@ -381,7 +382,8 @@ function getEnriched() {
     rwisZones,
     roadStations: state.roadStations,
     roadRisk: state.roadRisk,
-    shortTerm13: state.shortTerm13
+    shortTerm13: state.shortTerm13,
+    collectedZones: sharedReport?.zones
   });
 }
 
@@ -411,9 +413,11 @@ function renderCorridorMap(enriched) {
 
   const rwisCore = getRwisCore();
   const rwisTmObj = rwisCore?.tm;
-  const frRaw = typeof rwisTmObj === 'string'
-    ? rwisTmObj
-    : (rwisTmObj?.FR || state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst || '');
+  const sharedFrSlot = sharedReport?.sources.fsm.lastReceivedSlot;
+  const frRaw = sharedReport
+    ? (Number.isFinite(sharedFrSlot) ? new Date(sharedFrSlot).toISOString() : '')
+    : typeof rwisTmObj === 'string' ? rwisTmObj
+      : (rwisTmObj?.FR || state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst || '');
   const vrRaw = typeof rwisTmObj === 'string'
     ? ''
     : (rwisTmObj?.VR || state.roadRisk?.sources?.fogTmKst || '');
@@ -425,7 +429,7 @@ function renderCorridorMap(enriched) {
   const vrHm = vrRaw ? formatKstHm(vrRaw).slice(6) : '';
   const nowMs = Date.now();
   const roadAgeMin = Math.floor(getRoadObsAgeMs(nowMs) / 60000);
-  const frMs = parseTm12ToMs(frRaw);
+  const frMs = sharedReport ? (sharedFrSlot ?? NaN) : parseTm12ToMs(frRaw);
   const vrMs = parseTm12ToMs(vrRaw);
   const frAgeMin = Number.isFinite(frMs) ? Math.max(0, Math.floor((nowMs - frMs) / 60000)) : Infinity;
   const vrAgeMin = Number.isFinite(vrMs) ? Math.max(0, Math.floor((nowMs - vrMs) / 60000)) : Infinity;
@@ -442,7 +446,7 @@ function renderCorridorMap(enriched) {
     ? `갱신 ${syncStamp}${baseBits.length ? ` (${baseBits.join(' · ')})` : ''}`
     : '수신 중';
   const hasFrg = state.metric === 'fsm' && enriched.zones.some(z => z.fsm.mergedFrom);
-  const srcName = hasFrg && rwisCore?.ok ? 'RWIS · 결측 구간 012 분석' : rwisCore?.ok
+  const srcName = sharedReport && state.metric === 'fsm' ? '서버 수집 살얼음 경보' : hasFrg && rwisCore?.ok ? 'RWIS · 결측 구간 012 분석' : rwisCore?.ok
     ? '기상청 RWIS 실시간'
     : (state.roadRisk?.ok ? '기상청 012 도로위험 연동' : '기상청 도로기상');
 
@@ -930,6 +934,7 @@ function renderZoneCards(enriched) {
     const rawLv = getZoneRawLevel(z);
     const lv = rawLv ?? 0;
     const isMissing = rawLv === null;
+    const held = !isVir && !isMissing && (sharedDelayed || sharedReport?.zones[z.suffix]?.held);
     const fmtDirLv = v => (v === null || v === undefined ? '정보 없음' : LEVEL_NAME[v]);
     const badgeText = isMissing
       ? '정보 없음'
@@ -1061,7 +1066,7 @@ function renderZoneCards(enriched) {
       <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}" role="button" tabindex="0">
         <div class="rzc-top">
           <div class="rzc-name">${esc(z.name.replace('–', ' ↔ '))}</div>
-          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir ? '가시거리 ' : ''}${esc(badgeText)}</span>
+          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir ? '가시거리 ' : ''}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
           <div class="rzc-county">${esc(z.county)}${!isVir && z.fsm.mergedFrom ? ' · 012 분석 보완' : ''}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
@@ -1300,14 +1305,14 @@ function renderShort6Tab(enriched = null) {
   if (cardsEl) {
     const cards = buildSpecialBulletinCards({
       shortTerm13: state.shortTerm13,
-      warningsPayload: state.warningsPayload,
-      warningHistory: state.warningHistory,
+      warningsPayload: sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload,
+      warningHistory: sharedReport ? null : state.warningHistory,
       roadStations: state.roadStations,
       roadRisk: state.roadRisk,
       enrichedZones: enriched?.zones || [],
       nowMs: Date.now()
     });
-    const warnOk = hasCompleteWarningCoverage(state.warningsPayload);
+    const warnOk = hasCompleteWarningCoverage(sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload);
     const hasFcst = Boolean(state.shortTerm13?.regions?.length);
     if (metaEl) {
       if (!hasFcst && !warnOk) {
@@ -1767,9 +1772,18 @@ function exportMapPng() {
 let tvGuard = null;
 let iceAlertModal = null;
 let alertInputs = null;
+let branchAlertMode = 'checking';
+let sharedReport = null;
+let sharedDelayed = false;
 
 function syncBranchIceAlertModal() {
-  if (!iceAlertModal || !alertInputs) return;
+  if (!iceAlertModal || branchAlertMode === 'checking') return;
+  if (sharedReport) {
+    const { zones } = getEnriched();
+    iceAlertModal.update({ items: sharedIceAlertItems(zones, sharedReport, sharedDelayed), roadStations: state.roadStations });
+    return;
+  }
+  if (!alertInputs) return;
   iceAlertModal.update({ ...alertInputs, roadStations: state.roadStations });
 }
 
@@ -1819,8 +1833,8 @@ function renderAll() {
     const maxLv = enriched.zones.reduce((m, z) => Math.max(m, getZoneLevel(z)), 0);
     const cards = buildSpecialBulletinCards({
       shortTerm13: state.shortTerm13,
-      warningsPayload: state.warningsPayload,
-      warningHistory: state.warningHistory,
+      warningsPayload: sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload,
+      warningHistory: sharedReport ? null : state.warningHistory,
       roadStations: state.roadStations,
       roadRisk: state.roadRisk,
       enrichedZones: enriched.zones,
@@ -2685,6 +2699,13 @@ function focusZoneFromIceAlert(item) {
 iceAlertModal = mountIceAlertModal({
   onAcknowledge: () => renderAll(),
   onSelectItem: focusZoneFromIceAlert
+});
+startSharedAlertFeed(({ report, mode, delayed }) => {
+  sharedReport = report;
+  sharedDelayed = delayed;
+  branchAlertMode = mode;
+  renderSharedAlerts($('sharedAlertPanel'), report, delayed);
+  renderAll();
 });
 if (typeof window !== 'undefined') {
   window.__biondaIceAlertModal = iceAlertModal;

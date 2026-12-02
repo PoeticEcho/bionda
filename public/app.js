@@ -1,3 +1,4 @@
+import { renderSharedAlerts, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
 import { branchAlertItems, enrichZonesWithBionda } from './rwis-data.js';
 import { mountCctv } from './cctv-player.js';
@@ -524,7 +525,11 @@ const iceAlertModal = mountIceAlertModal({
   onSelectItem: focusMinimapFromIceAlert
 });
 
+let branchAlertMode = 'checking';
+let pendingBranchAlert = null;
+
 async function fetchMainRwis(force) {
+  if (branchAlertMode === 'shared') return null;
   try {
     const response = await fetch(apiUrl('/api/rwis/api/rwis' + (force ? '?refresh=1' : '')), {
       signal: AbortSignal.timeout(14000)
@@ -535,7 +540,11 @@ async function fetchMainRwis(force) {
 }
 
 function syncMainIceAlerts(gen, rwis, risk = null) {
-  if (gen !== overviewRefreshGen) return;
+  if (gen !== overviewRefreshGen || branchAlertMode === 'shared') return;
+  if (branchAlertMode === 'checking') {
+    if (rwis?.ok || risk) pendingBranchAlert = { gen, rwis, risk };
+    return;
+  }
   const zones = rwis?.ok ? rwis.zones : [];
   if (!zones?.length && !risk) return;
   const enriched = enrichZonesWithBionda({ rwisZones: zones, roadRisk: risk, roadStations });
@@ -2988,6 +2997,23 @@ syncSettingsUI();
 syncWakeLock();
 notificationState();
 hydrateOverviewFromCache();
+startSharedAlertFeed(({ report, mode, delayed }) => {
+  const wasShared = branchAlertMode === 'shared';
+  branchAlertMode = mode;
+  renderSharedAlerts($('sharedAlertPanel'), report, delayed);
+  if (report) {
+    pendingBranchAlert = null;
+    const { zones } = enrichZonesWithBionda({ collectedZones: report.zones });
+    iceAlertModal.update({ items: sharedIceAlertItems(zones, report, delayed), roadStations });
+  } else if (pendingBranchAlert) {
+    const { gen, rwis, risk } = pendingBranchAlert;
+    pendingBranchAlert = null;
+    syncMainIceAlerts(gen, rwis, risk);
+  } else if (wasShared) {
+    const gen = overviewRefreshGen;
+    fetchMainRwis(false).then(rwis => syncMainIceAlerts(gen, rwis, roadRiskData?.ok ? roadRiskData : null));
+  }
+});
 route();
 startOfficialWarningNotices($('officialWarningNotices'), {
   onStatus: ready => { officialWarningFeedReady = ready; },

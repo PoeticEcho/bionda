@@ -157,7 +157,7 @@ export function buildCorsHeaders(request, env = {}) {
     headers.set('Vary', 'Origin');
   }
   headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-  headers.set('Access-Control-Allow-Headers', 'Content-Type');
+  headers.set('Access-Control-Allow-Headers', 'Content-Type, If-None-Match');
   headers.set('Access-Control-Max-Age', '600');
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'no-referrer-when-downgrade');
@@ -1556,14 +1556,26 @@ export default {
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
-    if ((['/api/alert-collection', '/api/alert-collection/history', '/api/alert-collection/warning-notices'].includes(pathname)) && request.method !== 'OPTIONS') {
+    const alertDashboard = pathname === '/api/alert-collection/dashboard';
+    if ((alertDashboard || ['/api/alert-collection', '/api/alert-collection/history', '/api/alert-collection/warning-notices'].includes(pathname)) && request.method !== 'OPTIONS') {
       if (request.method !== 'GET') return jsonResponse(request, env, 405, { ok: false }, { Allow: 'GET' });
+      if (alertDashboard && env.ALERT_COLLECTION_READS !== '1') {
+        const headers = buildCorsHeaders(request, env);
+        headers.set('Cache-Control', 'no-store');
+        return new Response(null, { status: 204, headers });
+      }
       const collector = alertCollectionStub(env);
       if (!collector) return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' });
       const view = pathname === '/api/alert-collection' ? 'status' : pathname.split('/').at(-1);
       try {
-        const response = await collector.fetch(`https://collector.internal/${view}${requestUrl.search}`);
-        return jsonResponse(request, env, response.status, await response.json(), { 'Cache-Control': 'no-store' });
+        const response = await collector.fetch(`https://collector.internal/${view}${requestUrl.search}`, {
+          headers: { 'If-None-Match': request.headers.get('If-None-Match') || '' }
+        });
+        const headers = buildCorsHeaders(request, env);
+        headers.set('Cache-Control', 'no-store');
+        if (response.headers.get('ETag')) headers.set('ETag', response.headers.get('ETag'));
+        if (response.status !== 304) headers.set('Content-Type', 'application/json; charset=utf-8');
+        return new Response(response.body, { status: response.status, headers });
       } catch {
         return jsonResponse(request, env, 503, { ok: false, code: 'COLLECTION_UNAVAILABLE' }, { 'Cache-Control': 'no-store' });
       }

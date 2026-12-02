@@ -94,6 +94,78 @@ function reconcile(source, snapshot, head, slot, checkedAt) {
   return { active, events };
 }
 
+function zoneRows(head, zone) {
+  return Object.values(head.active).filter(row => row.zone === zone);
+}
+
+function updateIceEpisodes(head, previousActive, slot) {
+  const episodes = { ...head.episodes };
+  for (const [zone] of ZONES) {
+    const rows = zoneRows(head, zone);
+    if (!rows.length) continue;
+    const level = Math.max(...rows.map(row => row.level));
+    if (episodes[zone]?.level === level) continue;
+    const previous = Object.values(previousActive).filter(row => row.zone === zone);
+    const fromLevel = previous.length ? Math.max(...previous.map(row => row.level)) : null;
+    episodes[zone] = { level, fromLevel, since: slot };
+  }
+  head.episodes = episodes;
+}
+
+function alertDashboard(heads, now) {
+  const summaries = Object.fromEntries(Object.entries(heads).map(([source, head]) => {
+    const slot = currentSlot(source, now);
+    const grace = 60 * 1000;
+    const due = slot + SCHEDULE[source].delay * MINUTE;
+    const failed = head.lastAttemptedSlot === slot && head.status === 'failed';
+    const stale = failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
+    return [source, {
+      lastReceivedAt: head.lastReceivedAt ?? null,
+      lastCompleteAt: head.lastCompleteAt ?? null,
+      lastReceivedSlot: head.lastReceivedSlot ?? null,
+      expectedSlot: slot,
+      status: head.status || 'pending',
+      stale
+    }];
+  }));
+  const zones = Object.fromEntries(ZONES.map(([zone]) => {
+    const select = (source, direction) => {
+      const head = heads[source];
+      const row = head.active[direction ? `${zone}:${direction}` : zone];
+      if (!row) return null;
+      const { delay, interval } = SCHEDULE[source];
+      const maxAge = Math.max(12, delay + interval) * MINUTE;
+      const current = row.slot === head.lastReceivedSlot && now - row.slot <= maxAge;
+      // Only established hazards may remain visible after their observation expires.
+      return current || row.level >= 2 ? { ...row, current } : null;
+    };
+    const east = select('fsm', 'E');
+    const south = select('fsm', 'S');
+    const frg = east || south ? null : select('frg');
+    const rows = [east, south, frg].filter(Boolean);
+    if (!rows.length) return [zone, { E: null, S: null, level: null }];
+    const source = frg ? 'frg' : 'fsm';
+    const level = Math.max(...rows.map(row => row.level));
+    const controlling = rows.filter(row => row.level === level);
+    const latest = Math.max(...controlling.map(row => row.slot));
+    const episode = heads[source].episodes?.[zone];
+    const since = episode?.level === level ? episode.since : null;
+    return [zone, {
+      E: east?.level ?? frg?.level ?? null,
+      S: south?.level ?? frg?.level ?? null,
+      level,
+      source: source.toUpperCase(),
+      slot: latest,
+      since,
+      fromLevel: episode?.level === level ? episode.fromLevel : null,
+      episodeId: since == null ? null : `${source}:${zone}:${level}:${since}`,
+      held: !controlling.some(row => row.current) || summaries[source].stale,
+      notifiable: level >= 2 && !summaries[source].stale && controlling.some(row => row.current)
+    }];
+  }));
+  return { sources: summaries, zones, warnings: Object.values(heads.warnings.active) };
+}
+
 export class AlertCollection {
   constructor(ctx, sources) {
     this.storage = ctx.storage;
@@ -113,6 +185,8 @@ export class AlertCollection {
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
+      CREATE INDEX IF NOT EXISTS alert_history_ended ON alert_history(recorded_at, id)
+        WHERE kind IN ('no_longer_listed', 'reduced');
       CREATE TABLE IF NOT EXISTS warning_notices (
         id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE,
         announced_at INTEGER NOT NULL, received_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -213,10 +287,16 @@ export class AlertCollection {
       this.history(source, slot, checkedAt, 'attempt', { status, error, errorCode, backfill: Boolean(late), snapshot });
       if (Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
-        Object.assign(head, { lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error, errorCode });
+        const consecutiveFailures = head.consecutiveFailures || 0;
+        Object.assign(head, {
+          lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error, errorCode,
+          consecutiveFailures: snapshot ? 0 : consecutiveFailures + Number(failureStatus === 'failed')
+        });
         if (snapshot) {
           const result = reconcile(source, snapshot, head, slot, checkedAt);
+          const previousActive = head.active;
           head.active = result.active;
+          if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot);
           head.lastReceivedAt = checkedAt;
           head.lastReceivedSlot = slot;
           if (snapshot.complete) {
@@ -293,7 +373,25 @@ export class AlertCollection {
         return [source, { ...head, expectedSlot, stale, status: head.status || 'pending' }];
       }));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
-      return Response.json({ ok: true, warningCoverage: 'current_list', scheduler: this.head('scheduler').lastRunAt ?? null, sources, cursor: latest.id ?? 0 });
+      const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
+        WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
+      return Response.json({ ok: true, warningCoverage: 'current_list',
+        scheduler: this.head('scheduler').lastRunAt ?? null, sources, recentGaps, cursor: latest.id ?? 0 });
+    }
+    if (url.pathname === '/dashboard') {
+      const now = Date.now();
+      const heads = Object.fromEntries(Object.keys(SCHEDULE).map(source => [source, this.head(source)]));
+      const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
+      const ended = [...this.sql.exec(`SELECT id, source, slot, recorded_at, data FROM alert_history
+        WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
+          OR (kind = 'reduced' AND json_extract(data, '$.previous.level') >= 2 AND json_extract(data, '$.value.level') <= 1))
+        ORDER BY id DESC LIMIT 100`, now - 24 * 60 * MINUTE)].map(row => ({ ...row, data: JSON.parse(row.data) }));
+      const report = { ok: true, ...alertDashboard(heads, now), ended, cursor: latest.id ?? 0 };
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
+      const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+      const etag = `"${version}"`;
+      if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
+      return Response.json({ ...report, version }, { headers: { ETag: etag } });
     }
     if (url.pathname === '/warning-notices') {
       const head = this.head(WARNING_NOTICE_SOURCE);

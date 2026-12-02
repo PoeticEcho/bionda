@@ -75,6 +75,15 @@
     </div>
 
     <!-- OVERVIEW SECTION -->
+    <details id="sharedAlertPanel" class="shared-alert-panel" hidden>
+      <summary><span data-alert-status></span><span class="shared-alert-history-label">경보·이력</span></summary>
+      <div class="shared-alert-content">
+        <strong>발효 경보</strong>
+        <ul data-alert-current></ul>
+        <strong>최근 24시간 종료 이력</strong>
+        <ul data-alert-ended></ul>
+      </div>
+    </details>
     <section id="overview" aria-label="관심지역 종합 상황판">
       <details id="officialWarningNotices" class="official-warning-notices">
         <summary>기상청 특보 통보 이력</summary>

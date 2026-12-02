@@ -373,8 +373,40 @@ if (typeof document !== 'undefined') {
       renderCards(state);
     };
 
+    const addLine = (target, text) => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      target.append(item);
+    };
+    const alertStatus = $('diagAlertStatus');
+    const alertSources = $('diagAlertSources');
+    const alertGaps = $('diagAlertGaps');
+    alertStatus.textContent = '확인 중';
+    alertSources.replaceChildren();
+    alertGaps.replaceChildren();
+    const alertTask = async () => {
+      try {
+        const data = await fetchJsonDiag(apiUrl('/api/alert-collection'), { timeoutMs: 5000, retries: 0 });
+        if (gen !== activeRunGen) return;
+        const stamp = ms => Number.isFinite(ms) ? fmtTime(new Date(ms).toISOString()) : '—';
+        const schedulerAge = Number.isFinite(data.scheduler) ? Date.now() - data.scheduler : Infinity;
+        alertStatus.textContent = schedulerAge > 180000 ? '예약 실행 확인 지연' : '예약 실행 중';
+        addLine(alertSources, `마지막 예약 실행 ${stamp(data.scheduler)}`);
+        const names = { warnings: '특보', fsm: '살얼음 FSM', frg: '012 FRG' };
+        for (const [source, head] of Object.entries(data.sources)) {
+          addLine(alertSources, `${names[source]} · 기대 ${stamp(head.expectedSlot)} · 수신 ${stamp(head.lastReceivedSlot)} · 마지막 완전 수신 ${stamp(head.lastCompleteAt)} · 연속 실패 ${head.consecutiveFailures || 0}회`);
+        }
+        for (const entry of data.recentGaps || []) {
+          addLine(alertGaps, `${names[entry.source]} ${stamp(entry.slot)} · ${entry.kind === 'gap_recovered' ? '누락 회차 복구' : '수집 공백'}`);
+        }
+      } catch {
+        if (gen === activeRunGen) alertStatus.textContent = '수집 상태 확인 불가';
+      }
+    };
+
     const forceQs = force ? '&force=1' : '';
     const tasks = [
+      alertTask(),
       // 1) 도로기상관측 (1분)
       fetchJsonDiag(apiUrl(`/api/road-obs?line=14${forceQs}`), { timeoutMs: 16000, retries: 1, force })
         .then(v => { state.roadObs = evaluateRoadObsHealth(v, Date.now()); })
