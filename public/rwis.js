@@ -391,6 +391,7 @@ function getEnriched() {
   return enrichZonesWithBionda({
     rwisZones,
     roadStations: state.roadStations,
+    roadObsTime: state.roadObsTm,
     roadRisk: state.roadRisk,
     shortTerm13: state.shortTerm13,
     collectedZones: sharedReport?.zones
@@ -838,7 +839,7 @@ function renderCorridorMap(enriched) {
       const { stn, dcx, dcy, anchorY, barCol, subCol, strokeCol, lines, iceLv } = item;
       const stnBlinkCls = iceLv >= 3 ? ' rwis-zone-blink-danger' : iceLv === 2 ? ' rwis-zone-blink-caution' : '';
       const calloutTitle = lines.isFault
-        ? `[센서 결측 · 미수신] 도로기상관측소(${stn.label}, ${stn.km.toFixed(1)}km) 실측값(-999) 미수신 상태 · 기상청 RWIS에서도 '-'로 표출됨 (클릭 시 인근 실시간 CCTV 확인)`
+        ? `[${lines.subLine}] 도로기상관측소(${stn.label}, ${stn.km.toFixed(1)}km) (클릭 시 인근 실시간 CCTV 확인)`
         : `[도로기상관측 ${stn.km.toFixed(1)}km · ${esc(stn.label)}] ${esc(lines.titleLeft)} ${esc(lines.titleRight)} · ${esc(lines.subLine)} (클릭 시 인근 실시간 CCTV 재생)`;
       out.push(`<g class="rwis-stn-hit${stnBlinkCls}${lines.isFault ? ' is-stn-fault' : ''}" data-km="${stn.km}" data-stn-id="${stn.stnId}" data-name="${esc(stn.shortName || stn.label)}" style="cursor:pointer">`);
       out.push(`<title>${esc(calloutTitle)}</title>`);
@@ -956,40 +957,37 @@ function renderZoneCards(enriched) {
 
     // Road Obs + 6h 실측 · 2h 예측 초소형 인라인 스파크라인 (P2.5)
     const ro = z.cardRoadObs || z.roadObs;
-    const isSensorFault = ro.obsStatus === 'sensor-fault';
     const isNearbyRef = Boolean(ro.isNearbyRef);
-    const hasRoadTemp = Number.isFinite(ro.minRoadTemp);
-    const hasAirTemp = Number.isFinite(ro.minAirTemp);
-    const checkField = Boolean(z.cardRoadObs) && ro.obsStatus !== 'pending';
-    const missingRoad = !hasRoadTemp && (isSensorFault || checkField);
-    const missingAir = !hasAirTemp && (isSensorFault || checkField);
-    const tempCls = hasRoadTemp
-      ? (ro.minRoadTemp <= 0.5 ? 'is-freeze' : ro.minRoadTemp <= 2.5 ? 'is-cold' : '')
-      : (missingRoad ? 'is-fault' : '');
-    const airCls = hasAirTemp
-      ? (ro.minAirTemp < 0 ? 'is-freeze' : ro.minAirTemp <= 0.5 ? 'is-cold' : '')
-      : (missingAir ? 'is-fault' : '');
-    const roadTempVal = hasRoadTemp ? `${ro.minRoadTemp.toFixed(1)}°` : (missingRoad ? '결측' : '—');
-    const airTempVal = hasAirTemp ? `${ro.minAirTemp.toFixed(1)}°` : (missingAir ? '결측' : '—');
+    const road = ro.roadTemperature;
+    const air = ro.airTemperature;
+    const tempCls = road.value === null
+      ? (road.status === 'missing' ? 'is-fault' : '')
+      : (road.value <= 0.5 ? 'is-freeze' : road.value <= 2.5 ? 'is-cold' : '');
+    const airCls = air.value === null
+      ? (air.status === 'missing' ? 'is-fault' : '')
+      : (air.value < 0 ? 'is-freeze' : air.value <= 0.5 ? 'is-cold' : '');
+    const formatTemp = observation => observation.value !== null
+      ? `${observation.value.toFixed(1)}°`
+      : (observation.status === 'missing' ? '결측' : '—');
+    const roadTempVal = formatTemp(road);
+    const airTempVal = formatTemp(air);
 
     const surfLabel = ro.surfaceState || '';
     const surfCode = Number(ro.surfaceCode);
     const isMoistChip = [2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15].includes(surfCode) || /습윤|습기|수막|젖음|결빙|적설|슬러시|서리/.test(surfLabel);
-    const surfChip = isSensorFault
-      ? '<span class="rzc-surf-chip is-fault" title="기상청 도로기상관측소 센서 결측(-999) · 미수신">⚠ 센서 미수신</span>'
-      : surfLabel
-        ? `<span class="rzc-surf-chip${isMoistChip ? ' is-wet' : ''}">${esc(surfLabel)}</span>`
-        : '';
-    const splitSources = z.cardRoadObs && ro.airStationId !== ro.stationId;
-    const basisTxt = splitSources
-      ? `노면 ${ro.stationName} · 기온 ${ro.airStationName}`
-      : formatStationBasisLabel(ro.stationName, { isNearbyRef, isFault: isSensorFault && !isNearbyRef });
-    const basisCls = isSensorFault ? ' is-fault' : isNearbyRef ? ' is-nearby' : '';
-    const basisTitle = isNearbyRef
-      ? '해당 IC 구간 내부에는 기상청 설치 RWIS가 없어 인접 RWIS 실측값을 참고로 표출합니다 (경보 격상에는 미반영)'
-      : isSensorFault
-        ? '기상청 도로기상관측소 센서 결측(-999) 상태입니다 (기상청 RWIS 누리집에서도 동일하게 - 로 표시됨)'
-        : '';
+    const surfChip = surfLabel ? `<span class="rzc-surf-chip${isMoistChip ? ' is-wet' : ''}">${esc(surfLabel)}</span>` : '';
+    const fixedSplitSources = Boolean(z.cardRoadObs && ro.airStationId !== ro.stationId);
+    const dynamicSplitSources = Boolean(!fixedSplitSources && road.stationId && air.stationId && road.stationId !== air.stationId);
+    const shortStation = observation => observation.stationName.replace(/\(도\)$/, '') || observation.stationId;
+    const basisTxt = ro.obsStatus === 'unreceived'
+      ? '지점 자료 미수신'
+      : fixedSplitSources
+        ? `노면 ${ro.stationName} · 기온 ${ro.airStationName}`
+        : dynamicSplitSources
+          ? `${isNearbyRef ? '인접 · ' : ''}노면 ${shortStation(road)} · 기온 ${shortStation(air)}`
+          : formatStationBasisLabel(ro.stationName, { isNearbyRef, isFault: ro.isSensorFault && !isNearbyRef });
+    const basisCls = isNearbyRef ? ' is-nearby' : (ro.isSensorFault || ro.obsStatus === 'unreceived') ? ' is-fault' : '';
+    const basisTitle = isNearbyRef ? '인접 관측소 실측 참고값 · 경보 격상에는 미반영' : '';
     const basisHtml = basisTxt
       ? `<span class="rzc-stn-basis${basisCls}"${basisTitle ? ` title="${esc(basisTitle)}"` : ''}>${esc(basisTxt)}</span>`
       : '';
@@ -1012,31 +1010,29 @@ function renderZoneCards(enriched) {
       return `<span class="rzc-pred-chip ${cls}">${arrow}${s.pred2h.toFixed(1)}°</span>`;
     };
 
-    const formatTrendTitle = (label, s, extra, missing) => {
-      const segs = [`[${label} · 6h 실측 + 2h 예측]`];
-      if (missing) {
-        segs.push('최신 실측 미수신');
-      } else if (s.startVal !== null && s.curVal !== null) {
-        const sign = s.delta6h > 0 ? '+' : '';
-        segs.push(`6h전 ${s.startVal.toFixed(1)}°C → 현재 ${s.curVal.toFixed(1)}°C (${sign}${s.delta6h.toFixed(1)}°C)`);
-      } else if (s.curVal !== null) {
-        segs.push(`현재 ${s.curVal.toFixed(1)}°C`);
+    const formatTrendTitle = (label, series, observation, historyStation) => {
+      const parts = [`[${label} · 6h 실측 + 2h 예측]`];
+      if (observation.value !== null) {
+        const observedAt = observation.observedAt;
+        const hm = /^\d{12}$/.test(observedAt)
+          ? `${observedAt.slice(8, 10)}:${observedAt.slice(10)}`
+          : observedAt.slice(11, 16);
+        const station = observation.stationName || observation.stationId;
+        parts.push(`${isNearbyRef ? '인접 참고 ' : ''}${station} · ${hm ? `${hm} KST ` : ''}${observation.value.toFixed(1)}°C`);
       } else {
-        segs.push('실측 수신 대기');
+        parts.push(observation.status === 'missing' ? `${label} 결측`
+          : observation.status === 'not-measured' ? `${label} 관측 항목 아님` : '지점 자료 미수신');
+        if (historyStation && series.obs.length) parts.push(`과거 이력 · ${historyStation}`);
       }
-      if (s.pred2h !== null) {
-        segs.push(`+2h 예상 ${s.pred2h.toFixed(1)}°C`);
-      }
-      if (extra) segs.push(extra);
-      return segs.join(' · ');
+      if (series.pred2h !== null) parts.push(`+2h 예상 ${series.pred2h.toFixed(1)}°C`);
+      return parts.join(' · ');
     };
 
     const isLightSpark = isRwisLightMode();
     const roadSparkSvg = renderMicroSparklineSvg(trend.tr, { kind: 'road', uid: `z${z.suffix}-tr`, lightMode: isLightSpark });
     const airSparkSvg = renderMicroSparklineSvg(trend.ta, { kind: 'air', uid: `z${z.suffix}-ta`, lightMode: isLightSpark });
-    const stnRoleLabel = isNearbyRef ? '인접 참고 관측소' : '관측소';
-    const roadTitle = formatTrendTitle('노면 TR1', trend.tr, trend.stationName ? `${stnRoleLabel} ${trend.stationName}` : '', missingRoad);
-    const airTitle = formatTrendTitle('기온 TA', trend.ta, trend.airStationName ? `${stnRoleLabel} ${trend.airStationName}` : '', missingAir);
+    const roadTitle = formatTrendTitle('노면', trend.tr, road, trend.stationName);
+    const airTitle = formatTrendTitle('기온', trend.ta, air, trend.airStationName);
 
     // Short-term 13 forecast line
     const sf = z.shortForecast;
@@ -1080,7 +1076,7 @@ function renderZoneCards(enriched) {
           <div class="rzc-county">${esc(z.county)}${!isVir && z.fsm.mergedFrom ? ' · 012 분석 보완' : ''}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
-          <div class="rzc-tcol rzc-tcol-road" title="${esc(roadTitle)}">
+          <div class="rzc-tcol rzc-tcol-road" title="${esc(roadTitle)}" aria-label="${esc(roadTitle)}">
             <div class="rzc-tcol-head">
               <span class="rzc-tlabel">노면</span>
               <strong class="rzc-road-temp ${tempCls}">${esc(roadTempVal)}</strong>
@@ -1088,7 +1084,7 @@ function renderZoneCards(enriched) {
             </div>
             ${roadSparkSvg}
           </div>
-          <div class="rzc-tcol rzc-tcol-air" title="${esc(airTitle)}">
+          <div class="rzc-tcol rzc-tcol-air" title="${esc(airTitle)}" aria-label="${esc(airTitle)}">
             <div class="rzc-tcol-head">
               <span class="rzc-tlabel">기온</span>
               <strong class="rzc-air-val ${airCls}">${esc(airTempVal)}</strong>
@@ -1224,16 +1220,16 @@ function renderSidePanel(enriched) {
           ? `<span class="rzc-badge lv-${iceLv}" style="padding:1px 6px;font-size:11px;">${LEVEL_NAME[iceLv]}</span>`
           : '<span style="color:#6d8dad;font-size:11px;">정보 없음</span>';
         const stateHtml = isStnFault
-          ? '<span class="rwis-stn-fault" title="기상청 도로기상관측소 센서 결측(-999) · 미수신">⚠ 결측·미수신</span>'
+          ? '<span class="rwis-stn-fault" title="수신한 관측 자료의 노면·기온 결측">⚠ 결측</span>'
           : esc(s.surfaceState && s.surfaceState !== '관측중' ? s.surfaceState : '—');
-        const trHtml = tr !== null ? `${tr.toFixed(1)}°C` : (isStnFault ? '결측' : '—');
+        const trHtml = tr !== null ? `${tr.toFixed(1)}°C` : '결측';
         const taHtml = ta !== null
           ? `${ta.toFixed(1)}°C`
           : isStnFault
             ? '결측'
             : isBridgeOnly
               ? '<span style="color:#6d8dad;font-size:11px;" title="교량 결빙전용 관측소(대기온도 센서 미설치)">교량</span>'
-              : '—';
+              : '결측';
         return `
           <tr>
             <td>${esc(s.name)} <span style="color:#7da0c4;font-size:11.5px;">${kmTxt}</span>${typeBadge}</td>
