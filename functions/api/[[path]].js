@@ -43,7 +43,7 @@ export async function onRequest(context) {
         try {
           const cloned = upstreamRes.clone();
           const parsed = await cloned.json();
-          if (parsed?.ok !== false && Array.isArray(parsed?.regions) && parsed.regions.some(r => Boolean(r?.obsTimeKst))) {
+          if (parsed?.ok && !parsed.servedFromLastGood && parsed.regions?.some(r => Boolean(r?.obsTimeKst))) {
             const headers = new Headers(upstreamRes.headers);
             headers.set('Cache-Control', 'public, max-age=0, s-maxage=90');
             const toStore = new Response(JSON.stringify(parsed), { status: 200, headers });

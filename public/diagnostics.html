@@ -31,9 +31,10 @@
     <section class="ops-hero">
       <div class="ops-hero-title">
         <h1>🔍 실시간 데이터 파이프라인 건전성 진단</h1>
-        <p>기상청 도로관측(1분) · 012선 위험기상 ZIP(5분) · RWIS(FR/VR) · 13개소 단기·초단기예보 · 기상특보의 시각 정합성과 불변식을 점검합니다.</p>
+        <p>기상청 도로관측(1분) · 012선 위험기상 ZIP(5분) · RWIS(FR/VR) · 13개소 단기·초단기예보 · AWS 현재 기온 · 기상특보를 점검합니다.</p>
       </div>
       <div class="ops-btn-row">
+        <a class="ops-btn" href="/api/data-health" target="_blank" rel="noopener">서버 진단 JSON ↗</a>
         <button type="button" id="btnDiagRefresh" class="ops-btn is-primary">↻ 건전성 점검</button>
         <button type="button" id="btnDiagForce" class="ops-btn">⚡ 원천 강제 점검 (캐시 우회)</button>
       </div>
