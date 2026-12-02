@@ -178,6 +178,7 @@ export class AlertCollection {
         token TEXT, lease_until INTEGER, attempt_minute INTEGER, status TEXT NOT NULL, checked_at INTEGER,
         data TEXT, error TEXT, PRIMARY KEY (source, slot)
       );
+      CREATE INDEX IF NOT EXISTS alert_slots_unfinished ON alert_slots(source, slot) WHERE status <> 'complete';
       CREATE TABLE IF NOT EXISTS alert_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, slot INTEGER NOT NULL,
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
@@ -208,6 +209,40 @@ export class AlertCollection {
       source, slot, at, kind, JSON.stringify(data));
   }
 
+  warningHealth(now) {
+    const head = this.head('warnings');
+    const step = SCHEDULE.warnings.interval * MINUTE;
+    const expected = currentSlot('warnings', now);
+    const first = Math.max(expected - NOTICE_HISTORY_MS, head.firstExpectedSlot ?? expected);
+    const [{ count }] = this.sql.exec(`SELECT COUNT(*) AS count FROM alert_slots
+      WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status = 'complete'`, first, expected);
+    const unresolved = Math.max(0, (expected - first) / step - count);
+    const delayed = !head.lastCompleteAt || (head.lastCompleteSlot !== expected &&
+      (head.lastAttemptedSlot === expected || now >= expected + MINUTE || head.lastCompleteSlot !== expected - step));
+    return { lastCompleteAt: head.lastCompleteAt ?? null, unresolved, delayed,
+      status: delayed || unresolved ? 'degraded' : 'healthy' };
+  }
+
+  // One off-cycle request per source, only after the current slot has succeeded.
+  // Existing failed rows in alert_slots are also the durable backlog across deployments.
+  retryGap(source, now, head, current) {
+    if (source === 'fsm' || head.lastCompleteSlot !== current || head.recoveryAfter > now) return null;
+    const spec = SCHEDULE[source];
+    const minute = Math.floor(now / MINUTE);
+    const eligibleSlot = Math.min(current - spec.interval * MINUTE, now - ((spec.backfillAt || 0) + 1) * MINUTE);
+    const [row] = this.sql.exec(`SELECT slot, attempts FROM alert_slots WHERE source = ?
+      AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
+      AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
+      source, eligibleSlot, now, minute);
+    if (!row) return null;
+    const token = crypto.randomUUID();
+    this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
+      WHERE source = ? AND slot = ?`, token, now + 55000, minute, source, row.slot);
+    head.recoveryAfter = (minute + 1) * MINUTE;
+    this.saveHead(source, head);
+    return { slot: row.slot, token, late: true, recovery: true };
+  }
+
   claim(source, now) {
     const spec = SCHEDULE[source];
     const slot = currentSlot(source, now);
@@ -225,6 +260,13 @@ export class AlertCollection {
         const previous = [...this.sql.exec("SELECT status FROM alert_slots WHERE source = ? AND slot = ?", source, head.lastExpectedSlot ?? -1)][0];
         if (head.lastExpectedSlot != null && previous?.status !== 'complete') {
           this.history(source, head.lastExpectedSlot, now, 'gap', { reason: previous?.status || 'not_attempted' });
+        }
+        if (source !== 'fsm' && head.lastExpectedSlot != null) {
+          // Materialize unattempted slots after a scheduler interruption (up to 48h per interruption).
+          const first = Math.max(head.lastExpectedSlot, slot - 2 * NOTICE_HISTORY_MS);
+          this.sql.exec(`WITH RECURSIVE missing(tm) AS (SELECT ? UNION ALL SELECT tm + ? FROM missing WHERE tm + ? < ?)
+            INSERT OR IGNORE INTO alert_slots(source, slot, attempts, status)
+            SELECT ?, tm, 0, 'not_attempted' FROM missing`, first, step, step, slot, source);
         }
         head.firstExpectedSlot ??= slot;
         head.lastExpectedSlot = slot;
@@ -253,7 +295,7 @@ export class AlertCollection {
         source, target, token, now + 55000, minute);
         return { slot: target, token, late };
       }
-      return null;
+      return this.retryGap(source, now, head, slot);
     });
   }
 
@@ -283,7 +325,12 @@ export class AlertCollection {
         error = ?, token = NULL, lease_until = NULL WHERE source = ? AND slot = ?`,
       status, checkedAt, snapshot ? JSON.stringify(snapshot) : null, error, source, slot);
       this.history(source, slot, checkedAt, 'attempt', { status, error, errorCode, backfill: Boolean(late), snapshot });
-      if (Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+      if (claim.recovery) {
+        head.recoveryFailures = snapshot?.complete ? 0 : Math.min(5, (head.recoveryFailures || 0) + 1);
+        head.recoveryAfter = Math.max(head.recoveryAfter, failure?.retryAt || 0,
+          now + (2 ** head.recoveryFailures) * MINUTE);
+      }
+      if (!late && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
         const consecutiveFailures = head.consecutiveFailures || 0;
         Object.assign(head, {
@@ -373,7 +420,7 @@ export class AlertCollection {
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
-      return Response.json({ ok: true, warningCoverage: 'current_list',
+      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningCoverage: 'current_list',
         scheduler: this.head('scheduler').lastRunAt ?? null, sources, recentGaps, cursor: latest.id ?? 0 });
     }
     if (url.pathname === '/dashboard') {
@@ -397,7 +444,7 @@ export class AlertCollection {
         'SELECT id, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
         Date.now() - NOTICE_HISTORY_MS
       )];
-      return Response.json({ ok: true, status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
+      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
         cursor: rows[0]?.id || 0, events: rows.map(row => ({
           ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
         }))

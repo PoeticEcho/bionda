@@ -1930,7 +1930,7 @@ function renderDetail() {
   }
 
   // 기상특보 발효 및 해제 예정 현황 (기상청 특보 원문 링크 연결)
-  $('detailWrnCount').textContent = wrn?.count ? `${wrn.count}건 발효중` : '특보 없음';
+  $('detailWrnCount').textContent = wrn?.count ? `${wrn.count}건 발효중` : wrn?.confirmed ? '특보 없음' : '특보 확인 지연';
   const wrnBox = $('warnings');
   wrnBox.replaceChildren();
   if (wrn?.count) {
@@ -1958,7 +1958,7 @@ function renderDetail() {
     }
     wrnBox.append(listWrap);
   } else {
-    wrnBox.append(el('p', '현재 이 지역에 발효 중인 기상특보가 없습니다.', 'detail-note'));
+    wrnBox.append(el('p', wrn?.confirmed ? '현재 이 지역에 발효 중인 기상특보가 없습니다.' : '현재 발효 상태를 확인하고 있습니다.', 'detail-note'));
   }
 
   $('radarLink').href = `https://www.windy.com/-Weather-radar-radar?radar,${p.lat},${p.lon},10`;

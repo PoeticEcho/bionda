@@ -1,3 +1,4 @@
+import { warningHealthText } from './official-warning-notices.js';
 import { apiUrl } from './config.js';
 import { SHORT13_MAP_LOCATIONS } from './rwis-data.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
@@ -384,6 +385,7 @@ if (typeof document !== 'undefined') {
     alertStatus.textContent = '확인 중';
     alertSources.replaceChildren();
     alertGaps.replaceChildren();
+    let collectorHealth = 'degraded';
     const alertTask = async () => {
       try {
         const data = await fetchJsonDiag(apiUrl('/api/alert-collection'), { timeoutMs: 5000, retries: 0 });
@@ -391,6 +393,9 @@ if (typeof document !== 'undefined') {
         const stamp = ms => Number.isFinite(ms) ? fmtTime(new Date(ms).toISOString()) : '—';
         const schedulerAge = Number.isFinite(data.scheduler) ? Date.now() - data.scheduler : Infinity;
         alertStatus.textContent = schedulerAge > 180000 ? '예약 실행 확인 지연' : '예약 실행 중';
+        collectorHealth = data.warningHealth?.status || 'degraded';
+        addLine(alertSources, warningHealthText(data.warningHealth));
+        if (collectorHealth === 'degraded') alertStatus.textContent += ' · 특보 수집 확인 필요';
         addLine(alertSources, `마지막 예약 실행 ${stamp(data.scheduler)}`);
         const names = { warnings: '특보', fsm: '살얼음 FSM', frg: '012 FRG' };
         for (const [source, head] of Object.entries(data.sources)) {
@@ -457,6 +462,7 @@ if (typeof document !== 'undefined') {
       if (gen !== activeRunGen) return;
 
       const coreStatuses = Object.values(state).map(pipeline => pipeline.status);
+      coreStatuses.push(collectorHealth);
       const overallStatus = coreStatuses.includes('critical')
         ? 'critical'
         : coreStatuses.includes('degraded')
