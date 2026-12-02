@@ -368,7 +368,7 @@ export class AlertCollection {
         head.recoveryAfter = Math.max(head.recoveryAfter, failure?.retryAt || 0,
           now + (2 ** head.recoveryFailures) * MINUTE);
       }
-      if (!late && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+      if (!claim.recovery && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
         const consecutiveFailures = head.consecutiveFailures || 0;
         Object.assign(head, {
