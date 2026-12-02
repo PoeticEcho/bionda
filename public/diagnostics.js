@@ -226,6 +226,18 @@ if (typeof document !== 'undefined') {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const modal = mountIceAlertModal();
 
+  // A cached pre-card document can load this module during a Pages rollout.
+  if (!$('awsStatus')) {
+    $('diagCardsGrid').insertAdjacentHTML('beforebegin', `
+      <article class="ops-card" id="aws" aria-labelledby="awsTitle">
+        <div class="ops-card-head">
+          <h2 id="awsTitle">🌡️ AWS 현재 기온 (1분 실측)</h2><span id="awsStatus"></span>
+        </div>
+        <div id="awsDetails" class="ops-kv-list"></div>
+      </article>
+    `);
+  }
+
   function pillHtml(status) {
     const label = status === 'healthy'
       ? '정상'
