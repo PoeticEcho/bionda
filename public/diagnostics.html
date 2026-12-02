@@ -45,7 +45,18 @@
       <small id="diagCheckedAt">—</small>
     </div>
 
-    <section id="diagCardsGrid" class="ops-grid-3" aria-live="polite"></section>
+    <section class="ops-grid-3" aria-live="polite">
+      <article class="ops-card" id="aws" aria-labelledby="awsTitle">
+        <div class="ops-card-head">
+          <h2 id="awsTitle">🌡️ AWS 현재 기온 (1분 실측)</h2>
+          <span id="awsStatus"></span>
+        </div>
+        <div id="awsDetails" class="ops-kv-list">
+          <a href="/api/data-health">서버 진단에서 AWS 수신 상태 확인 ↗</a>
+        </div>
+      </article>
+      <div id="diagCardsGrid" style="display: contents"></div>
+    </section>
 
     <section class="ops-card">
       <div class="ops-card-head">
@@ -62,6 +73,6 @@
     </section>
   </main>
 
-  <script type="module" src="./diagnostics.js"></script>
+  <script type="module" src="./diagnostics.js?v=20261202-aws-card"></script>
 </body>
 </html>
