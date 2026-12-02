@@ -1169,7 +1169,7 @@ test('RWIS 미수신·빈칸 핫픽스: 무관측소 구간(180·200·220) 인�
   assert.deepEqual(normalBits, ['노면실측 15:06', 'RWIS 15:00']);
 });
 
-test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API 호출 최적화(1~4순위: 정각·발표시각 분리, AWS Edge 캐시)를 검증한다', async () => {
+test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API 호출 최적화(1~4순위: 정각·발표시각 분리, AWS Edge 캐시)를 검증한다', async t => {
   const pubDir = path.join(__dirname, '..', 'public');
   const rwisHtml = fs.readFileSync(path.join(pubDir, 'rwis.html'), 'utf8');
   const rwisCss = fs.readFileSync(path.join(pubDir, 'rwis.css'), 'utf8');
@@ -1219,6 +1219,7 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
   const prevFetch = globalThis.fetch;
   let upstreamAwsCalls = 0;
   let returnEmpty = false;
+  let returnUnavailable = false;
 
   globalThis.caches = {
     default: {
@@ -1238,6 +1239,7 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
       if (returnEmpty) {
         return new Response('# empty\n', { status: 200 });
       }
+      if (returnUnavailable) return new Response(null, { status: 503 });
       const k = new Date(Date.now() + 9 * 3600000 - 60000);
       const p2 = n => String(n).padStart(2, '0');
       const stamp = `${k.getUTCFullYear()}${p2(k.getUTCMonth() + 1)}${p2(k.getUTCDate())}${p2(k.getUTCHours())}${p2(k.getUTCMinutes())}`;
@@ -1262,13 +1264,33 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
     const okRes1 = await worker.fetch(new Request('https://example.com/api/short-term-12?view=aws&force=1'), env, {});
     assert.equal(okRes1.status, 200);
     assert.ok((okRes1.headers.get('Cache-Control') || '').includes('s-maxage=90'));
-    assert.equal(edgeStore.size, 1);
+    assert.equal(edgeStore.size, 2, '일반 조회 캐시와 장애 복구용 직전 관측을 저장');
 
     const callsBeforeHit = upstreamAwsCalls;
     const envOtherIsolate = { KMA_SERVICE_KEY: 'other-isolate-key-' + Date.now() };
     const okRes2 = await worker.fetch(new Request('https://example.com/api/short-term-12?view=aws'), envOtherIsolate, {});
     assert.equal(okRes2.status, 200);
     assert.equal(upstreamAwsCalls, callsBeforeHit, 'Edge 캐시 적중 시 다른 인스턴스에서도 원천 AWS 재호출이 발생하지 않아야 함');
+
+    returnUnavailable = true;
+    edgeStore.delete('https://bionda-edge-cache.internal/api/short-term-12?view=aws');
+    workerMod.__resetWorkerCaches();
+    const request = (force = '') => new Request(`https://example.com/api/short-term-12?view=aws${force}`);
+    const fallback = await worker.fetch(request(), env, {});
+    const saved = await fallback.json();
+    assert.equal(fallback.headers.get('Cache-Control'), 'no-store');
+    assert.equal(saved.servedFromLastGood, true);
+    assert.equal(saved.sourceError.upstreamStatus, 503);
+    assert.equal(saved.regions.find(row => row.id === 'hamyang').obsTemp, 12.4);
+    assert.equal(edgeStore.size, 1, '장애 응답은 정상 캐시를 갱신하지 않음');
+    const forced = await worker.fetch(request('&force=1'), env, {});
+    assert.equal(forced.status, 502, '원천 점검은 직전 관측으로 대체하지 않음');
+    assert.equal((await forced.json()).code, 'UPSTREAM_HTTP_ERROR');
+
+    const later = Date.now() + 15 * 60000;
+    t.mock.method(Date, 'now', () => later);
+    const expired = await worker.fetch(request(), env, {});
+    assert.equal(expired.status, 502, '15분 이상 지난 관측은 현재값으로 반환하지 않음');
   } finally {
     globalThis.caches = prevCaches;
     globalThis.fetch = prevFetch;

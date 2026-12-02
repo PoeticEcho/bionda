@@ -110,6 +110,22 @@ test('도로관측 카드는 12시간 안의 최고·최저와 비·눈 시점�
   assert.equal(incomplete.minTemp, 8);
 });
 
+test('AWS 진단은 13개 유효 기온, 캐시, 만료를 구별한다', async () => {
+  const { evaluateAwsHealth } = await import('../public/diagnostics.js');
+  const { SHORT13_ROUTE_ORDER, renderForecastObservation } = await import('../public/forecast-observations.js');
+  const time = '2026-12-02T10:10:00+09:00';
+  const now = Date.parse(time) + 2 * 60000;
+  const regions = SHORT13_ROUTE_ORDER.map(id => ({ id, obsStnName: '시험', obsTimeKst: time, obsTemp: 8 }));
+  const payload = { ok: true, kind: 'aws-observations', regions };
+  assert.deepEqual(evaluateAwsHealth(payload, now), {
+    status: 'healthy', received: 13, expected: 13, latest: time, exampleTemp: '8.0°C', error: null, cached: false
+  });
+  const retained = { ...payload, servedFromLastGood: true, sourceError: { error: '기상청 AWS HTTP 503' } };
+  assert.equal(evaluateAwsHealth(retained, now).status, 'degraded');
+  assert.match(renderForecastObservation(regions[0], regions[0]), /현재 8\.0°/);
+  assert.equal(evaluateAwsHealth(retained, Date.parse(time) + 15 * 60000).received, 0);
+});
+
 test('거창휴 분석은 190에 한정되고 분석 확인 뒤에도 실제 FSM 격상을 알린다', async () => {
   const { branchAlertItems, enrichZonesWithBionda } = await import('../public/rwis-data.js');
   const { evaluateBranchIceEscalations: evaluate } = await import('../public/ice-alert-modal.js');

@@ -1255,24 +1255,40 @@ function awsTable(text, required) {
   return rows;
 }
 
-async function fetchAwsRegions(key, { getCached, setCached, fetchImpl = fetch, now = Date.now() }) {
+async function fetchAwsRegions(key, { getCached, setCached, fetchImpl = fetch, now = Date.now(), force = false }) {
   const day = datePart(kst(now));
   const cacheKey = `aws-observations|${day}`;
-  const hit = getCached(cacheKey);
+  const hit = force ? null : getCached(cacheKey);
   if (hit) return hit;
   // 시각을 생략하면 API허브가 최신 전국 관측을 반환한다.
   const url = new URL('https://apihub.kma.go.kr/api/typ01/cgi-bin/url/nph-aws2_min');
   url.search = new URLSearchParams({ stn: '0', disp: '1', help: '1', authKey: deEncodedKey(key) });
-  const response = await fetchImpl(url, { signal: AbortSignal.timeout(12000) });
-  if (!response.ok) throw new Error('AWS 자료 수신 실패');
-  const bytes = await response.arrayBuffer();
+  const signal = AbortSignal.timeout(12000);
+  let response;
+  let bytes;
+  try {
+    response = await fetchImpl(url, { signal });
+    if (response.ok) bytes = await response.arrayBuffer();
+  } catch (error) {
+    if (signal.aborted || error?.name === 'TimeoutError') {
+      throw Object.assign(new Error('기상청 AWS 응답 시간 초과'), { code: 'UPSTREAM_TIMEOUT' });
+    }
+    throw Object.assign(new Error('기상청 AWS 연결 실패'), { code: 'UPSTREAM_UNREACHABLE' });
+  }
+  if (!response.ok) {
+    throw Object.assign(new Error(`기상청 AWS HTTP ${response.status}`), {
+      code: 'UPSTREAM_HTTP_ERROR', upstreamStatus: response.status
+    });
+  }
   let table;
   try { table = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { table = new TextDecoder('euc-kr').decode(bytes); }
   const rows = awsTable(table, [
     ['YYMMDDHHMI', 'YYYYMMDDHHMI', 'TM'], ['STN', 'STN-ID'], ['TA'], ['RN-DAY'], ['RE'], ['RN-15M']
   ]);
-  if (!rows.length) throw new Error('AWS 자료 형식 또는 관측행 확인 필요');
+  if (!rows.length) {
+    throw Object.assign(new Error('기상청 AWS 응답에 관측행 없음'), { code: 'AWS_NO_ROWS' });
+  }
 
   const readRain = value => {
     const mm = value ? Number(value) : NaN;
@@ -1306,7 +1322,7 @@ async function fetchAwsRegions(key, { getCached, setCached, fetchImpl = fetch, n
     };
   });
   const payload = { ok: true, kind: 'aws-observations', regions };
-  setCached(cacheKey, payload, 120000);
+  if (regions.some(row => row.obsTimeKst)) setCached(cacheKey, payload, 120000);
   return payload;
 }
 
@@ -4353,6 +4369,7 @@ const SHARED_CACHE = new Map();
 const INFLIGHT = new Map();
 const REQUESTS = new Map();
 const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v3/last-good/r13';
+const AWS_LAST_GOOD_PATH = '/__worker_aws/last-good/r13';
 let workerHourlyRevalidateUntil = 0;
 
 function shortTerm12FreshCacheKey(nowMs = Date.now()) {
@@ -5894,21 +5911,47 @@ export default {
         const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
         if (awsEdgeHit) return awsEdgeHit;
       }
+      let data;
+      let sourceError;
       try {
-        const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
-        const hasValidAws = data?.ok !== false
-          && Array.isArray(data?.regions)
-          && data.regions.some(r => Boolean(r?.obsTimeKst));
-        const res = jsonResponse(request, env, 200, data, {
-          'Cache-Control': hasValidAws
-            ? 'public, max-age=0, s-maxage=90'
-            : 'no-store'
-        });
-        if (hasValidAws) putEdgeCache(ctx, awsCacheReq, res);
-        return res;
-      } catch {
-        return jsonResponse(request, env, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
+        data = await withInFlight('aws-observations', () => fetchAwsRegions(key, {
+          getCached, setCached, force: bypassAwsEdge
+        }));
+      } catch (error) {
+        sourceError = {
+          code: error.code || 'AWS_UNAVAILABLE',
+          error: error.code ? error.message : 'AWS 관측을 수신할 수 없습니다.',
+          upstreamStatus: error.upstreamStatus ?? null
+        };
       }
+      if (data?.regions.some(row => row.obsTimeKst)) {
+        const res = jsonResponse(request, env, 200, data, { 'Cache-Control': 'public, max-age=0, s-maxage=90' });
+        putEdgeCache(ctx, awsCacheReq, res);
+        const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
+        putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
+        return res;
+      }
+      const noStore = { 'Cache-Control': 'no-store' };
+      if (!bypassAwsEdge) {
+        const previous = await readEdgeCachedJson(AWS_LAST_GOOD_PATH);
+        const now = Date.now();
+        const day = isoKst(kst(now)).slice(0, 10);
+        const regions = previous?.regions.map(row => {
+          const age = now - Date.parse(row.obsTimeKst);
+          if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < 15 * 60000) return row;
+          return { id: row.id, obsStnId: row.obsStnId, obsStnName: row.obsStnName,
+            obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
+        });
+        if (regions?.some(row => row.obsTimeKst)) {
+          return jsonResponse(request, env, 200, {
+            ...previous, regions, servedFromLastGood: true,
+            sourceError: sourceError || { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' }
+          }, noStore);
+        }
+      }
+      return sourceError
+        ? jsonResponse(request, env, 502, { ok: false, ...sourceError }, noStore)
+        : jsonResponse(request, env, 200, data, noStore);
     }
 
     // Check Edge Cache API (normalized radar key unless force / hard / refresh / refreshShort / refreshUltra / revalidate)

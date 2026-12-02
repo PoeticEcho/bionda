@@ -1,6 +1,7 @@
 import * as forecastFreshnessModule from './forecast-freshness.js';
 import { apiUrl } from './config.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
+import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
 const BRANCH_STN_IDS = new Set(['14206', '14409', '14207', '14208', '14209', '14103', '14410']);
 
@@ -137,6 +138,30 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
   };
 }
 
+export function evaluateAwsHealth(payload, nowMs = Date.now()) {
+  if (!payload?.ok || payload.kind !== 'aws-observations' || !Array.isArray(payload.regions)) {
+    return { status: 'degraded', error: payload?.error || 'AWS 관측 미수신' };
+  }
+  const expected = new Set(SHORT13_ROUTE_ORDER);
+  const observations = new Map();
+  for (const row of payload.regions) {
+    if (expected.has(row?.id) && freshAwsObservation(row, nowMs)) observations.set(row.id, row);
+  }
+  const temperatures = [...observations.values()].filter(row => Number.isFinite(row.obsTemp));
+  const latest = temperatures.reduce((max, row) => !max || Date.parse(row.obsTimeKst) > Date.parse(max)
+    ? row.obsTimeKst : max, null);
+  const hamyang = observations.get('hamyang')?.obsTemp;
+  return {
+    status: temperatures.length === expected.size && !payload.servedFromLastGood ? 'healthy' : 'degraded',
+    received: temperatures.length,
+    expected: expected.size,
+    latest,
+    exampleTemp: Number.isFinite(hamyang) ? `${hamyang.toFixed(1)}°C` : null,
+    error: payload.sourceError?.error || (temperatures.length === 0 ? '최신 기온 관측 없음' : null),
+    cached: Boolean(payload.servedFromLastGood)
+  };
+}
+
 export function evaluateWarningsHealth(healthPayload, wrnPayload) {
   const runtime = {
     forecastConfigured: Boolean(healthPayload?.forecastConfigured),
@@ -221,6 +246,7 @@ if (typeof document !== 'undefined') {
     const rw = state.rwis || { status: 'checking' };
     const s13 = state.shortTerm13 || { status: 'checking' };
     const wrn = state.warnings || { status: 'checking' };
+    const aws = state.aws || { status: 'checking' };
     const cards = [
       `
         <article class="ops-card">
@@ -279,6 +305,17 @@ if (typeof document !== 'undefined') {
             ${kvRow('예보/도로/CCTV 키 구성', wrn.runtime ? `${wrn.runtime.forecastConfigured ? '예보✓' : '예보✗'} · ${wrn.runtime.roadConfigured ? '도로✓' : '도로✗'} · ${wrn.runtime.cctvConfigured ? 'CCTV✓' : 'CCTV✗'}` : '—')}
           </div>
         </article>
+      `,
+      `
+        <article class="ops-card">
+          <div class="ops-card-head"><h2>🌡️ AWS 현재 기온 (1분 실측)</h2>${pillHtml(aws.status)}</div>
+          <div class="ops-kv-list">
+            ${kvRow('관측 수신', aws.received != null ? `${aws.received} / ${aws.expected}곳` : '—')}
+            ${kvRow('최신 관측시각', aws.status === 'checking' ? '조회 중…' : fmtTime(aws.latest))}
+            ${kvRow('함양읍 현재 기온', aws.exampleTemp)}
+            ${kvRow('수신 상태', aws.cached ? `직전 관측 사용 · ${aws.error || '원천 지연'}` : (aws.error || (aws.status === 'healthy' ? '조회 정상' : aws.received > 0 ? '일부 지역 미수신' : '—')))}
+          </div>
+        </article>
       `
     ];
     $('diagCardsGrid').innerHTML = cards.join('');
@@ -298,7 +335,8 @@ if (typeof document !== 'undefined') {
       roadRisk012: { status: 'checking' },
       rwis: { status: 'checking' },
       shortTerm13: { status: 'checking' },
-      warnings: { status: 'checking' }
+      warnings: { status: 'checking' },
+      aws: { status: 'checking' }
     };
 
     const total = Object.keys(state).length;
@@ -361,6 +399,11 @@ if (typeof document !== 'undefined') {
           const wVal = wRes.status === 'fulfilled' ? wRes.value : { ok: false, error: wRes.reason?.message || '특보 지연' };
           state.warnings = evaluateWarningsHealth(hVal, wVal);
         })
+        .finally(stepDone),
+
+      fetchJsonDiag(apiUrl(`/api/short-term-12?view=aws${forceQs}`), { timeoutMs: 15000, retries: 0, force })
+        .then(v => { state.aws = evaluateAwsHealth(v); })
+        .catch(e => { state.aws = evaluateAwsHealth({ error: e?.message }); })
         .finally(stepDone)
     ];
 

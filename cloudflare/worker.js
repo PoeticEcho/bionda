@@ -98,6 +98,7 @@ const SHARED_CACHE = new Map();
 const INFLIGHT = new Map();
 const REQUESTS = new Map();
 const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v3/last-good/r13';
+const AWS_LAST_GOOD_PATH = '/__worker_aws/last-good/r13';
 let workerHourlyRevalidateUntil = 0;
 
 function shortTerm12FreshCacheKey(nowMs = Date.now()) {
@@ -1639,21 +1640,47 @@ export default {
         const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
         if (awsEdgeHit) return awsEdgeHit;
       }
+      let data;
+      let sourceError;
       try {
-        const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
-        const hasValidAws = data?.ok !== false
-          && Array.isArray(data?.regions)
-          && data.regions.some(r => Boolean(r?.obsTimeKst));
-        const res = jsonResponse(request, env, 200, data, {
-          'Cache-Control': hasValidAws
-            ? 'public, max-age=0, s-maxage=90'
-            : 'no-store'
-        });
-        if (hasValidAws) putEdgeCache(ctx, awsCacheReq, res);
-        return res;
-      } catch {
-        return jsonResponse(request, env, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
+        data = await withInFlight('aws-observations', () => fetchAwsRegions(key, {
+          getCached, setCached, force: bypassAwsEdge
+        }));
+      } catch (error) {
+        sourceError = {
+          code: error.code || 'AWS_UNAVAILABLE',
+          error: error.code ? error.message : 'AWS 관측을 수신할 수 없습니다.',
+          upstreamStatus: error.upstreamStatus ?? null
+        };
       }
+      if (data?.regions.some(row => row.obsTimeKst)) {
+        const res = jsonResponse(request, env, 200, data, { 'Cache-Control': 'public, max-age=0, s-maxage=90' });
+        putEdgeCache(ctx, awsCacheReq, res);
+        const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
+        putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
+        return res;
+      }
+      const noStore = { 'Cache-Control': 'no-store' };
+      if (!bypassAwsEdge) {
+        const previous = await readEdgeCachedJson(AWS_LAST_GOOD_PATH);
+        const now = Date.now();
+        const day = isoKst(kst(now)).slice(0, 10);
+        const regions = previous?.regions.map(row => {
+          const age = now - Date.parse(row.obsTimeKst);
+          if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < 15 * 60000) return row;
+          return { id: row.id, obsStnId: row.obsStnId, obsStnName: row.obsStnName,
+            obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
+        });
+        if (regions?.some(row => row.obsTimeKst)) {
+          return jsonResponse(request, env, 200, {
+            ...previous, regions, servedFromLastGood: true,
+            sourceError: sourceError || { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' }
+          }, noStore);
+        }
+      }
+      return sourceError
+        ? jsonResponse(request, env, 502, { ok: false, ...sourceError }, noStore)
+        : jsonResponse(request, env, 200, data, noStore);
     }
 
     // Check Edge Cache API (normalized radar key unless force / hard / refresh / refreshShort / refreshUltra / revalidate)

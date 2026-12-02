@@ -1106,11 +1106,16 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/short-term-12' && requestUrl.searchParams.get('view') === 'aws') {
       const key = getServiceKey();
       if (!key) return sendJson(res, 503, { ok: false, code: 'KEY_MISSING' });
+      const force = ['force', 'refresh', 'hard'].some(name => requestUrl.searchParams.get(name) === '1');
       try {
-        const data = await withInFlight('aws-observations', () => fetchAwsRegions(key, { getCached, setCached }));
+        const data = await withInFlight(`aws-observations|${force}`, () => fetchAwsRegions(key, { getCached, setCached, force }));
         return sendJson(res, 200, data, { 'Cache-Control': 'no-store' });
-      } catch {
-        return sendJson(res, 502, { ok: false, error: 'AWS 관측을 수신할 수 없습니다.' });
+      } catch (error) {
+        return sendJson(res, 502, {
+          ok: false, code: error.code || 'AWS_UNAVAILABLE',
+          error: error.code ? error.message : 'AWS 관측을 수신할 수 없습니다.',
+          upstreamStatus: error.upstreamStatus ?? null
+        }, { 'Cache-Control': 'no-store' });
       }
     }
 
