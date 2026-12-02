@@ -349,6 +349,38 @@ export function branchAlertItems(zones, { fsmTime, frgTime } = {}) {
   });
 }
 
+// 구간 카드 표출용 관측소. 경보와 012 분석은 구간 내부 관측소 매핑을 사용한다.
+const ZONE_CARD_STATIONS = {
+  '180': { road: '14207', air: '14207', nearby: true },
+  '220': { road: '14103', air: '14103', nearby: true },
+  '230': { road: '14410', air: '14103', nearby: false }
+};
+
+function zoneCardObservation(suffix, stations) {
+  const mapping = ZONE_CARD_STATIONS[suffix];
+  if (!mapping) return null;
+  const road = stations.get(mapping.road);
+  const air = stations.get(mapping.air);
+  const stationLabel = id => CORRIDOR_MAP_STATIONS.find(station => station.stnId === id)?.shortName || id;
+  const stationName = stationLabel(mapping.road);
+  const airStationName = stationLabel(mapping.air);
+  const minRoadTemp = Number.isFinite(road?.roadTemp) ? road.roadTemp : null;
+  const minAirTemp = Number.isFinite(air?.temp) ? air.temp : null;
+  const hasObservation = minRoadTemp !== null || minAirTemp !== null;
+  return {
+    stationId: mapping.road,
+    stationName,
+    airStationId: mapping.air,
+    airStationName,
+    minRoadTemp,
+    minAirTemp,
+    surfaceCode: road?.surfaceCode ?? null,
+    surfaceState: road?.surfaceState === '관측중' ? '' : (road?.surfaceState || ''),
+    obsStatus: hasObservation ? (mapping.nearby ? 'nearby-ref' : 'direct') : (stations.size ? 'sensor-fault' : 'pending'),
+    isNearbyRef: mapping.nearby
+  };
+}
+
 export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadRisk = null, shortTerm13 = null } = {}) {
   const stnById = new Map();
   let corridorPresentCount = 0;
@@ -531,6 +563,7 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadR
         isSensorFault: obsStatus === 'sensor-fault',
         stations: matchedStations
       },
+      cardRoadObs: zoneCardObservation(zone.suffix, stnById),
       shortForecast: {
         regionNames: matchedRegions.map(r => r.name),
         minTemp: fcstMinTemp,
@@ -1372,19 +1405,20 @@ function estimateRecentHourlySlope(points = []) {
  * - 6h 실측: /api/road-obs-trend 관측소 이력 + 최신 실황 값(curVal) 동기화
  * - +2h 예측: 기온은 단기예보(+1h, +2h) 변화량 반영, 노면은 단기예보 ΔTA + 최근 노면 냉각/상승 기울기 결합
  */
-export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 = null, nowMs = Date.now() } = {}) {
+export function buildZoneTempTrendSeries({ zone, roadObs = zone?.roadObs, roadTrend = null, shortTerm13 = null, nowMs = Date.now() } = {}) {
   const mapInfo = ZONE_INTEGRATION_MAP[zone?.suffix] || { stnIds: [], nearStnIds: [], regionIds: [] };
   const trendStations = roadTrend?.stations || {};
   const trendTimes = Array.isArray(roadTrend?.times) ? roadTrend.times : [];
   const baseStnIds = (mapInfo.stnIds && mapInfo.stnIds.length) ? mapInfo.stnIds : (mapInfo.nearStnIds || []);
-  const candidateIds = [...new Set([zone?.roadObs?.stationId, ...baseStnIds].filter(Boolean).map(String))];
+  const candidateIds = [...new Set([roadObs?.stationId, ...baseStnIds].filter(Boolean).map(String))];
+  const fixedStations = Boolean(roadObs?.airStationId);
   const hasAnyFinite = (arr) => Array.isArray(arr) && arr.some(Number.isFinite);
-  const trStnId = candidateIds.find(id => hasAnyFinite(trendStations[id]?.tr))
+  const trStnId = fixedStations ? roadObs.stationId : (candidateIds.find(id => hasAnyFinite(trendStations[id]?.tr))
     || candidateIds.find(id => trendStations[id])
     || candidateIds[0]
-    || '';
+    || '');
   // 교량 결빙감시 관측소(죽산천교 14409, 논공교 14410 등)는 TR1만 있고 TA가 null이므로 동일 구간의 기온 보유 관측소(남상졸음 14207, 논공휴 14103)로 자동 보완
-  const taStnId = candidateIds.find(id => hasAnyFinite(trendStations[id]?.ta)) || trStnId;
+  const taStnId = fixedStations ? roadObs.airStationId : (candidateIds.find(id => hasAnyFinite(trendStations[id]?.ta)) || trStnId);
   const trStnSeries = trStnId ? trendStations[trStnId] : null;
   const taStnSeries = taStnId ? trendStations[taStnId] : null;
 
@@ -1419,9 +1453,9 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
     return pts;
   };
 
-  const isSensorFault = zone?.roadObs?.obsStatus === 'sensor-fault';
-  const liveTr = !isSensorFault && Number.isFinite(zone?.roadObs?.minRoadTemp) ? zone.roadObs.minRoadTemp : null;
-  const liveTa = !isSensorFault && Number.isFinite(zone?.roadObs?.minAirTemp) ? zone.roadObs.minAirTemp : null;
+  const isSensorFault = roadObs?.obsStatus === 'sensor-fault';
+  const liveTr = !isSensorFault && Number.isFinite(roadObs?.minRoadTemp) ? roadObs.minRoadTemp : null;
+  const liveTa = !isSensorFault && Number.isFinite(roadObs?.minAirTemp) ? roadObs.minAirTemp : null;
   const obsTr = buildObs(trStnSeries?.tr, liveTr);
   const obsTa = buildObs(taStnSeries?.ta, liveTa);
 
@@ -1429,8 +1463,8 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
   const slopeTr = estimateRecentHourlySlope(obsTr);
   const slopeTa = estimateRecentHourlySlope(obsTa);
 
-  const curTr = isSensorFault ? null : (obsTr.length ? obsTr[obsTr.length - 1].v : liveTr);
-  const curTa = isSensorFault ? null : (obsTa.length ? obsTa[obsTa.length - 1].v : liveTa);
+  const curTr = !fixedStations && !isSensorFault && obsTr.length ? obsTr.at(-1).v : liveTr;
+  const curTa = !fixedStations && !isSensorFault && obsTa.length ? obsTa.at(-1).v : liveTa;
 
   // 기온(TA) +1h, +2h 예측 (실측 기준점 보정)
   const predTa = [];
@@ -1504,8 +1538,8 @@ export function buildZoneTempTrendSeries({ zone, roadTrend = null, shortTerm13 =
 
   return {
     stationId: trStnId,
-    stationName: trStnSeries?.name || zone?.roadObs?.stationName || '',
-    airStationName: taStnSeries?.name || '',
+    stationName: trStnSeries?.name || roadObs?.stationName || '',
+    airStationName: taStnSeries?.name || roadObs?.airStationName || '',
     tr: finalize(obsTr, predTr, curTr),
     ta: finalize(obsTa, predTa, curTa)
   };
@@ -1613,7 +1647,7 @@ export function renderMicroSparklineSvg(series, { kind = 'road', uid = 'sp', lig
   }
 
   // 현재 시점 앵커 점
-  if (obsCoords.length >= 1) {
+  if (obsCoords.length >= 1 && series.curVal !== null) {
     parts.push(`<circle class="sp-now" cx="${anchor[0]}" cy="${anchor[1]}" r="2.3" fill="${stroke}" stroke="${ringBg}" stroke-width="1"/>`);
   }
 

@@ -2,7 +2,7 @@ import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
 import { fetchCctvDirectory } from './cctv-request.js';
-import { cameraDirectory, cameraId } from './cctv-order.js';
+import { cameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
 import {
   readPageCache,
   writePageCache,
@@ -193,8 +193,7 @@ const state = {
   dwellTimer: null,
   loadPromise: null,
   hls: null,
-  activeCamIndex: -1,
-  activeCamId: ''
+  activeCamera: null
 };
 
 /* ───────────────────── 좌표 투영 & 노선 지오메트리 ───────────────────── */
@@ -826,7 +825,7 @@ function renderCorridorMap(enriched) {
       const calloutTitle = lines.isFault
         ? `[센서 결측 · 미수신] 도로기상관측소(${stn.label}, ${stn.km.toFixed(1)}km) 실측값(-999) 미수신 상태 · 기상청 RWIS에서도 '-'로 표출됨 (클릭 시 인근 실시간 CCTV 확인)`
         : `[도로기상관측 ${stn.km.toFixed(1)}km · ${esc(stn.label)}] ${esc(lines.titleLeft)} ${esc(lines.titleRight)} · ${esc(lines.subLine)} (클릭 시 인근 실시간 CCTV 재생)`;
-      out.push(`<g class="rwis-stn-hit${stnBlinkCls}${lines.isFault ? ' is-stn-fault' : ''}" data-km="${stn.km}" data-name="${esc(stn.shortName || stn.label)}" style="cursor:pointer">`);
+      out.push(`<g class="rwis-stn-hit${stnBlinkCls}${lines.isFault ? ' is-stn-fault' : ''}" data-km="${stn.km}" data-stn-id="${stn.stnId}" data-name="${esc(stn.shortName || stn.label)}" style="cursor:pointer">`);
       out.push(`<title>${esc(calloutTitle)}</title>`);
       out.push(`<circle cx="${n1(dcx)}" cy="${n1(anchorY)}" r="2.6" fill="${barCol}" opacity="0.88"/>`);
       out.push(`<g transform="translate(${n1(dcx)}, ${n1(dcy)})" filter="url(#rwShadow)">`);
@@ -896,7 +895,13 @@ function renderCorridorMap(enriched) {
     el.addEventListener('click', () => {
       const km = Number(el.dataset.km);
       const name = el.dataset.name || '';
-      if (Number.isFinite(km)) openPointCctvByName(name, km);
+      if (el.dataset.stnId === '14208') {
+        const id = 'cctv00005776';
+        const playable = getMainCctvEntries().filter(entry => entry.camera.url);
+        openMainCamera(findCameraEntry(playable, id) || catalogCameraEntry(id));
+      } else if (Number.isFinite(km)) {
+        openPointCctvByName(name, km);
+      }
     });
   });
   stage.querySelectorAll('.short13-hit').forEach(el => {
@@ -934,19 +939,22 @@ function renderZoneCards(enriched) {
         : `${state.dir === 'E' ? '대구' : '광주'} ${LEVEL_NAME[lv]}`;
 
     // Road Obs + 6h 실측 · 2h 예측 초소형 인라인 스파크라인 (P2.5)
-    const ro = z.roadObs;
+    const ro = z.cardRoadObs || z.roadObs;
     const isSensorFault = ro.obsStatus === 'sensor-fault';
     const isNearbyRef = Boolean(ro.isNearbyRef);
     const hasRoadTemp = Number.isFinite(ro.minRoadTemp);
     const hasAirTemp = Number.isFinite(ro.minAirTemp);
+    const checkField = Boolean(z.cardRoadObs) && ro.obsStatus !== 'pending';
+    const missingRoad = !hasRoadTemp && (isSensorFault || checkField);
+    const missingAir = !hasAirTemp && (isSensorFault || checkField);
     const tempCls = hasRoadTemp
       ? (ro.minRoadTemp <= 0.5 ? 'is-freeze' : ro.minRoadTemp <= 2.5 ? 'is-cold' : '')
-      : (isSensorFault ? 'is-fault' : '');
+      : (missingRoad ? 'is-fault' : '');
     const airCls = hasAirTemp
       ? (ro.minAirTemp < 0 ? 'is-freeze' : ro.minAirTemp <= 0.5 ? 'is-cold' : '')
-      : (isSensorFault ? 'is-fault' : '');
-    const roadTempVal = hasRoadTemp ? `${ro.minRoadTemp.toFixed(1)}°` : (isSensorFault ? '결측' : '—');
-    const airTempVal = hasAirTemp ? `${ro.minAirTemp.toFixed(1)}°` : (isSensorFault ? '결측' : '—');
+      : (missingAir ? 'is-fault' : '');
+    const roadTempVal = hasRoadTemp ? `${ro.minRoadTemp.toFixed(1)}°` : (missingRoad ? '결측' : '—');
+    const airTempVal = hasAirTemp ? `${ro.minAirTemp.toFixed(1)}°` : (missingAir ? '결측' : '—');
 
     const surfLabel = ro.surfaceState || '';
     const surfCode = Number(ro.surfaceCode);
@@ -956,10 +964,13 @@ function renderZoneCards(enriched) {
       : surfLabel
         ? `<span class="rzc-surf-chip${isMoistChip ? ' is-wet' : ''}">${esc(surfLabel)}</span>`
         : '';
-    const basisTxt = formatStationBasisLabel(ro.stationName, { isNearbyRef, isFault: isSensorFault });
+    const splitSources = z.cardRoadObs && ro.airStationId !== ro.stationId;
+    const basisTxt = splitSources
+      ? `노면 ${ro.stationName} · 기온 ${ro.airStationName}`
+      : formatStationBasisLabel(ro.stationName, { isNearbyRef, isFault: isSensorFault && !isNearbyRef });
     const basisCls = isSensorFault ? ' is-fault' : isNearbyRef ? ' is-nearby' : '';
     const basisTitle = isNearbyRef
-      ? '해당 IC 구간 내부에는 기상청 설치 RWIS가 없어 최단거리 인접 RWIS 실측값을 참고로 표출합니다 (경보 격상에는 미반영)'
+      ? '해당 IC 구간 내부에는 기상청 설치 RWIS가 없어 인접 RWIS 실측값을 참고로 표출합니다 (경보 격상에는 미반영)'
       : isSensorFault
         ? '기상청 도로기상관측소 센서 결측(-999) 상태입니다 (기상청 RWIS 누리집에서도 동일하게 - 로 표시됨)'
         : '';
@@ -969,6 +980,7 @@ function renderZoneCards(enriched) {
 
     const trend = buildZoneTempTrendSeries({
       zone: z,
+      roadObs: ro,
       roadTrend: state.roadTrend,
       shortTerm13: state.shortTerm13,
       nowMs: Date.now()
@@ -984,10 +996,10 @@ function renderZoneCards(enriched) {
       return `<span class="rzc-pred-chip ${cls}">${arrow}${s.pred2h.toFixed(1)}°</span>`;
     };
 
-    const formatTrendTitle = (label, s, extra) => {
+    const formatTrendTitle = (label, s, extra, missing) => {
       const segs = [`[${label} · 6h 실측 + 2h 예측]`];
-      if (isSensorFault) {
-        segs.push('관측소 센서 결측(-999) · 기상청 미수신');
+      if (missing) {
+        segs.push('최신 실측 미수신');
       } else if (s.startVal !== null && s.curVal !== null) {
         const sign = s.delta6h > 0 ? '+' : '';
         segs.push(`6h전 ${s.startVal.toFixed(1)}°C → 현재 ${s.curVal.toFixed(1)}°C (${sign}${s.delta6h.toFixed(1)}°C)`);
@@ -1007,8 +1019,8 @@ function renderZoneCards(enriched) {
     const roadSparkSvg = renderMicroSparklineSvg(trend.tr, { kind: 'road', uid: `z${z.suffix}-tr`, lightMode: isLightSpark });
     const airSparkSvg = renderMicroSparklineSvg(trend.ta, { kind: 'air', uid: `z${z.suffix}-ta`, lightMode: isLightSpark });
     const stnRoleLabel = isNearbyRef ? '인접 참고 관측소' : '관측소';
-    const roadTitle = formatTrendTitle('노면 TR1', trend.tr, trend.stationName ? `${stnRoleLabel}: ${trend.stationName}` : '');
-    const airTitle = formatTrendTitle('기온 TA', trend.ta, surfLabel ? `노면상태: ${surfLabel}` : '13개소 단기예보 연동');
+    const roadTitle = formatTrendTitle('노면 TR1', trend.tr, trend.stationName ? `${stnRoleLabel} ${trend.stationName}` : '', missingRoad);
+    const airTitle = formatTrendTitle('기온 TA', trend.ta, trend.airStationName ? `${stnRoleLabel} ${trend.airStationName}` : '', missingAir);
 
     // Short-term 13 forecast line
     const sf = z.shortForecast;
@@ -1455,20 +1467,17 @@ function getMainCctvEntries() {
     }
     if (fallback.length) return fallback.sort((a, b) => a.km - b.km);
   }
-  return corridorCatalog.map(record => ({
-    record, camera: { id: record.id, name: record.name }, displayName: record.name,
-    km: record.km, position: `${record.km.toFixed(2)}k`
-  }));
+  return corridorCatalog.map(record => catalogCameraEntry(record.id));
 }
 
 let cameraDirectoryRequest = 0;
-async function loadCameraDirectory(refresh) {
+async function loadCameraDirectory(refresh, onRetry = () => {}) {
   const request = ++cameraDirectoryRequest;
   const retry = $('cctvDirectoryRetry');
   retry.disabled = true;
   try {
     const res = await fetchCctvDirectory(apiUrl('/api/cctv' + (refresh ? '?refresh=1' : '')), {
-      cache: refresh ? 'no-store' : 'default', signal: AbortSignal.timeout(18000), onRetry: () => {}
+      cache: refresh ? 'no-store' : 'default', signal: AbortSignal.timeout(18000), onRetry
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const value = await res.json();
@@ -1477,6 +1486,12 @@ async function loadCameraDirectory(refresh) {
     state.cctvError = '';
     state.cctvPayload = value;
     state.cctvFetchedAt = Date.now();
+    const active = state.activeCamera;
+    if (active) {
+      const refreshed = findActiveCamera(active);
+      if (!active.camera.url && refreshed) openMainCamera(refreshed);
+      else renderModalNavigation();
+    }
     return true;
   } catch (err) {
     if (request === cameraDirectoryRequest) state.cctvError = err?.message || '연결 실패';
@@ -1564,8 +1579,8 @@ function renderCctvList() {
   listEl.querySelectorAll('.rcr-play').forEach(btn => {
     btn.addEventListener('click', () => {
       const entries = getMainCctvEntries();
-      const idx = entries.findIndex(e => cameraId(e.camera) === btn.dataset.camId);
-      if (idx >= 0) openMainCctvByIndex(idx);
+      const entry = findCameraEntry(entries, btn.dataset.camId);
+      if (entry?.camera.url) openMainCamera(entry);
     });
   });
 }
@@ -1611,9 +1626,14 @@ function playMainCameraEntry(entry) {
   $('rwisModalSub').textContent = `${entry.position} · 광주대구선 (${entry.record?.directions || '양방향'})`;
   const standaloneUrl = new URL('cctv.html', location.href);
   standaloneUrl.searchParams.set('id', cid);
+  if (entry.record) standaloneUrl.searchParams.set('fallback', entry.record.id);
   $('rwisModalOpenUrl').href = standaloneUrl.href;
   $('rwisModalMeta').textContent = '로드플러스·ITS 실시간 CCTV (새로고침 시 최신 스트림 토큰 갱신)';
   setModalOverlay(false);
+  if (!safeUrl) {
+    setModalOverlay(true, '영상 미수신', `${entry.displayName} 영상 주소를 새로고침으로 다시 확인할 수 있습니다.`);
+    return;
+  }
 
   const isHls = /hls|m3u8/i.test(`${cam.format || ''} ${safeUrl}`) || /ktict\.co\.kr|hscdn\.com/i.test(safeUrl);
   if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
@@ -1635,44 +1655,45 @@ function playMainCameraEntry(entry) {
   }
 }
 
-function openMainCctvByIndex(index) {
-  const entries = getMainCctvEntries();
-  if (!entries.length) return;
-  const safeIdx = Math.max(0, Math.min(entries.length - 1, index));
-  const entry = entries[safeIdx];
-  if (!entry.camera.url) { setSideTab('cctv'); return; }
-  state.activeCamIndex = safeIdx;
-  state.activeCamId = cameraId(entry.camera);
+function findActiveCamera(entry) {
+  const playable = getMainCctvEntries().filter(item => item.camera.url);
+  return findCameraEntry(playable, cameraId(entry.camera)) || findCameraEntry(playable, entry.record?.id);
+}
+
+function renderModalNavigation() {
+  updateCameraNavigation($('rwisModalPrev'), $('rwisModalNext'),
+    getMainCctvEntries(), state.activeCamera, openMainCamera);
+}
+
+function openMainCamera(entry) {
+  state.activeCamera = entry;
   $('rwisCctvModal').hidden = false;
   playMainCameraEntry(entry);
+  renderModalNavigation();
 }
 
 async function refreshActiveModalCctv() {
-  setModalOverlay(true, 'CCTV 스트림 주소 갱신 중…', '메인페이지(/api/cctv)에서 최신 스트림 주소를 받아오고 있습니다.');
+  const active = state.activeCamera;
+  if (!active) return;
+  const retry = $('rwisModalRetry');
+  retry.disabled = true;
+  setModalOverlay(true, 'CCTV 스트림 주소 갱신 중…', '최신 스트림 주소를 받아오고 있습니다.');
   try {
-    const res = await fetchCctvDirectory(apiUrl('/api/cctv?refresh=1'), {
-      cache: 'no-store',
-      onRetry: () => setModalOverlay(true, 'CCTV 재연결 중…', '응답이 지연되어 자동으로 다시 연결하고 있습니다.')
+    const loaded = await loadCameraDirectory(true, () => {
+      if (state.activeCamera === active) {
+        setModalOverlay(true, 'CCTV 재연결 중…', '응답이 지연되어 자동으로 다시 연결하고 있습니다.');
+      }
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const payload = await res.json();
-    if (payload?.cctvs?.length) {
-      state.cctvError = '';
-      state.cctvPayload = payload;
-      state.cctvFetchedAt = Date.now();
+    // 새로고침 사이에 이동했거나 닫은 팝업의 선택을 복원하지 않는다.
+    if (state.activeCamera !== active) return;
+    if (loaded) {
       persistCache();
-      renderCctvList();
-    }
-    const entries = getMainCctvEntries();
-    let idx = entries.findIndex(e => cameraId(e.camera) === state.activeCamId);
-    if (idx < 0) idx = Math.max(0, Math.min(entries.length - 1, state.activeCamIndex));
-    if (idx >= 0 && entries[idx]) {
-      openMainCctvByIndex(idx);
+      openMainCamera(findActiveCamera(active) || { ...active, camera: { ...active.camera, url: '' } });
     } else {
-      throw new Error('연결된 CCTV를 찾을 수 없습니다.');
+      setModalOverlay(true, 'CCTV 새로고침 실패', state.cctvError || '영상 주소를 받지 못했습니다.');
     }
-  } catch (err) {
-    setModalOverlay(true, 'CCTV 새로고침 실패', String(err?.message || err));
+  } finally {
+    retry.disabled = false;
   }
 }
 
@@ -1695,14 +1716,14 @@ function openPointCctvByName(name, km = NaN) {
     });
   }
   if (idx < 0) idx = 0;
-  openMainCctvByIndex(idx);
+  if (entries[idx].camera.url) openMainCamera(entries[idx]);
+  else setSideTab('cctv');
 }
 
 function closeCctvModal() {
   clearModalVideo();
   $('rwisCctvModal').hidden = true;
-  state.activeCamIndex = -1;
-  state.activeCamId = '';
+  state.activeCamera = null;
 }
 
 /* ───────────────────── PNG 리포트 저장 ───────────────────── */
@@ -2579,15 +2600,6 @@ $('rwisModalClose')?.addEventListener('click', closeCctvModal);
 $('rwisCctvModal')?.addEventListener('click', e => {
   if (e.target === $('rwisCctvModal')) closeCctvModal();
 });
-$('rwisModalPrev')?.addEventListener('click', () => {
-  if (state.activeCamIndex > 0) openMainCctvByIndex(state.activeCamIndex - 1);
-});
-$('rwisModalNext')?.addEventListener('click', () => {
-  const entries = getMainCctvEntries();
-  if (state.activeCamIndex >= 0 && state.activeCamIndex < entries.length - 1) {
-    openMainCctvByIndex(state.activeCamIndex + 1);
-  }
-});
 $('rwisModalRetry')?.addEventListener('click', () => {
   refreshActiveModalCctv();
 });
@@ -2597,13 +2609,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape') closeCctvModal();
-  else if (e.key === 'ArrowLeft' && state.activeCamIndex > 0) openMainCctvByIndex(state.activeCamIndex - 1);
-  else if (e.key === 'ArrowRight') {
-    const entries = getMainCctvEntries();
-    if (state.activeCamIndex >= 0 && state.activeCamIndex < entries.length - 1) {
-      openMainCctvByIndex(state.activeCamIndex + 1);
-    }
-  }
+  else if (e.key === 'ArrowLeft') $('rwisModalPrev').click();
+  else if (e.key === 'ArrowRight') $('rwisModalNext').click();
 });
 
 /* ───────────────────── 초기화 ───────────────────── */

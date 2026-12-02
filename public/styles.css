@@ -2764,6 +2764,26 @@ body.dark-mode .backend-pill.is-snapshot { background: #3b2a10; color: #fcd34d; 
   font-weight: 750;
   text-decoration: none;
 }
+.cctv-tools .cctv-step,
+.rwis-modal-foot .cctv-step {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  white-space: normal;
+  text-align: center;
+  max-width: 100%;
+  min-height: 36px;
+}
+.cctv-step small {
+  display: block;
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cctv-step small:empty { display: none; }
+.cctv-step:disabled { opacity: 0.5; cursor: default; }
 .cctv-tools a:hover { border-color: var(--action-text); }
 .cctv-page { width: min(calc(100% - 24px), 1100px); margin: 12px auto; }
 @media (max-width: 650px) { .detail-tools { position: static; margin-top: 10px; } }
