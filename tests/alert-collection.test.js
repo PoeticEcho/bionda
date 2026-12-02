@@ -144,3 +144,51 @@ test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 
   assert.deepEqual(gapPage.items.map(row => row.kind), ['gap', 'gap_recovered']);
   assert.equal((await worker.fetch(new Request('https://test/api/alert-collection'), {})).status, 503);
 });
+
+test('공식 통보는 지역·종류별로 격상과 다른 특보의 해제, 예비특보 취소를 구분하고 중복을 저장하지 않는다', { skip: !DatabaseSync }, async t => {
+  const { parseWarningNotices } = require('../lib/bionda-core');
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { warningNoticeTitle } = await import('../public/official-warning-notices.js');
+  const head = '#START7777\n# TM_FC, TM_EF, TM_IN, STN, REG_ID, WRN, LVL, CMD, GRD, CNT, RPT, =\n';
+  const makeRow = (reg, type, level, command, status = '4') =>
+    `202612021400, 202612021410, 202612021400, 159, ${reg}, ${type}, ${level}, ${command}, 00, ${status}, 101, =`;
+  const rows = [
+    makeRow('L1083210', 'S', '3', '2'),
+    makeRow('L1083210', 'S', '2', '4'),
+    makeRow('L1083210', 'R', '2', '3'),
+    makeRow('L1083310', 'T', '1', '3'),
+    makeRow('L1083420', 'R', '2', '3', '3'),
+    makeRow('L1010100', 'R', '2', '3')
+  ];
+  const raw = head + rows.join('\n') + '\n#7777END';
+  const notices = parseWarningNotices(raw);
+  assert.equal(notices.length, 4);
+  assert.equal(notices[0].previousLevel, '주의보');
+  let now = Date.parse('2026-12-02T14:02:00+09:00');
+  assert.deepEqual(notices.map(value => warningNoticeTitle(value, now)),
+    ['대설경보 격상 예정', '대설주의보 대치해제 예정', '호우주의보 해제 예정', '태풍 예비특보 취소 예정']);
+  assert.equal(parseWarningNotices(head + '#7777END').length, 0);
+  assert.throws(() => parseWarningNotices(raw.replace('#7777END', '')), /완결성/);
+
+  t.mock.method(Date, 'now', () => now);
+  let fail = false;
+  const collector = new AlertCollection(sqliteContext(), { officialWarnings: async () => {
+    if (fail) throw new Error('원천 타임아웃');
+    return notices;
+  } });
+  await collector.collectWarningNotices(now);
+  now += 60000;
+  await collector.collectWarningNotices(now);
+  const read = async () => (await collector.fetch(new Request('https://collector.local/warning-notices'))).json();
+  const complete = await read();
+  assert.equal(complete.events.length, 4);
+  assert.equal(complete.status, 'complete');
+  assert.equal(complete.cursor, 4);
+  fail = true;
+  now += 60000;
+  await collector.collectWarningNotices(now);
+  const delayed = await read();
+  assert.equal(delayed.status, 'failed');
+  assert.equal(delayed.lastReceivedAt, complete.lastReceivedAt);
+  assert.deepEqual(delayed.events, complete.events);
+});
