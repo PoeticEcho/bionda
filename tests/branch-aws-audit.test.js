@@ -124,6 +124,9 @@ test('AWS 진단은 13개 유효 기온, 캐시, 만료를 구별한다', async 
   assert.deepEqual(evaluateAwsHealth(payload, now), {
     status: 'healthy', received: 13, expected: 13, latest: time, exampleTemp: '8.0°C', error: null, cached: false
   });
+  const partial = evaluateAwsHealth({ ...payload, regions: regions.filter(r => r.id !== 'hamyang') }, now);
+  assert.equal(partial.received, 12);
+  assert.deepEqual(partial.missingRegions, ['함양읍']);
   const retained = { ...payload, servedFromLastGood: true, sourceError: { error: '기상청 AWS HTTP 503' } };
   assert.equal(evaluateAwsHealth(retained, now).status, 'degraded');
   assert.match(renderForecastObservation(regions[0], regions[0]), /현재 8\.0°/);

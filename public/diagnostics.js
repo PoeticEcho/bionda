@@ -1,4 +1,5 @@
 import { apiUrl } from './config.js';
+import { SHORT13_MAP_LOCATIONS } from './rwis-data.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
@@ -145,12 +146,14 @@ export function evaluateAwsHealth(payload, nowMs = Date.now()) {
     if (expected.has(row?.id) && freshAwsObservation(row, nowMs)) observations.set(row.id, row);
   }
   const temperatures = [...observations.values()].filter(row => Number.isFinite(row.obsTemp));
+  const missingRegions = SHORT13_MAP_LOCATIONS.filter(({ id }) => !Number.isFinite(observations.get(id)?.obsTemp)).map(({ name }) => name);
   const latest = temperatures.reduce((max, row) => !max || Date.parse(row.obsTimeKst) > Date.parse(max)
     ? row.obsTimeKst : max, null);
   const hamyang = observations.get('hamyang')?.obsTemp;
   return {
     status: temperatures.length === expected.size && !payload.servedFromLastGood ? 'healthy' : 'degraded',
     ...(payload.source && { source: payload.source }),
+    ...(missingRegions.length && { missingRegions }),
     received: temperatures.length,
     expected: expected.size,
     latest,
@@ -303,20 +306,17 @@ if (typeof document !== 'undefined') {
             ${kvRow('예보/도로/CCTV 키 구성', wrn.runtime ? `${wrn.runtime.forecastConfigured ? '예보✓' : '예보✗'} · ${wrn.runtime.roadConfigured ? '도로✓' : '도로✗'} · ${wrn.runtime.cctvConfigured ? 'CCTV✓' : 'CCTV✗'}` : '—')}
           </div>
         </article>
-      `,
-      `
-        <article class="ops-card">
-          <div class="ops-card-head"><h2>🌡️ AWS 현재 기온 (1분 실측)</h2>${pillHtml(aws.status)}</div>
-          <div class="ops-kv-list">
-            ${kvRow('관측 수신', aws.received != null ? `${aws.received} / ${aws.expected}곳` : '—')}
-            ${kvRow('최신 관측시각', aws.status === 'checking' ? '조회 중…' : fmtTime(aws.latest))}
-            ${kvRow('함양읍 현재 기온', aws.exampleTemp)}
-            ${aws.source ? kvRow('관측 출처', aws.source === 'weather.go.kr' ? '기상청 날씨누리' : '기상청 API허브') : ''}
-            ${kvRow('수신 상태', aws.cached ? `직전 관측 사용 · ${aws.error || '원천 지연'}` : (aws.error || (aws.status === 'healthy' ? '조회 정상' : aws.received > 0 ? '일부 지역 미수신' : '—')))}
-          </div>
-        </article>
       `
     ];
+    $('awsStatus').innerHTML = pillHtml(aws.status);
+    $('awsDetails').innerHTML = [
+      kvRow('관측 수신', aws.received != null ? `${aws.received} / ${aws.expected}곳` : '—'),
+      kvRow('최신 관측시각', aws.status === 'checking' ? '조회 중…' : fmtTime(aws.latest)),
+      kvRow('함양읍 현재 기온', aws.exampleTemp),
+      aws.missingRegions ? kvRow('최신 기온 미수신', aws.missingRegions.join(', ')) : '',
+      aws.source ? kvRow('관측 출처', aws.source === 'weather.go.kr' ? '기상청 날씨누리' : '기상청 API허브') : '',
+      kvRow('수신 상태', aws.cached ? `직전 관측 사용 · ${aws.error || '원천 지연'}` : (aws.error || (aws.status === 'healthy' ? '조회 정상' : aws.received > 0 ? '일부 지역 미수신' : '—')))
+    ].join('');
     $('diagCardsGrid').innerHTML = cards.join('');
   }
 
