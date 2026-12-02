@@ -1922,3 +1922,27 @@ body.rwis-page:not(.dark-mode) .rwis-modal-foot {
 }
 body.rwis-page:not(.dark-mode) .rwis-modal-title { color: #0b2427; }
 body.rwis-page:not(.dark-mode) .rwis-modal-sub { color: #46696d; }
+
+.rwis-update-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  flex: none;
+  margin-block-start: 3px;
+  padding-inline: 4px;
+  font-size: .75rem;
+  line-height: 1.35;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#rwisFooterUpdate { font-weight: 750; }
+
+#cctvDirectoryNotice {
+  padding: 6px 8px;
+  margin-block: 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: .8rem;
+}

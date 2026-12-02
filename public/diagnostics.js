@@ -1,9 +1,11 @@
+import * as forecastFreshnessModule from './forecast-freshness.js';
 import { warningHealthText } from './official-warning-notices.js';
 import { apiUrl } from './config.js';
 import { SHORT13_MAP_LOCATIONS } from './rwis-data.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
+const { getForecastFreshness } = forecastFreshnessModule.default || globalThis.biondaForecastFreshness;
 const BRANCH_STN_IDS = new Set(['14206', '14409', '14207', '14208', '14209', '14103', '14410']);
 
 export function parseDiagTimeMs(raw) {
@@ -121,7 +123,8 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
   const completeRegions = s12.regions.filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
   const mixedGeneration = Boolean(s12.sources?.mixedGeneration);
   const isFallback = Boolean(s12.sources?.isFallback);
-  const status = (completeRegions < 13 || mixedGeneration || isFallback) ? 'degraded' : 'healthy';
+  const freshness = getForecastFreshness(s12, nowMs);
+  const status = freshness.status === 'fresh' ? 'healthy' : 'degraded';
   return {
     status,
     provider: s12.sources?.provider || null,
@@ -134,6 +137,7 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
     expectedRegions: 13,
     mixedGeneration,
     isFallback,
+    freshness,
     snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
   };
 }
@@ -307,7 +311,8 @@ if (typeof document !== 'undefined') {
             ${kvRow('초단기 발표 (ultraBase)', fmtTime(s13.ultraBase))}
             ${s13.vsrt10mBase ? kvRow('10분 초단기 (vsrt10m)', fmtTime(s13.vsrt10mBase)) : ''}
             ${kvRow('수신 완비 지역', s13.completeRegions != null ? `${s13.completeRegions} / ${s13.expectedRegions}곳` : (s13.error || '—'))}
-            ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : '✓ 단일 최신 세대')))}
+            ${s13.freshness?.stale ? kvRow('발표 정합', `이전 발표 · 기대 단기 ${fmtTime(s13.freshness.products.short.expected)}`) : ''}
+            ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : s13.freshness?.stale ? '이전 발표' : '✓ 단일 최신 세대')))}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}
           </div>
         </article>

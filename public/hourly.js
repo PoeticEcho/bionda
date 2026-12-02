@@ -1,3 +1,4 @@
+import * as forecastFreshnessModule from './forecast-freshness.js';
 import { renderForecastBriefing } from './share.js';
 import { openPngShare } from './share-dialog.js';
 import { apiUrl, getApiBase, setApiBase, DEFAULT_API_BASE } from './config.js';
@@ -19,6 +20,9 @@ import { mountTvGuard } from './tv-guard.js';
 import {
   SHORT13_ROUTE_ORDER, forecastArea, freshAwsObservation, renderForecastAwsRain, renderForecastObservation, watchAwsObservations
 } from './forecast-observations.js';
+
+const { getForecastFreshness, isOlderForecastEdition, canPromoteForecastSnapshot } =
+  forecastFreshnessModule.default || globalThis.biondaForecastFreshness;
 
 const SETTINGS_KEY = 'weather-watch:settings:v2';
 const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
@@ -400,8 +404,18 @@ function updateHourlyObservations(rows) {
   if (selected && $('detailDialog').open) $('dSubTag').innerHTML = renderHourlyObservation(selected);
 }
 
+function temperatureProvenance(hour, region) {
+  const source = hour.temperatureSource || (hour.source === 'vsrt-10m' ? '' : hour.source) || '';
+  const base = hour.temperatureBase || (source ? hour.release : '') ||
+    (source === '초단기예보' ? region.sources?.ultra : source === '단기예보' ? region.sources?.short : '') || '';
+  const name = source === 'vsrt-10m' ? '10분 초단기' : source || '확인 불가';
+  return { source, base, label: `기온 ${name}${base ? ` ${formatMdHm(base)}` : ''}` };
+}
+
 function renderSheet() {
   const sheet = $('sheet');
+  sheet.dataset.forecastSnapshot = state.payload?.snapshotId || '';
+  sheet.dataset.forecastUpdatedAt = state.payload?.updatedAt || '';
   const regions = orderedRegions();
   if (!regions.length) {
     sheet.innerHTML = '<div class="hr-loading">표시할 예보 자료가 없습니다. API 연결 상태를 확인해 주세요.</div>';
@@ -508,12 +522,8 @@ function renderSheet() {
 
       const cell = renderCellContent(h, iconInfo);
       const popPct = Math.max(0, Math.min(100, Number(h.pop) || 0));
-      const srcNote = h.source === 'vsrt-10m'
-        ? ' · 초단기예보(10분)'
-        : h.source === '초단기예보' && h.popSource === '단기예보'
-          ? ' · 초단기예보(강수확률: 단기)'
-          : (h.source ? ` · ${h.source}` : '');
-      html += `<div class="${cellCls}" data-hour-index="${j}" title="${esc(r.name)} ${esc(h.dateLabel)} ${String(h.hourKst).padStart(2, '0')}:00 · ${esc(iconInfo.label)} ${h.temp ?? '-'}℃ · 강수확률 ${popPct}%${esc(srcNote)}"><div class="hr-c1">${cell.c1}</div><div class="hr-c2 ${cell.hasAmt ? 'has-amt' : ''}">${cell.c2}</div><div class="hr-rainbar"><b style="width:${popPct}%"></b></div></div>`;
+      const provenance = temperatureProvenance(h, r);
+      html += `<div class="${cellCls}" data-hour-index="${j}" data-forecast-time="${esc(h.time || '')}" data-temperature-source="${esc(provenance.source)}" data-temperature-base="${esc(provenance.base)}" title="${esc(r.name)} ${esc(h.dateLabel)} ${String(h.hourKst).padStart(2, '0')}:00 · ${esc(iconInfo.label)} ${h.temp ?? '-'}℃ · 강수확률 ${popPct}% · ${esc(provenance.label)}"><div class="hr-c1">${cell.c1}</div><div class="hr-c2 ${cell.hasAmt ? 'has-amt' : ''}">${cell.c2}</div><div class="hr-rainbar"><b style="width:${popPct}%"></b></div></div>`;
     }
     html += '</div>';
   }
@@ -601,7 +611,7 @@ function openRegionDetail(regionId) {
   tbl += '<tr><th>기온(℃)</th>';
   for (const h of hours) {
     const sub = h.temp != null && h.temp < 0 ? ' style="color:#0284c7;font-weight:850"' : '';
-    tbl += `<td${sub}>${h.temp != null ? `${h.temp}°` : '-'}</td>`;
+    tbl += `<td${sub} title="${esc(temperatureProvenance(h, region).label)}">${h.temp != null ? `${h.temp}°` : '-'}</td>`;
   }
   tbl += '</tr>';
 
@@ -673,6 +683,9 @@ function updateSourceStatus() {
   const received = p.regions.filter(r => r.hours?.length).length;
 
   const nowMs = Date.now();
+  const freshness = getForecastFreshness(p, nowMs);
+  const age = freshness.ageMinutes;
+  const ageText = age === null ? '' : age < 60 ? `${age}분 전 갱신` : `${Math.floor(age / 60)}시간 ${age % 60}분 전 갱신`;
   const localCd = computeLocalHardCooldown(readHourlyHardMeta(), nowMs);
   const showCooldownNotice = localCd.active && nowMs < hourlyCooldownNoticeUntil;
 
@@ -681,14 +694,19 @@ function updateSourceStatus() {
     pill.textContent = '저장 자료';
     pill.className = 'hr-status-pill is-snapshot';
     if (apiBtnLabel) apiBtnLabel.textContent = '스냅샷';
+  } else if (freshness.stale) {
+    pill.hidden = false;
+    pill.textContent = `이전 발표${ageText ? ` · ${ageText}` : ''}`;
+    pill.className = 'hr-status-pill is-snapshot';
+    if (apiBtnLabel) apiBtnLabel.textContent = '이전 발표';
   } else if (showCooldownNotice) {
     pill.hidden = false;
     pill.textContent = formatHardCooldownPillText(localCd);
     pill.className = 'hr-status-pill is-snapshot';
     if (apiBtnLabel) apiBtnLabel.textContent = 'API 연결됨';
-  } else if (p.sources?.mixedGeneration || p.sources?.isFallback) {
+  } else if (p.sources?.mixedGeneration || p.sources?.isFallback || freshness.partial) {
     pill.hidden = false;
-    pill.textContent = p.sources?.mixedGeneration ? '일부 직전발표' : '직전발표 유지';
+    pill.textContent = p.sources?.mixedGeneration ? '일부 직전발표' : freshness.partial ? '일부 지역 미수신' : '직전발표 유지';
     pill.className = 'hr-status-pill is-snapshot';
     if (apiBtnLabel) apiBtnLabel.textContent = 'API 연결됨';
   } else {
@@ -710,7 +728,7 @@ function updateSourceStatus() {
   stamp.textContent = stampText;
   if (footerStamp) {
     const label = state.fromSnapshot ? '저장 자료' : '갱신';
-    footerStamp.textContent = `${label} ${formatMdHm(p.updatedAt)}${state.isRevalidating ? ' · 갱신 중' : ''}`;
+    footerStamp.textContent = `${label} ${formatMdHm(p.updatedAt)}${freshness.stale ? ' · 이전 발표' : ''}${state.isRevalidating ? ' · 갱신 중' : ''}`;
   }
   if (hdrPill && hdrTxt) {
     const hm = formatMdHm(state.fromCache ? (state.cacheSavedAt || p.updatedAt) : p.updatedAt || state.lastLoadedAt);
@@ -731,6 +749,8 @@ function updateSourceStatus() {
       hdrTxt.textContent = `⚡ 강제갱신 ${hm}`;
     } else if (state.fromSnapshot) {
       hdrTxt.textContent = `저장 자료 · ${hm}`;
+    } else if (freshness.stale) {
+      hdrTxt.textContent = state.isRevalidating ? '이전 발표 · 갱신 중' : '이전 발표';
     } else if (state.fromLastGood) {
       hdrTxt.textContent = state.isRevalidating
         ? `최근 스냅샷 즉시표출 · 백그라운드 갱신 중`
@@ -1071,10 +1091,9 @@ async function fetchShortTerm12Data(optsOrForce = false) {
           clearTimeout(lastGoodRevalidateTimer);
           lastGoodRevalidateTimer = null;
           const nowMs = Date.now();
-          const prevShortMs = Date.parse(state.payload?.sources?.shortBase || '');
-          const nextShortMs = Date.parse(data?.sources?.shortBase || '');
           const prevComplete = !state.fromSnapshot && (state.payload?.regions || []).filter(reg => reg.hours?.length).length >= 13;
-          if (!hard && prevComplete && Number.isFinite(prevShortMs) && Number.isFinite(nextShortMs) && nextShortMs < prevShortMs) {
+          if (prevComplete && (isOlderForecastEdition(data, state.payload) || data.sources?.mixedGeneration)) {
+            hourlyHardRefreshActive = false;
             state.isRevalidating = false;
             state.fromLastGood = false;
             reportApiSuccess('hourly', nowMs);
@@ -1111,11 +1130,9 @@ async function fetchShortTerm12Data(optsOrForce = false) {
               setTimeout(() => updateSourceStatus(), 4600);
             }
           }
-          const completeCount = (data?.regions || []).filter(reg => reg.hours?.length).length;
-          if (completeCount >= 13) {
-            const savedMs = isEdgeLastGood && Number.isFinite(Date.parse(data.updatedAt))
-              ? Date.parse(data.updatedAt)
-              : nowMs;
+          if (canPromoteForecastSnapshot(data)) {
+            const generatedMs = Date.parse(data.updatedAt);
+            const savedMs = Number.isFinite(generatedMs) && generatedMs <= nowMs ? generatedMs : nowMs;
             writePageCache(HOURLY_CACHE_KEY, { scope: hourlyCacheScope(), data, nowMs: savedMs });
           }
           reportApiSuccess('hourly', nowMs);

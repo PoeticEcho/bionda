@@ -1513,8 +1513,13 @@ async function loadCameraDirectory(refresh, onRetry = () => {}) {
     const res = await fetchCctvDirectory(apiUrl('/api/cctv' + (refresh ? '?refresh=1' : '')), {
       cache: refresh ? 'no-store' : 'default', signal: AbortSignal.timeout(18000), onRetry
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const value = await res.json();
+    const value = await res.json().catch(() => null);
+    if (!res.ok) {
+      const code = value?.code || value?.error;
+      const reason = code === 'UPSTREAM_TIMEOUT' ? 'ITS 목록 응답 시간 초과'
+        : code === 'CCTV_SERVICE_UNAVAILABLE' ? '목록 서비스 연결 실패' : `목록 API HTTP ${res.status}`;
+      throw new Error(reason);
+    }
     if (!value?.cctvs?.length || !cameraDirectory(value).length) throw new Error('관내 영상 없음');
     if (request !== cameraDirectoryRequest) return false;
     state.cctvError = '';
@@ -1528,7 +1533,10 @@ async function loadCameraDirectory(refresh, onRetry = () => {}) {
     }
     return true;
   } catch (err) {
-    if (request === cameraDirectoryRequest) state.cctvError = err?.message || '연결 실패';
+    if (request === cameraDirectoryRequest) {
+      state.cctvError = ['AbortError', 'TimeoutError'].includes(err?.name)
+        ? 'ITS 목록 응답 시간 초과' : err?.message || '목록 연결 실패';
+    }
     return false;
   } finally {
     if (request === cameraDirectoryRequest) {
@@ -1551,9 +1559,13 @@ function renderCctvList() {
   if (!listEl) return;
   const allEntries = getMainCctvEntries();
   const notice = $('cctvDirectoryNotice');
-  notice.hidden = !state.cctvError;
-  $('cctvDirectoryMessage').textContent = state.cctvError
-    ? `영상 목록 수신 실패 (${state.cctvError}) · ${allEntries.some(e => e.camera.url) ? '이전 수신 목록' : '등록 지점 목록'}` : '';
+  const cached = state.cctvPayload?.cache === 'STALE';
+  const mainList = Boolean(state.cctvPayload?.cctvs?.length);
+  const fallback = mainList ? '직전 수신 목록'
+    : allEntries.some(entry => entry.camera.url) ? 'RWIS 연계 목록' : '등록 지점 목록';
+  const reason = state.cctvError || (cached ? 'ITS 목록 갱신 지연' : '실시간 목록 확인 중');
+  notice.hidden = mainList && !state.cctvError && !cached;
+  $('cctvDirectoryMessage').textContent = notice.hidden ? '' : `${reason} · ${fallback} · 영상 연결은 지점별 확인`;
   const cntEl = $('cctvTabCount');
   if (cntEl) cntEl.textContent = allEntries.length ? `(${allEntries.length})` : '';
 
@@ -1821,6 +1833,20 @@ function updateBurnInBtnUI(status) {
 }
 
 function updateStampUI(isError = false) {
+  const screenTime = formatKstHm(state.lastSyncedAt);
+  $('rwisFooterUpdate').textContent = screenTime
+    ? `${state.fromCache ? '저장 화면' : '화면 갱신'} ${screenTime} KST${isError ? ' · 연결 지연' : ''}` : '화면 갱신 —';
+  const tm = getRwisCore()?.tm;
+  const collected = sharedReport?.sources;
+  const sources = [
+    ['노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
+    ['살얼음 FSM', collected ? collected.fsm.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR],
+    ['가시거리', tm?.VR],
+    ['012 FRG', collected ? collected.frg.lastReceivedSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst]
+  ];
+  $('rwisFooterSources').textContent = sources.map(([name, time]) => `${name} ${formatKstHm(time) || '—'}`).join(' · ');
+
+
   const pill = $('rwisReloadBtn');
   const txt = $('rwisStampText');
   if (!pill || !txt) return;

@@ -51,6 +51,10 @@ const {
   buildRoadRiskPayload,
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
+  withForecastFreshness,
+  getForecastFreshness,
+  isOlderForecastEdition,
+  canPromoteForecastSnapshot,
   collectShortTerm12,
   collectWeatherNuriShortTerm12,
   SHORT_TERM_12_REGIONS,
@@ -353,39 +357,28 @@ async function fetchShortTerm12(optionsOrForce = false) {
       payload.sources = { ...payload.sources, provider: 'kma-api' };
     }
     const verifiedKey = `short12-last-verified|h${curHour}`;
-    const lastVerified = getCached(verifiedKey);
-    const curShortMs = Date.parse(payload.sources?.shortBase || '');
-    const prevShortMs = Date.parse(lastVerified?.sources?.shortBase || '');
-    let preservedStale = false;
-    if (!opts.hard && lastVerified && Number.isFinite(prevShortMs) && (!Number.isFinite(curShortMs) || curShortMs < prevShortMs)) {
-      preservedStale = true;
-      payload = {
-        ...lastVerified,
-        sources: {
-          ...lastVerified.sources,
-          isFallback: true,
-          status: 'stale-preserved',
-          fallbackReason: '상류 지연으로 직전 검증 최신회차 유지'
-        }
-      };
-    }
+    const lastVerified = getCached('short12-global-last-good') || getCached(verifiedKey);
 
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
-    if (!nuriPayload && !preservedStale && completeRegions >= 13) {
+    if (!nuriPayload && completeRegions >= 13) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlayNode(payload, now, { forceOverlay: Boolean(opts.hard) });
         if (overlaid?.payload) payload = overlaid.payload;
       } catch {}
     }
 
+    if (lastVerified && isOlderForecastEdition(payload, lastVerified)) {
+      payload = alignShortTermSnapshotToNow(lastVerified, now) || payload;
+    }
+    payload = withForecastFreshness(payload, now);
     const isMixed = Boolean(payload.sources?.mixedGeneration);
-    if (completeRegions >= 13 && !isMixed && payload.sources?.shortBase) {
+    if (canPromoteForecastSnapshot(payload, lastVerified)) {
       setCached(verifiedKey, payload, 3 * 3600000);
       setCached('short12-global-last-good', payload, 12 * 3600000);
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
     const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
-    const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra) ? 45000 : 5 * 60000);
+    const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
   });
@@ -655,9 +648,11 @@ async function buildDataHealthPayload({ force = false } = {}) {
 
   const s12 = short12Res.status === 'fulfilled' ? short12Res.value : null;
   const complete = (s12?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
+  const freshness = s12?.ok ? getForecastFreshness(s12, nowMs) : null;
   const short13Pipe = s12?.ok
     ? {
-        status: (complete < 13 || s12.sources?.mixedGeneration || s12.sources?.isFallback) ? 'degraded' : 'healthy',
+        status: freshness.status === 'fresh' ? 'healthy' : 'degraded',
+        freshness,
         shortBase: s12.sources?.shortBase || null,
         ultraBase: s12.sources?.ultraBase || null,
         completeRegions: complete,
@@ -1183,12 +1178,11 @@ const server = http.createServer(async (req, res) => {
           }
           try {
             const value = await fetchShortTerm12({ force: true, refreshShort: true, refreshUltra: true, hard: true });
-            const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
             const vsrt10mBase = value?.sources?.vsrt10mBase || null;
             const hardSource = value.sources?.provider === 'weather.go.kr'
               ? 'weather.go.kr' : (vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force');
             const lastHardSuccessAt = new Date().toISOString();
-            if (completeRegions >= 13) {
+            if (canPromoteForecastSnapshot(value, hardMeta?.payload)) {
               setCached('short12-hard-meta', { lastHardSuccessAt, source: hardSource, vsrt10mBase, payload: value }, 12 * 3600000);
             }
             return sendJson(res, 200, attachHardRefreshMeta(value, {
