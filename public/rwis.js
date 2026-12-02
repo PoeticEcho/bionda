@@ -26,7 +26,7 @@ import {
   reportApiFailure
 } from './net-health.js';
 import { mountTvGuard } from './tv-guard.js';
-import { mountIceAlertModal } from './ice-alert-modal.js';
+import { mountIceAlertModal, stopAlertChime } from './ice-alert-modal.js';
 import {
   forecastArea, formatAwsSource, freshAwsObservation, renderForecastAwsRain, renderForecastObservation, watchAwsObservations
 } from './forecast-observations.js';
@@ -96,6 +96,16 @@ function loadRwisDarkMode() {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
     if (raw && typeof raw.darkMode === 'boolean') return raw.darkMode;
     return true; // 3개 상황판 공통 기본 모드: 야간모드(dark-mode)
+  } catch {
+    return true;
+  }
+}
+
+function loadRwisSoundEnabled() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (raw && typeof raw.sound === 'boolean') return raw.sound;
+    return true;
   } catch {
     return true;
   }
@@ -2671,7 +2681,7 @@ mountNetHealthMonitor({
 
 function focusZoneFromIceAlert(item) {
   const rawId = String(item?.id || '');
-  let suffix = /^(?:frg-)?zone:/.test(rawId) ? rawId.split(':')[1] : '';
+  let suffix = /^(?:frg-|warn-)?zone:/.test(rawId) ? rawId.split(':')[1] : '';
   if (!suffix && Array.isArray(item?.stnIds) && item.stnIds.length) {
     const matched = Object.entries(ZONE_INTEGRATION_MAP).find(([, cfg]) =>
       (cfg.stnIds || []).some(sid => item.stnIds.includes(String(sid)))
@@ -2697,6 +2707,7 @@ function focusZoneFromIceAlert(item) {
 }
 
 iceAlertModal = mountIceAlertModal({
+  soundEnabled: loadRwisSoundEnabled,
   onAcknowledge: () => renderAll(),
   onSelectItem: focusZoneFromIceAlert
 });
@@ -2748,6 +2759,7 @@ if (policy.shouldFetchNow) {
 // 타 탭(도로기상 상황판 index.html / 단기예보 hourly.html)에서 설정 테마 또는 최신 분(tm1) 도로관측 수신 시 실시간 동기화
 window.addEventListener('storage', e => {
   if (e.key === SETTINGS_KEY) {
+    if (!loadRwisSoundEnabled()) stopAlertChime();
     applyRwisDarkMode(loadRwisDarkMode(), { persist: false, rerender: true });
     return;
   }
@@ -2791,7 +2803,25 @@ function scheduleAlignedFiveMinRefresh() {
   }, waitMs);
 }
 scheduleAlignedFiveMinRefresh();
-startOfficialWarningNotices($('officialWarningNotices'));
+startOfficialWarningNotices($('officialWarningNotices'), {
+  cursorKey: 'weather-watch:official-warning-notice-cursor:rwis:v1',
+  onNotice: events => {
+    iceAlertModal?.showWarningNotices(events, {
+      warningsPayload: sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload
+    });
+    if (tvGuard) tvGuard.setAlertActive(true);
+    fetchJsonSafe(`/api/warnings?places=${encodeURIComponent(buildFiveCountyWarningsQuery())}&force=1`, 8000, 0)
+      .then(w => {
+        if (w?.ok) {
+          state.warningsPayload = w;
+          state.warningHistory = updateWarningHistory(state.warningHistory, w, Date.now());
+          persistCache();
+          renderAll();
+        }
+      })
+      .catch(() => {});
+  }
+});
 
 setInterval(() => {
   if (!document.hidden && (!state.lastSyncedAt || Date.now() - state.lastSyncedAt >= OVERVIEW_REFRESH_MS + 30000 || getRoadObsAgeMs() >= 5 * 60000)) {

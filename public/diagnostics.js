@@ -683,5 +683,42 @@ if (typeof document !== 'undefined') {
     });
   });
 
+  $('btnTestWarningNoticeModal')?.addEventListener('click', () => {
+    const nowMs = Date.now();
+    modal.showWarningNotices([
+      {
+        key: `diag-warn-1-${nowMs}`,
+        regionCode: 'L1083210',
+        region: '함양중부',
+        kind: '대설',
+        level: '경보',
+        action: '대치',
+        previousLevel: '주의보',
+        announcedAt: nowMs,
+        effectiveAt: nowMs + 10 * 60000
+      },
+      {
+        key: `diag-warn-2-${nowMs}`,
+        regionCode: 'L1070800',
+        region: '고령군',
+        kind: '대설',
+        level: '주의보',
+        action: '발표',
+        announcedAt: nowMs,
+        effectiveAt: nowMs + 10 * 60000
+      },
+      {
+        key: `diag-warn-3-${nowMs}`,
+        regionCode: 'L1140220',
+        region: '달성군남부',
+        kind: '호우',
+        level: '주의보',
+        action: '해제',
+        announcedAt: nowMs,
+        effectiveAt: nowMs
+      }
+    ], { skipAckFilter: true });
+  });
+
   runDiagnostics(false);
 }

@@ -647,13 +647,13 @@ function parseWrnNowSnapshot(rawText) {
   return parseWrnNow(rows.join('\n'));
 }
 
-// KMA wrn_reg.php의 고령지사 감시 지역과 세부 특보구역.
+// KMA wrn_reg.php 기준 고령지사 감시 5개 특보구역 (상위 군 전체 발표 시 해당 관할 특보구역으로 귀속, 비관할 인접 특보구역 제외)
 const WARNING_NOTICE_REGIONS = new Map(Object.entries({
-  L1083200: '함양군', L1083210: '함양중부', L1083220: '함양서북부',
-  L1083300: '거창군', L1083310: '거창군북부', L1083320: '거창군남부',
-  L1083400: '합천군', L1083410: '합천군서북부', L1083420: '합천군중부', L1083430: '합천군남부',
   L1070800: '고령군',
-  L1140200: '달성군', L1140210: '달성군북부', L1140220: '달성군남부'
+  L1083210: '함양중부', L1083200: '함양중부',
+  L1083320: '거창군남부', L1083300: '거창군남부',
+  L1083410: '합천군서북부', L1083400: '합천군서북부',
+  L1140220: '달성군남부', L1140200: '달성군남부'
 }));
 const WARNING_NOTICE_TYPES = { R: '호우', S: '대설', T: '태풍' };
 const WARNING_NOTICE_LEVELS = { 1: '예비특보', 2: '주의보', 3: '경보' };
@@ -747,17 +747,22 @@ function warningMatchesPlace(w, targetName, lat, lon, capPolyMap) {
   const rUp = clean(w.regUpKo);
   if (rKo === target || (rKo.length >= 2 && target.includes(rKo))) return true;
 
-  const isSubZone = Boolean((rUp && rKo !== rUp) || /(서북|서남|동북|동남|중북|중남|동부|서부|남부|북부|중부|산지|평지)$/.test(rKo));
+  const subZonePattern = /(서북|서남|동북|동남|중북|중남|동부|서부|남부|북부|중부|산지|평지)$/;
+  const isSubZone = Boolean((rUp && /(군|시)$/.test(rUp) && rKo !== rUp) || subZonePattern.test(rKo));
   if (isSubZone) {
+    const cleanDir = s => s.replace(/^(대구|경남|경북|전북|전남)/, '').replace(/군|시|구/g, '');
+    if (subZonePattern.test(target)) {
+      return cleanDir(rKo) === cleanDir(target);
+    }
     if (Number.isFinite(lat) && Number.isFinite(lon) && capPolyMap?.has(rKo)) {
       return capPolyMap.get(rKo).some(poly => inPolygon(lat, lon, poly));
     }
-    const cleanDir = s => s.replace(/군|시|구/g, '');
     return cleanDir(rKo) === cleanDir(target);
   }
 
   if (rKo.includes(target)) return true;
-  const prefix2 = target.slice(0, 2);
+  const cleanTarget = target.replace(/^(대구|경남|경북|전북|전남)/, '');
+  const prefix2 = cleanTarget.slice(0, 2);
   if (prefix2.length === 2 && ['함양', '거창', '합천', '고령', '남원', '달성'].includes(prefix2)) {
     return rKo.includes(prefix2) || rUp.includes(prefix2);
   }
@@ -4263,13 +4268,25 @@ const ZONE_INTEGRATION_MAP = {
   '230': { county: '달성군', stnIds: ['14103', '14410'], nearStnIds: [], regionIds: ['okpo'] }
 };
 
+// KMA wrn_reg.php 기준 고령지사 관할 5개 특보구역 (일반 시·군이 아닌 세부 특보구역 코드 정밀 매칭)
 const WATCH_WARNING_REGIONS = [
-  { id: 'hamyang', name: '함양군', shortName: '함양', lat: 35.520, lon: 127.725 },
-  { id: 'geochang', name: '거창군', shortName: '거창', lat: 35.687, lon: 127.910 },
-  { id: 'hapcheon', name: '합천군', shortName: '합천', lat: 35.706, lon: 128.168 },
-  { id: 'goryeong', name: '고령군', shortName: '고령', lat: 35.728, lon: 128.263 },
-  { id: 'dalseong', name: '달성군', shortName: '달성', lat: 35.697, lon: 128.447 }
+  { id: 'hamyang', name: '함양중부', countyName: '함양군', shortName: '함양중부', zoneSuffix: '160', regId: 'L1083210', parentRegId: 'L1083200', lat: 35.566, lon: 127.774 },
+  { id: 'geochang', name: '거창군남부', countyName: '거창군', shortName: '거창군남부', zoneSuffix: '170', regId: 'L1083320', parentRegId: 'L1083300', lat: 35.644, lon: 127.910 },
+  { id: 'hapcheon', name: '합천군서북부', countyName: '합천군', shortName: '합천군서북부', zoneSuffix: '190', regId: 'L1083410', parentRegId: 'L1083400', lat: 35.706, lon: 128.168 },
+  { id: 'goryeong', name: '고령군', countyName: '고령군', shortName: '고령군', zoneSuffix: '210', regId: 'L1070800', parentRegId: 'L1070800', lat: 35.728, lon: 128.263 },
+  { id: 'dalseong', name: '달성군남부', countyName: '달성군', shortName: '달성군남부', zoneSuffix: '230', regId: 'L1140220', parentRegId: 'L1140200', lat: 35.697, lon: 128.447 }
 ];
+
+function matchWatchedWarningZone(warning) {
+  if (!warning) return null;
+  const regId = String(warning.regId || warning.regionCode || '').trim();
+  const regKo = String(warning.regKo || warning.region || '').replace(/\s+/g, '');
+  return WATCH_WARNING_REGIONS.find(zone =>
+    (regId && regId === zone.regId) || (regKo && regKo === zone.name)
+  ) || WATCH_WARNING_REGIONS.find(zone =>
+    (regKo && regKo === zone.countyName) || (!regKo && regId && regId === zone.parentRegId)
+  ) || null;
+}
 
 
 const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
@@ -4296,9 +4313,7 @@ function normalize(source, data) {
   if (source === 'warnings') {
     const rows = {};
     for (const warning of data) {
-      // Include subzones belonging to the county, even if the representative point is elsewhere.
-      const region = WATCH_WARNING_REGIONS.find(({ name }) =>
-        warning.regUpKo === name || warning.regKo.startsWith(name));
+      const region = matchWatchedWarningZone(warning);
       if (!region) continue;
       const key = `${warning.regId}|${warning.kind}`;
       if (!rows[key] || rows[key].tmFc <= warning.tmFc) rows[key] = { ...warning, region: region.name };

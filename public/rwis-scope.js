@@ -12,10 +12,22 @@ export const ZONE_INTEGRATION_MAP = {
   '230': { county: '달성군', stnIds: ['14103', '14410'], nearStnIds: [], regionIds: ['okpo'] }
 };
 
+// KMA wrn_reg.php 기준 고령지사 관할 5개 특보구역 (일반 시·군이 아닌 세부 특보구역 코드 정밀 매칭)
 export const WATCH_WARNING_REGIONS = [
-  { id: 'hamyang', name: '함양군', shortName: '함양', lat: 35.520, lon: 127.725 },
-  { id: 'geochang', name: '거창군', shortName: '거창', lat: 35.687, lon: 127.910 },
-  { id: 'hapcheon', name: '합천군', shortName: '합천', lat: 35.706, lon: 128.168 },
-  { id: 'goryeong', name: '고령군', shortName: '고령', lat: 35.728, lon: 128.263 },
-  { id: 'dalseong', name: '달성군', shortName: '달성', lat: 35.697, lon: 128.447 }
+  { id: 'hamyang', name: '함양중부', countyName: '함양군', shortName: '함양중부', zoneSuffix: '160', regId: 'L1083210', parentRegId: 'L1083200', lat: 35.566, lon: 127.774 },
+  { id: 'geochang', name: '거창군남부', countyName: '거창군', shortName: '거창군남부', zoneSuffix: '170', regId: 'L1083320', parentRegId: 'L1083300', lat: 35.644, lon: 127.910 },
+  { id: 'hapcheon', name: '합천군서북부', countyName: '합천군', shortName: '합천군서북부', zoneSuffix: '190', regId: 'L1083410', parentRegId: 'L1083400', lat: 35.706, lon: 128.168 },
+  { id: 'goryeong', name: '고령군', countyName: '고령군', shortName: '고령군', zoneSuffix: '210', regId: 'L1070800', parentRegId: 'L1070800', lat: 35.728, lon: 128.263 },
+  { id: 'dalseong', name: '달성군남부', countyName: '달성군', shortName: '달성군남부', zoneSuffix: '230', regId: 'L1140220', parentRegId: 'L1140200', lat: 35.697, lon: 128.447 }
 ];
+
+export function matchWatchedWarningZone(warning) {
+  if (!warning) return null;
+  const regId = String(warning.regId || warning.regionCode || '').trim();
+  const regKo = String(warning.regKo || warning.region || '').replace(/\s+/g, '');
+  return WATCH_WARNING_REGIONS.find(zone =>
+    (regId && regId === zone.regId) || (regKo && regKo === zone.name)
+  ) || WATCH_WARNING_REGIONS.find(zone =>
+    (regKo && regKo === zone.countyName) || (!regKo && regId && regId === zone.parentRegId)
+  ) || null;
+}

@@ -33,7 +33,7 @@ function renderNotices(container, report) {
   }));
 }
 
-export function startOfficialWarningNotices(container, { onNotice = () => {}, onStatus = () => {} } = {}) {
+export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY, onNotice = () => {}, onStatus = () => {} } = {}) {
   if (!container) return;
   let busy = false;
   let cursor = null;
@@ -56,24 +56,26 @@ export function startOfficialWarningNotices(container, { onNotice = () => {}, on
       }
       const notify = () => {
         try {
-          const stored = localStorage.getItem(CURSOR_KEY);
+          const stored = localStorage.getItem(cursorKey);
           if (stored !== null) cursor = Math.max(cursor ?? 0, Number(stored) || 0);
         } catch {}
         const fresh = cursor === null ? [] : report.events.filter(event => event.id > cursor);
         cursor = Math.max(cursor ?? 0, report.cursor);
-        try { localStorage.setItem(CURSOR_KEY, String(cursor)); } catch {}
+        try { localStorage.setItem(cursorKey, String(cursor)); } catch {}
         const notices = fresh.filter(event => event.action !== '대치해제' || !fresh.some(replacement =>
           replacement.previousLevel === event.level && replacement.regionCode === event.regionCode
           && replacement.kind === event.kind && replacement.announcedAt === event.announcedAt));
         if (notices.length) {
           const banner = document.getElementById('officialWarningNoticeStatus');
-          banner.textContent = `새 특보 통보 ${notices.length}건 · ${notices[0].region} ${warningNoticeTitle(notices[0])}`;
-          clearTimeout(noticeTimeout);
-          noticeTimeout = setTimeout(() => { banner.textContent = ''; }, 20000);
+          if (banner) {
+            banner.textContent = `새 특보 통보 ${notices.length}건 · ${notices[0].region} ${warningNoticeTitle(notices[0])}`;
+            clearTimeout(noticeTimeout);
+            noticeTimeout = setTimeout(() => { banner.textContent = ''; }, 20000);
+          }
           onNotice(notices);
         }
       };
-      if (navigator.locks) await navigator.locks.request(CURSOR_KEY, notify);
+      if (navigator.locks) await navigator.locks.request(cursorKey, notify);
       else notify();
     } catch {
       onStatus(false);
