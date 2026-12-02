@@ -97,7 +97,7 @@ async function fetchIfDue(scope) {
       const payload = await response.json();
       if (payload?.ok && payload.kind === 'aws-observations' && Array.isArray(payload.regions)) {
         incoming = payload.regions;
-        if (incoming.some(row => freshAwsObservation(row))) nextCheckMs = REFRESH_MS;
+        if (!payload.servedFromLastGood && incoming.some(row => freshAwsObservation(row))) nextCheckMs = REFRESH_MS;
       }
     }
   } catch {}

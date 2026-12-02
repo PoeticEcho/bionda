@@ -1323,10 +1323,14 @@ body.rwis-page .top-header {
   background: #0d1b2d;
   border: 1.5px solid #2b4a6e;
   border-radius: 16px;
-  overflow: hidden;
+  max-height: calc(100dvh - 36px);
+  overflow: auto;
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
 }
 .rwis-modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1335,6 +1339,7 @@ body.rwis-page .top-header {
   background: #091321;
   border-bottom: 1px solid #1f3550;
 }
+#rwisModalClose { flex-shrink: 0; }
 .rwis-modal-title {
   font-size: 17px;
   font-weight: 850;
