@@ -6,6 +6,8 @@
 - **백업 미러 (Mirror · GitHub Pages)**: https://poeticecho.github.io/etc/bionda/
 - **관련 기술 문서**:
   - 유지보수·불변식·변경 이력서: [`docs/MAINTENANCE_HISTORY.md`](docs/MAINTENANCE_HISTORY.md)
+  - 페이지별 API 호출 주기·캐시·용량 분석: [`docs/API_REFRESH_AND_CAPACITY.md`](docs/API_REFRESH_AND_CAPACITY.md)
+  - 재난경보·도로살얼음 상시 수집 설계서: [`docs/재난경보-상시수집-작업지시서.md`](docs/재난경보-상시수집-작업지시서.md)
   - 타 지사 전환(Multi-Branch) 설계 가이드: [`docs/BRANCH_MIGRATION_GUIDE.md`](docs/BRANCH_MIGRATION_GUIDE.md)
   - ITS/로드플러스 CCTV 연동 안내: [`README_cctv.md`](README_cctv.md)
 
@@ -55,8 +57,10 @@
 | **고속도로 CCTV** | `/api/cctv` & `/api/rwis/api/stream` | 15분 / 실시간 | 목록 `15m` + Worker `30m STALE` 백업 · 로드플러스 HLS `2m` | ITS Open API (`18s` 타임아웃 + Smart Placement) + 로드플러스 스트림 |
 | **단기·초단기 단건** | `/api/forecast` (`getUltraSrtFcst` + `getVilageFcst`) | 초단기 매시 `:35` / 단기 일 8회(`+11m`) | 초단기 `5m` · 단기 `45m` (`kma-stale` 역행 방지) | `+1~6h` 초단기 우선 + `~12h` 단기 병합 (Pages에서 13개소 최신본 정렬) |
 | **13개소 시간별예보** | `/api/short-term-12?roster=13` (`typ02` + `nph-dfs_vsrt_grd`) | **초단기 10분** / 단기 3시간 | **Fresh `≤4m`(:05/:15/:25/:35/:45/:55 경계) + 공유 `Last-Good 12h` SWR + 10분 격자 변수 캐시 `15m` + `hard=1` 10분 쿨타임** | 날씨누리 10분 초단기(`+1h~+6h`) 자동 정합 · 콜드 **`<0.1s` 즉시 반환** · 정적 스냅샷 3시간 주기 자동 최신화 |
+| **13개소 AWS 실측** | `/api/short-term-12?view=aws` (`nph-aws2_min`) | **1분** (화면 5분 확인) | Worker 메모리 `2m` · **정상 관측 한정 공유 Edge `90s`** · 브라우저 탭 공유 `5m` | 전국 매분 자료 1회에서 13개 지역 대표 AWS 추출 (KST 당일·`15m` 미만만 표출) |
 | **통합 번들 (`index`)** | `/api/overview-bundle` | 요청 시 조합 | 메모리 `45s` · Edge `30~45s` | 8개 관심지역 관측·예보·특보·012위험 단일 호출 |
-| **기상특보 + 폴리곤** | `/api/warnings` (`wrn_now` + CAP XML) | 수시 | `90s` (장애 시 stale `20m`) · CAP `30m` | 다중 지점 `places` 1회 일괄 조회 + CAP 폴리곤 판정 |
+| **기상특보 + 폴리곤** | `/api/warnings` (`wrn_now` + CAP XML) | 수시 | `90s` (`#7777END` 완결 확인본, 장애 시 stale `20m`) · CAP `30m` | 다중 지점 `places` 1회 일괄 조회 + CAP 폴리곤 판정 |
+| **재난경보 상시 수집** | `/api/alert-collection` (`/history`) | **Cron 매분** (`warnings 2m` · `fsm/frg 5m`) | `no-store` (SQLite Durable Object `WeatherAlertCollection` 영속 저장) | 접속자 `0명` 시에도 5개 시·군 특보 및 8구간 `FSM`·`FRG` 변동·공백·백필 상시 기록 |
 | **건전성·실시간 요약** | `/api/data-health`, `/api/briefing` | 요청 시 | `data-health 45s` · `briefing 30m` | 도로기상·예보·특보 점검 및 요약 조회 |
 
 ---

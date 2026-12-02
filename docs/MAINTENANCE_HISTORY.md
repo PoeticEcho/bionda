@@ -2,6 +2,8 @@
 
 > 본 문서는 한국도로공사 고령지사 관할 **고속국도 제12호선 광주대구선(`함양IC 95.0k ~ 옥포JC 176.0k`, 기상청 도로노선 `var=14` / 위험기상 `012선`)** 실시간 기상·도로살얼음 관제 대시보드의 영구 유지보수 기준서입니다.
 > - 전체 시스템 개요 및 실행 방법: [`README.md`](../README.md)
+> - 페이지별 API 호출 주기·캐시·용량 분석: [`docs/API_REFRESH_AND_CAPACITY.md`](API_REFRESH_AND_CAPACITY.md)
+> - 재난경보·도로살얼음 상시 수집 설계서: [`docs/재난경보-상시수집-작업지시서.md`](재난경보-상시수집-작업지시서.md)
 > - 타 지사 전환(Multi-Branch) 설계 기준서: [`docs/BRANCH_MIGRATION_GUIDE.md`](BRANCH_MIGRATION_GUIDE.md)
 
 ---
@@ -24,7 +26,7 @@
 | **주 저장소 (`PoeticEcho/bionda`)** | `release/v1.0-stable-20261127` | [`v1.0.0-stable`](https://github.com/PoeticEcho/bionda/releases/tag/v1.0.0-stable) | `758c47238437279ccea100596b3163f026640f6b` |
 | **미러 저장소 (`PoeticEcho/etc`)** | `release/bionda-v1.0-stable-20261127` | `bionda-v1.0.0-stable` | `1be6a39cac51ac4339ba94bfb0f158ed8f54fdc1` |
 
-> **최신 실운영 핫픽스 반영본 (`2026-11-29` 기준)**: `PoeticEcho/bionda` (`main` · `5a8354d5` + 문서 마무리), `PoeticEcho/etc` (`main` · `32aa6254`), Cloudflare Workers `bionda` (`[placement] mode = "smart"` 활성화) 및 Cloudflare Pages `bionda.pages.dev` 자동 배포 연동.
+> **최신 실운영 반영본 (`2026-12-02` 기준)**: `PoeticEcho/bionda` (`main` · `1aa7039d` + 호출 주기 문서 최신화), Cloudflare Workers `bionda` (`[placement] mode = "smart"` + 분당 Cron `WeatherAlertCollection` SQLite DO 상시 경보 수집 1단계 병행 운영) 및 Cloudflare Pages `bionda.pages.dev` 자동 배포 연동.
 
 ### 1.3 5대 핵심 화면 구성
 1. **`/` (`public/index.html`, `public/app.js`, `public/minimap.js`)**: 도로기상 상황판 (8개 관심지역 카드 + 남원~옥포 노선 미니맵 + 11개 도로관측소 스트립 + Windy/KMA HSR 레이더/CCTV + 지역 상세 `#region/...` 12h 타임라인·ICON 앙상블 6h·살얼음/제설 의사결정)
@@ -73,6 +75,8 @@
 | `/api/rwis/api/rwis` | 5분 | Edge `120s` · 콘존 마스터 `6h` | 5.6MB 위험표 `ReadableStream` 추출 (`FR`/`VR` 분리) |
 | `/api/cctv` | 15분 | Pages/Worker Edge `15m` + Worker `30m STALE` 백업 | ITS Open API (`18s` 타임아웃 · Smart Placement) 19개 거점 + 본선 62지점 |
 | `/api/short-term-12?roster=13` | 단기 3h / 초단기 10m (`nph-dfs_vsrt_grd` + `typ02`) | **Fresh `≤4m`(:05/:15/:25/:35/:45/:55 경계) + 공유 `Last-Good 12h` SWR + `hard=1` 10분 쿨타임 메타(`short-term-12-hard-meta`)** | 날씨누리 10분 초단기(+1h~+6h) 자동 정합 + 콜드 `<0.1s` 즉시 반환 + 정적 스냅샷 3시간 주기 갱신(`refresh-short-term-snapshot.yml`) |
+| `/api/short-term-12?view=aws` | 1분 (`nph-aws2_min`, 화면 5분 확인) | Worker 메모리 `2m`, **정상 관측 한정 공유 Edge `90s`(`max-age=0, s-maxage=90`)**, 브라우저 탭 `5m` | 13개 지역 대표 AWS 추출 (KST 당일·`15m` 미만 유효값만 노출, 빈 응답·`502` 미캐싱) |
+| `/api/alert-collection` (`/history`) | Worker Cron 매분 (`* * * * *`) | `no-store` (SQLite DO `WeatherAlertCollection`) | 무인 시간 포함 `warnings(2m)` · `fsm(5m +1/+14m)` · `frg(5m +3/+16m)` 영속 수집 및 공백·복구 조회 |
 | `/api/road-obs-trend?line=14&hours=6` | 30분 슬롯 | 메모리 `5m`, Edge `10m` (과거 불변 슬롯 `6h`) | 8개 구간 카드 `6h 실측 + 2h 예측` 스파크라인용 |
 | `/api/road-obs-history` | 수동 호출 | 과거 불변 슬롯 메모리·Edge `6h` | 72h 제설근무 매칭·CSV 전용 (1회 ≤37슬롯 제한) |
 | `/api/data-health` | 진단 호출 | Edge `45s` (`?force=1` 시 `no-store`) | 파이프라인별 개별 데드라인(`6~11.5s`) 적용 |
@@ -118,6 +122,11 @@
   - **`1mm 미만`·미량 강수(`PTY=5·6·7`) 정직 표기 (`public/hourly.js`, `public/rwis.js`, `public/share.js`, `public/diagnostics.js`)**: `1mm 미만`을 가짜 `0.1mm`로 오표기하던 로직을 `formatPrecipLabel()`로 교정(일반 강수 `<1mm` / `1mm 미만`, 미량 `빗방울`·`눈날림` / `0.1mm 미만`), 상단·상세·브리핑·진단 시각 표시에 최신 10분 `vsrt10mBase` 우선 반영.
   - **기상청 날씨누리 읍·면·동 직행 딥링크 (`lib/bionda-core.js`, `public/hourly.js`)**: 13개 전 지역에 날씨누리 공식 10자리 행정동 코드(`dongCode`, `fullAdmin`)를 매핑하고 `buildKmaShortTermUrl(region)`으로 `#dong/{dongCode}/{lat}/{lon}/{시도 시군구 읍면동}/SEL/{읍면동}` 해시 링크를 동적 생성해, 지역 상세 모달의 `기상청 날씨누리 (...) ↗` 클릭 시 해당 읍·면·동 예보 화면으로 바로 연계(구 캐시·스냅샷 폴백 지원).
   - **테스트 시간 결정성 보강 (`lib/cctv-its.js`, `tests/kma-nuri-parity.test.js`)**: `fetchedAt`에 `new Date(Date.now())` 적용 및 날씨누리 정합·딥링크 회귀 테스트 3건 추가(총 `106/106` 통과).
+- **RWIS 결측·지연 핫픽스, API 호출 최적화(1~4순위), 데스크톱 `100dvh` 무스크롤 비례 레이아웃 및 P0 재난경보 상시 수집 1단계 (`2026-12-01 ~ 12-02`, `85432702` ~ `1aa7039d`)**:
+  - **RWIS 무관측소 구간·센서 결측(`-999`)·상류 지연 배지 (`85432702`)**: 경보 판정용 `stnIds`와 표시 참고용 `nearStnIds`(`180·200·220` `인접 … 참고`)를 엄격 분리하고, `-999` 결측 배지(`⚠ 센서 미수신` / `미수신 / 센서 결측 · 점검중`) 및 `25분+` RWIS 상류 지연 배지(`RWIS HH:MM ⚠지연`) 추가.
+  - **API 호출·캐시 1~4순위 및 3탭 주·야간 테마 동기화 (`a29e1b61`, `eceedbf4`)**: `hourly.js` 전 자동 타이머 가시성 가드 통일 + 정각(`HH:00`) 로컬 시간축 이동(`applyTopOfHourShiftOrFetch`) 분리(단기 `+11분20초` 일 8회 · 초단기 `:36분15초` 전용 조회), `rwis.js` `fetchRoadObsShared` 중복 병합 + 5분 경계 `0~3.5초` 미세 지터 및 추세·CCTV `1.5~7.5초` 지연 분산, `view=aws` 정상 관측 한정 공유 Edge 캐시(`90초`), `/api/road-obs` `1분 전` 대기기온 미병합 시 `2분 전` 보완, 전 탭 주·야간 모드(`weather-watch:settings:v2`, 기본 야간) 연동.
+  - **데스크톱 `100dvh` 즉시 무스크롤 & 우측 13개 읍·면·동 비례 맞춤 (`74ef8209`, `41e378ff`)**: `@media (min-width: 1321px) and (min-height: 860px)`에서 전체화면 진입 전에도 즉시 `100dvh` 무스크롤 비례 레이아웃 적용 및 우측 `#sidePanelShort6` 13개 행 균등 비례 확장(특보 카드 증가 시 자동 축소·스크롤 전환, 모바일 영향 `0`).
+  - **P0 재난경보·도로살얼음 무인 상시 수집 1단계 (`1aa7039d`)**: `wrangler.toml` 분당 Cron(`* * * * *`) 및 SQLite Durable Object `WeatherAlertCollection`(`cloudflare/weather-alert-collection.js`) 도입으로 접속자 `0명` 시에도 5개 시·군 특보(`2m`, `#7777END` 완결 검증)·RWIS `FSM`(`5m +1m`, `+14m` 백필)·012선 `FRG`(`5m +3m`, `+16m` 백필) 변동·공백 이력을 영속 저장하고 `/api/alert-collection`·`/history` 제공 ([`docs/API_REFRESH_AND_CAPACITY.md`](API_REFRESH_AND_CAPACITY.md)).
 
 ---
 
