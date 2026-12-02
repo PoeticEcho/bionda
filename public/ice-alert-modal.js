@@ -488,6 +488,9 @@ export function evaluateBranchIceEscalations({
       id,
       ackStnIds,
       alertSource: item.alertSource,
+      referenceTime: reference,
+      episodeId: item.episodeId,
+      episodeFromLevel: item.episodeFromLevel,
       stnIds,
       sortOrder,
       label: item.label || id,
@@ -786,6 +789,42 @@ function writeJsonStorage(key, map) {
   try {
     localStorage.setItem(key, JSON.stringify(map || {}));
   } catch {}
+}
+
+// One visual/audio announcement per observed hazard episode on this browser.
+export function claimIceAnnouncements(state, items, nowMs = Date.now()) {
+  const fresh = [];
+  for (const item of items) {
+    const zone = String(item.id).replace(/^frg-zone:/, 'zone:');
+    const level = normalizeIceGrade(item.iceLevel);
+    if (level === null) continue;
+    const reference = formatAlertRefTime(item.referenceTime, nowMs);
+    const previous = state[zone];
+    if (previous && reference < previous.reference) continue;
+    const newOccurrence = previous?.source === item.alertSource && item.episodeId && item.episodeId !== previous?.episodeId &&
+      item.escalatedAt && formatAlertRefTime(item.escalatedAt) > (previous?.reference || '') &&
+      Number.isFinite(item.episodeFromLevel) && item.episodeFromLevel < level;
+    const continuous = previous?.level === level && nowMs - previous.atMs <= STATE_TTL_MS && !newOccurrence;
+    const announced = continuous && previous.announced;
+    if (item.notify && level >= 2 && !announced) fresh.push(item.id);
+    state[zone] = { level, reference, atMs: nowMs, source: item.alertSource, episodeId: item.episodeId,
+      announced: Boolean(announced || (item.notify && level >= 2)) };
+  }
+  return fresh;
+}
+
+function syncIceAnnouncements(items, onClaim, ready) {
+  if (!items.length) return;
+  const key = 'weather-watch:ice-announcements:v1';
+  const apply = () => {
+    if (ready && !ready()) return;
+    const state = readJsonStorage(key);
+    const fresh = claimIceAnnouncements(state, items);
+    writeJsonStorage(key, state);
+    if (fresh.length) onClaim?.(fresh);
+  };
+  if (globalThis.navigator?.locks) globalThis.navigator.locks.request(key, apply);
+  else apply();
 }
 
 function injectModalStylesOnce() {
@@ -1842,7 +1881,8 @@ export function mountIceAlertModal({
   function recordWarningNoticeAck(mode = 'ack') {
     if (!activeWarningNoticeKeys.length) return;
     const nowMs = Date.now();
-    const map = pruneExpiredMap(readJsonStorage(WARNING_NOTICE_ACK_KEY), ACK_TTL_MS, nowMs);
+    const map = Object.fromEntries(Object.entries(readJsonStorage(WARNING_NOTICE_ACK_KEY))
+      .filter(([, entry]) => Number.isFinite(entry?.atMs) && nowMs - entry.atMs <= ACK_TTL_MS));
     for (const k of activeWarningNoticeKeys) {
       map[k] = { atMs: nowMs, mode };
     }
@@ -1867,7 +1907,7 @@ export function mountIceAlertModal({
       });
       if (alreadyHandled) return false;
     }
-    renderPopup(nextEv, { silent: false });
+    announceIcePopup(nextEv);
     return true;
   }
 
@@ -2302,6 +2342,21 @@ export function mountIceAlertModal({
     }
   }
 
+  function announceIcePopup(ev) {
+    const samples = ev.triggeredItems.map(item => ({ ...item, iceLevel: item.toLevel, notify: true }));
+    syncIceAnnouncements(samples, fresh => {
+      const ids = new Set(fresh);
+      const activeItems = ev.activeItems.map(item => ({ ...item, isNewlyTriggered: ids.has(item.id) }));
+      renderPopup({ ...ev, activeItems, triggeredItems: ev.triggeredItems.filter(item => ids.has(item.id)),
+        corridorOverview: ev.corridorOverview.map(row => ({ ...row, isNew: ids.has(row.id) })),
+        escalationGroups: groupEscalatedItemsByTime(activeItems, ev.refTimeText) }, { silent: false });
+    }, () => {
+      if (activeMode !== 'warning-notice' || backdrop.hidden) return true;
+      pendingIcePopup = ev;
+      return false;
+    });
+  }
+
   function renderPopup(ev, { silent = false } = {}) {
     activeMode = 'ice';
     activeEvaluation = ev;
@@ -2401,11 +2456,12 @@ export function mountIceAlertModal({
       writeJsonStorage(ICE_ALERT_DISMISS_KEY, ev.nextDismissMap);
       writeJsonStorage(ICE_ALERT_STATE_KEY, ev.nextStateMap);
 
+      syncIceAnnouncements(items.filter(item => !ev.triggeredItems.some(trigger => trigger.id === item.id)));
       if (ev.shouldPopup) {
         if (!backdrop.hidden && activeMode === 'warning-notice') {
           pendingIcePopup = ev;
         } else {
-          renderPopup(ev, { silent: false });
+          announceIcePopup(ev);
         }
       } else if (!backdrop.hidden && activeMode === 'ice' && activeEvaluation) {
         syncExternalAck();
