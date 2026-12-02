@@ -36,6 +36,39 @@ const byId = new Map(corridorCatalog.map(row => [row.id, row]));
 const byName = new Map(corridorCatalog.map(row => [cameraName(row.name), row]));
 byName.set('가조터널', byName.get('가조터널(외부대구)'));
 
+function compareCameras(a, b) {
+  return a.km - b.km || a.displayName.localeCompare(b.displayName, 'ko', { numeric: true });
+}
+
+export function findCameraEntry(entries, id) {
+  if (!id) return undefined;
+  return entries.find(entry => cameraId(entry.camera) === id) || entries.find(entry => entry.record?.id === id);
+}
+
+export function catalogCameraEntry(id) {
+  const record = byId.get(id);
+  if (!record) return null;
+  return {
+    record, camera: { id: record.id, name: record.name }, displayName: record.name,
+    km: record.km, position: `${record.km.toFixed(2)}k`
+  };
+}
+
+export function updateCameraNavigation(previousButton, nextButton, entries, current, onSelect) {
+  const playable = entries.filter(entry => entry.camera.url);
+  const active = current && (findCameraEntry(playable, cameraId(current.camera))
+    || findCameraEntry(playable, current.record?.id));
+  const index = playable.indexOf(active);
+  const previous = index >= 0 ? playable[index - 1] : playable.findLast(entry => current && compareCameras(entry, current) < 0);
+  const next = index >= 0 ? playable[index + 1] : playable.find(entry => current && compareCameras(entry, current) > 0);
+  for (const [button, target] of [[previousButton, previous], [nextButton, next]]) {
+    button.disabled = !target;
+    const label = button.querySelector('small') || button.appendChild(button.ownerDocument.createElement('small'));
+    label.textContent = target?.displayName || '';
+    button.onclick = target ? () => onSelect(target) : null;
+  }
+}
+
 export function cameraDirectory(payload) {
   const labels = new Set();
   for (const site of payload.sites || []) {
@@ -62,5 +95,5 @@ export function cameraDirectory(payload) {
     const displayName = bare.replace(/_광주대구(?:선)?$/, '') || record?.name;
     entries.push({ camera, displayName, km, position, record });
   }
-  return entries.sort((a, b) => a.km - b.km || a.displayName.localeCompare(b.displayName, 'ko', { numeric: true }));
+  return entries.sort(compareCameras);
 }

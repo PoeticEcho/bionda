@@ -1296,3 +1296,49 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
     globalThis.fetch = prevFetch;
   }
 });
+
+test('구간 카드의 지정 관측소는 경보 스코프와 분리하고 항목별 이력과 결측을 일치시킨다', async () => {
+  const { branchAlertItems, buildZoneTempTrendSeries, enrichZonesWithBionda, renderMicroSparklineSvg } =
+    await import('../public/rwis-data.js');
+  const stations = [
+    { stnId: '14207', roadTemp: 3, temp: 4 },
+    { stnId: '14208', roadTemp: 13, temp: 14 },
+    { stnId: '14209', roadTemp: 15, temp: 16 },
+    { stnId: '14103', roadTemp: 1, temp: 5, surfaceState: '결빙', surfaceCode: 4 },
+    { stnId: '14410', roadTemp: 6, temp: null, surfaceState: '건조', surfaceCode: 1 }
+  ];
+  const roadRisk = { stationRisks: stations.map(({ stnId }) => ({ stnId, iceLevel: 2 })) };
+  const zones = enrichZonesWithBionda({ roadStations: stations, roadRisk }).zones;
+  const west = zones.find(zone => zone.suffix === '180');
+  const middle = zones.find(zone => zone.suffix === '220');
+  const east = zones.find(zone => zone.suffix === '230');
+  assert.deepEqual([west.cardRoadObs.minRoadTemp, west.cardRoadObs.minAirTemp], [3, 4]);
+  assert.deepEqual([middle.cardRoadObs.minRoadTemp, middle.cardRoadObs.minAirTemp], [1, 5]);
+  assert.deepEqual([east.cardRoadObs.minRoadTemp, east.cardRoadObs.minAirTemp], [6, 5]);
+  assert.equal(east.cardRoadObs.surfaceState, '건조');
+  assert.equal(east.roadObs.minRoadTemp, 1);
+  assert.equal(east.roadObs.surfaceState, '결빙');
+  assert.equal(west.fsm.rawMax, null);
+  assert.equal(middle.fsm.rawMax, null);
+  assert.equal(east.fsm.rawMax, 2);
+  assert.deepEqual(branchAlertItems(zones), branchAlertItems(zones.map(({ cardRoadObs, ...zone }) => zone)));
+
+  const roadTrend = {
+    hours: 6, times: ['2026-12-02T11:00:00+09:00', '2026-12-02T12:00:00+09:00'],
+    stations: { '14103': { tr: [2, 1], ta: [7, 5] }, '14410': { tr: [8, 6], ta: [90, 91] } }
+  };
+  const nowMs = Date.parse('2026-12-02T12:05:00+09:00');
+  for (const [id, field, missingKind, otherKind] of [
+    ['14410', 'roadTemp', 'tr', 'ta'], ['14103', 'temp', 'ta', 'tr']
+  ]) {
+    const roadStations = stations.map(row => row.stnId === id ? { ...row, [field]: null } : row);
+    const zone = enrichZonesWithBionda({ roadStations }).zones.find(row => row.suffix === '230');
+    const trend = buildZoneTempTrendSeries({ zone, roadObs: zone.cardRoadObs, roadTrend, nowMs });
+    assert.equal(trend.tr.obs[0].v, 8);
+    assert.equal(trend.ta.obs[0].v, 7);
+    assert.equal(trend[missingKind].curVal, null);
+    assert.equal(trend[missingKind].pred2h, null);
+    assert.doesNotMatch(renderMicroSparklineSvg(trend[missingKind]), /sp-now|sp-pred/);
+    assert.ok(Number.isFinite(trend[otherKind].curVal));
+  }
+});
