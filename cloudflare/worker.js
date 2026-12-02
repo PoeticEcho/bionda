@@ -45,6 +45,7 @@ import {
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
   collectShortTerm12,
+  collectWeatherNuriShortTerm12,
   evaluateHardRefreshCooldown,
   attachHardRefreshMeta,
   computeLatestVsrt10MinTmfc,
@@ -376,11 +377,15 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
       return { items: await fetchKma(env, 'getUltraSrtFcst', grid, activeBase, 6000, refreshUltra), base: isoKst(activeBase) };
     };
 
-    let payload = await collectShortTerm12({
+    const nuriPayload = await collectWeatherNuriShortTerm12({ now });
+    let payload = nuriPayload || await collectShortTerm12({
       now,
       fetchShort: (grid) => fetchWithFallback(env, 'getVilageFcst', grid, sBase, 180, refreshShort),
       fetchUltra: fetchUltraSmart
     });
+    if (!nuriPayload) {
+      payload.sources = { ...payload.sources, provider: 'kma-api' };
+    }
     const verifiedKey = `short12-last-verified|h${curHour}`;
     const lastVerified = getCached(verifiedKey);
     const curShortMs = Date.parse(payload.sources?.shortBase || '');
@@ -403,7 +408,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
     // 기상청 날씨누리(short-term.do)와 동일한 10분 간격 초단기예보(nph-dfs_vsrt_grd)로 +1h~+6h 정합화
     // - typ02(:30 1회/시간) 대비 최신 10분 슬롯(:40/:50/:00/:10/:20)이 발표된 경우 일반/강제 조회 모두 자동 반영
-    if (!preservedStale && completeRegions >= 13) {
+    if (!nuriPayload && !preservedStale && completeRegions >= 13) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlay(env, payload, now, {
           forceOverlay: Boolean(opts.hard),
@@ -428,7 +433,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
       }
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
-    const pendingUltra = !resolvedUBase || resolvedUBase.getTime() < uBase.getTime();
+    const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
     const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
@@ -1077,6 +1082,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     const status = (complete < 13 || mixed || isFb) ? 'degraded' : 'healthy';
     short13Pipe = {
       status,
+      provider: s12.sources?.provider || null,
       shortBase: s12.sources?.shortBase || null,
       ultraBase: s12.sources?.ultraBase || null,
       shortAgeMinutes: ageMinOf(s12.sources?.shortBase),
@@ -1769,7 +1775,8 @@ export default {
         const expectedShortIso = isoKst(baseShort(nowMs));
         const expectedUltraIso = isoKst(baseUltra(nowMs));
         const pendingShortRelease = !value?.sources?.shortBase || Date.parse(value.sources.shortBase) < Date.parse(expectedShortIso);
-        const pendingUltraRelease = !value?.sources?.ultraBase || Date.parse(value.sources.ultraBase) < Date.parse(expectedUltraIso);
+        const pendingUltraRelease = value?.sources?.provider !== 'weather.go.kr'
+          && (!value?.sources?.ultraBase || Date.parse(value.sources.ultraBase) < Date.parse(expectedUltraIso));
         const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
         const isMixed = Boolean(value?.sources?.mixedGeneration);
         const capSec = (pendingShortRelease || pendingUltraRelease || isMixed) ? 45 : 300;
@@ -1807,7 +1814,8 @@ export default {
             });
             const finalValue = value;
             const vsrt10mBase = finalValue?.sources?.vsrt10mBase || null;
-            const hardSource = vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force';
+            const hardSource = finalValue.sources?.provider === 'weather.go.kr'
+              ? 'weather.go.kr' : (vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force');
             const lastHardSuccessAt = new Date().toISOString();
             if (completeRegions >= 13) {
               storeWorkerHardMeta(ctx, {

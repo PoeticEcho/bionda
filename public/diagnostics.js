@@ -123,6 +123,7 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
   const status = (completeRegions < 13 || mixedGeneration || isFallback) ? 'degraded' : 'healthy';
   return {
     status,
+    provider: s12.sources?.provider || null,
     shortBase: s12.sources?.shortBase || null,
     ultraBase: s12.sources?.ultraBase || null,
     vsrt10mBase: s12.sources?.vsrt10mBase || null,
@@ -300,6 +301,7 @@ if (typeof document !== 'undefined') {
         <article class="ops-card">
           <div class="ops-card-head"><h2>🕒 13개소 단기·초단기예보</h2>${pillHtml(s13.status)}</div>
           <div class="ops-kv-list">
+            ${s13.provider ? kvRow('예보 출처', s13.provider === 'weather.go.kr' ? '기상청 날씨누리' : '기상청 API 보완') : ''}
             ${kvRow('단기예보 발표 (shortBase)', s13.status === 'checking' ? '조회 중…' : fmtTime(s13.shortBase))}
             ${kvRow('초단기 발표 (ultraBase)', fmtTime(s13.ultraBase))}
             ${s13.vsrt10mBase ? kvRow('10분 초단기 (vsrt10m)', fmtTime(s13.vsrt10mBase)) : ''}
