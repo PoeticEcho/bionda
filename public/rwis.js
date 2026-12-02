@@ -2087,46 +2087,76 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       .catch(e => { errors.push(`도로관측(${e?.message || 'err'})`); });
 
     alertInputs = null;
+    let fsm = null;
+    let frg = null;
+    let fsmSettled = false;
+    const publishAlerts = () => {
+      if (gen !== rwisLoadGen || !fsmSettled || (!fsm && !frg)) return;
+      const fsmTime = fsm?.tm?.FR || (typeof fsm?.tm === 'string' ? fsm.tm : '');
+      const frgTime = frg?.sources?.frgTmKst || frg?.tmKst;
+      const { zones } = enrichZonesWithBionda({ rwisZones: fsm?.zones, roadRisk: frg });
+      alertInputs = { items: branchAlertItems(zones, { fsmTime, frgTime }), tmKst: fsmTime || frgTime };
+      syncBranchIceAlertModal();
+    };
+    const receiveRwis = response => {
+      const incoming = response.rwis || response;
+      const current = getRwisCore();
+      const incomingTime = parseTm12ToMs(incoming.tm?.FR || incoming.tm);
+      const currentTime = parseTm12ToMs(current?.tm?.FR || current?.tm);
+      if (!Number.isFinite(currentTime) || (Number.isFinite(incomingTime) && incomingTime >= currentTime)) {
+        state.rwisStatus = { ...response, rwis: incoming };
+      }
+      fsm = getRwisCore();
+      fsmSettled = true;
+      publishAlerts();
+    };
     const rwisTask = fetchJsonSafe(`/api/rwis/api/rwis${refreshParam}`, 14000)
       .then(async v => {
         if (gen !== rwisLoadGen) return;
-        if (v?.ok) {
-          state.rwisStatus = v.kind === 'rwis' ? { ok: true, rwis: v } : v;
-          markCoreLive({ fromRoadObs: false });
-          // RWIS 관측 슬롯이 현재 시각보다 12분 이상 뒤처진 캐시본이면 백그라운드로 1회 즉시 최신화 시도
-          if (!bypass) {
-            const core = getRwisCore();
-            const tmStr = core?.tm?.FR || core?.tm?.VR || (typeof core?.tm === 'string' ? core.tm : '');
-            if (/^\d{12}$/.test(tmStr)) {
-              const slotMs = parseTm12ToMs(tmStr);
-              if (Number.isFinite(slotMs) && (Date.now() - slotMs) >= 12 * 60000) {
-                try {
-                  const fresh = await fetchJsonSafe('/api/rwis/api/rwis?refresh=1', 14000, 0);
-                  if (gen === rwisLoadGen && fresh?.ok) {
-                    state.rwisStatus = fresh.kind === 'rwis' ? { ok: true, rwis: fresh } : fresh;
-                    if (getRoadObsAgeMs() < 10 * 60000) persistCache();
-                    renderAll();
-                  }
-                } catch {}
+        if (!v?.ok) {
+          fsmSettled = true;
+          publishAlerts();
+          return;
+        }
+        receiveRwis(v);
+        markCoreLive({ fromRoadObs: false });
+        // RWIS 슬롯이 12분 이상 뒤처지면 이미 받은 격상을 먼저 알리고 새 회차를 확인한다.
+        if (!bypass) {
+          const core = getRwisCore();
+          const tmStr = core?.tm?.FR || core?.tm?.VR || (typeof core?.tm === 'string' ? core.tm : '');
+          const slotMs = parseTm12ToMs(tmStr);
+          if (Number.isFinite(slotMs) && (Date.now() - slotMs) >= 12 * 60000) {
+            try {
+              const fresh = await fetchJsonSafe('/api/rwis/api/rwis?refresh=1', 14000, 0);
+              if (gen === rwisLoadGen && fresh?.ok) {
+                receiveRwis(fresh);
+                if (getRoadObsAgeMs() < 10 * 60000) persistCache();
+                renderAll();
               }
-            }
+            } catch {}
           }
-          return getRwisCore();
         }
       })
-      .catch(e => { errors.push(`RWIS(${e?.message || 'err'})`); });
+      .catch(e => {
+        if (gen !== rwisLoadGen) return;
+        errors.push(`RWIS(${e?.message || 'err'})`);
+        fsmSettled = true;
+        publishAlerts();
+      });
     const riskTask = fetchJsonSafe(`/api/road-risk?roadNum=012${forceQs}`, 12000)
-      .then(v => { if (gen === rwisLoadGen && v?.ok) { state.roadRisk = v; markAuxLive(); return v; } })
+      .then(v => {
+        if (gen !== rwisLoadGen || !v?.ok) return;
+        state.roadRisk = v;
+        if (!v.stale && !v.isFallback) {
+          frg = v;
+          publishAlerts();
+        }
+        markAuxLive();
+      })
       .catch(e => { errors.push(`도로위험(${e?.message || 'err'})`); });
     const tasks = [
-      Promise.all([rwisTask, riskTask]).then(([rwis, risk]) => {
-        if (gen !== rwisLoadGen || (!rwis && !risk)) return;
-        const fsmTime = typeof rwis?.tm === 'string' ? rwis.tm : rwis?.tm?.FR;
-        const frgTime = risk?.sources?.frgTmKst || risk?.tmKst;
-        const { zones } = enrichZonesWithBionda({ rwisZones: rwis?.zones, roadRisk: risk });
-        alertInputs = { items: branchAlertItems(zones, { fsmTime, frgTime }), tmKst: fsmTime || frgTime };
-        syncBranchIceAlertModal();
-      }),
+      rwisTask,
+      riskTask,
       roadObsTask,
       ...(needTrend ? [
         // P2.5 + P4: 6시간 노면·기온 추세 스파크라인 — 실시간 road-obs 완료 직후 출발(자동 배경 주기에서는 1.5~5.5초 분산해 5분 경계 순간 집중 완화)
