@@ -19,6 +19,12 @@ export function warningNoticeTitle(event, now = Date.now()) {
   return `${warning} ${event.action}${isClear ? pending : ''}`;
 }
 
+export function warningHealthText(health) {
+  if (!health) return '특보 수집 상태 확인 중';
+  const last = Number.isFinite(health.lastCompleteAt) ? kstNoticeTime.format(health.lastCompleteAt) : '미수신';
+  return `${health.delayed ? '특보 확인 지연' : '특보 확인'} · 마지막 정상 수신 ${last} · 24시간 미복구 ${health.unresolved}회`;
+}
+
 function renderNotices(container, report) {
   const rows = report.events;
   const list = container.querySelector('ul');
@@ -35,6 +41,7 @@ function renderNotices(container, report) {
 
 export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY, onNotice = () => {}, onStatus = () => {} } = {}) {
   if (!container) return;
+  const healthLine = document.getElementById('warningCollectionHealth');
   let busy = false;
   let cursor = null;
   let noticeTimeout;
@@ -47,6 +54,7 @@ export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY,
       const report = await response.json();
       if (!report?.ok || !Array.isArray(report.events) || !Number.isSafeInteger(report.cursor)) throw new Error('특보 통보 이력 형식 오류');
       renderNotices(container, report);
+      if (healthLine) healthLine.textContent = warningHealthText(report.warningHealth);
       const ready = report.status === 'complete' && Number.isFinite(report.lastReceivedAt)
         && Date.now() - report.lastReceivedAt < 3 * MINUTE;
       onStatus(ready);
@@ -78,6 +86,7 @@ export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY,
       if (navigator.locks) await navigator.locks.request(cursorKey, notify);
       else notify();
     } catch {
+      if (healthLine) healthLine.textContent = '특보 수집 상태 확인 지연';
       onStatus(false);
       container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
     } finally {

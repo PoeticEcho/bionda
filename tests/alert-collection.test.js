@@ -151,7 +151,7 @@ test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 
   const history = await (await worker.fetch(new Request(historyApi), env)).json();
   assert.equal(history.items.filter(row => row.kind === 'no_longer_listed').length, 1);
   assert.equal(history.items.find(row => row.kind === 'no_longer_listed').data.endedAt, null);
-  assert.equal(history.items.filter(row => row.kind === 'gap_recovered').length, 1);
+  assert.deepEqual(history.items.filter(row => row.kind === 'gap_recovered').map(row => row.source).sort(), ['fsm', 'warnings']);
   assert(history.items.some(row => row.source === 'warnings' && row.kind === 'gap'));
   assert(history.items.some(row => row.source === 'fsm' && row.kind === 'gap'));
   const page = await (await worker.fetch(new Request(`${historyApi}&after=${history.cursor}`), env)).json();
@@ -411,4 +411,42 @@ test('관할 5개 특보구역 정밀 매칭, 살얼음상황판 중앙 알림�
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;
   }
+});
+
+test('특보 공백은 정확 회차로 한 번만 복구하고 현재 특보와 실시간 이벤트를 보존한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const start = Date.UTC(2026, 11, 2, 14);
+  const minute = 60000;
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const ctx = sqliteContext();
+  const sources = { warnings: async (slot, late) => {
+    if (slot === start && !late) throw new Error('HTTP 503');
+    if (late) {
+      calls.push(slot);
+      if (calls.length === 1) throw new Error('timeout');
+      return parseWrnNowSnapshot(header + warningRow, slot);
+    }
+    return [];
+  } };
+  let collector = new AlertCollection(ctx, sources);
+  const tick = async m => { now = start + m * minute; await collector.collect('warnings', now); };
+  await tick(0);
+  await tick(1);
+  assert.equal(collector.warningHealth(now).delayed, true);
+  await tick(2);
+  assert.deepEqual(collector.warningHealth(now), { delayed: false, unresolved: 1, status: 'degraded', lastCompleteAt: now });
+  await tick(3);
+  collector = new AlertCollection(ctx, sources);
+  await tick(4);
+  await Promise.all([tick(5), tick(5)]);
+  assert.deepEqual(calls, [start, start]);
+  assert.equal(collector.warningHealth(now).status, 'healthy');
+  assert.deepEqual(collector.head('warnings').active, {});
+  const history = await (await collector.fetch(new Request('https://test/history?source=warnings'))).json();
+  assert.equal(history.items.filter(row => row.kind === 'gap_recovered').length, 1);
+  assert.equal(history.items.some(row => row.kind === 'first_seen'), false);
+  const snapshot = history.items.find(r => r.data.backfill && r.data.status === 'complete').data.snapshot;
+  assert.equal(Object.keys(snapshot.rows).length, 1);
 });

@@ -591,7 +591,7 @@ function formatKstStamp(raw) {
   return `${pad(m)}-${pad(d)} ${hh}:${mm}`;
 }
 
-function parseWrnNow(rawText) {
+function parseWrnNow(rawText, referenceMs = Date.now()) {
   const list = [];
   for (const rawLine of String(rawText || '').split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -605,7 +605,7 @@ function parseWrnNow(rawText) {
     const typeRank = WARNING_TYPE_PRIORITY[wrn] || 20;
     const levelRank = WARNING_LEVEL_PRIORITY[level] || 4;
     const priorityScore = levelRank * 100 + typeRank;
-    const nowKstStr = (() => { const d = kst(); return datePart(d) + timePart(d); })();
+    const nowKstStr = (() => { const d = kst(referenceMs); return datePart(d) + timePart(d); })();
     const isFuture = /^\d{12}$/.test(tmEf) && tmEf > nowKstStr;
     list.push({
       regUp,
@@ -629,7 +629,7 @@ function parseWrnNow(rawText) {
 }
 
 /** Validate the APIHub help=2 response before an empty list can clear active warnings. */
-function parseWrnNowSnapshot(rawText) {
+function parseWrnNowSnapshot(rawText, referenceMs) {
   const lines = String(rawText || '').trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const header = lines.findIndex(line => /^#\s*REG_UP\b.*\bREG_UP_KO\b.*\bREG_ID\b.*\bTM_FC\b.*\bTM_EF\b.*\bWRN\b.*\bLVL\b.*\bCMD\b/.test(line));
   const ended = /^#\s*7777END$/.test(lines.at(-1) || '');
@@ -644,7 +644,7 @@ function parseWrnNowSnapshot(rawText) {
         && kind && level && command && /,=$/.test(line) && !line.includes('\ufffd');
     });
   if (!complete) throw new Error('기상청 특보 현황 응답 형식 또는 완결성 확인 불가');
-  return parseWrnNow(rows.join('\n'));
+  return parseWrnNow(rows.join('\n'), referenceMs);
 }
 
 // KMA wrn_reg.php 기준 고령지사 감시 5개 특보구역 (상위 군 전체 발표 시 해당 관할 특보구역으로 귀속, 비관할 인접 특보구역 제외)
@@ -4467,6 +4467,7 @@ class AlertCollection {
         token TEXT, lease_until INTEGER, attempt_minute INTEGER, status TEXT NOT NULL, checked_at INTEGER,
         data TEXT, error TEXT, PRIMARY KEY (source, slot)
       );
+      CREATE INDEX IF NOT EXISTS alert_slots_unfinished ON alert_slots(source, slot) WHERE status <> 'complete';
       CREATE TABLE IF NOT EXISTS alert_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, slot INTEGER NOT NULL,
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
@@ -4497,6 +4498,40 @@ class AlertCollection {
       source, slot, at, kind, JSON.stringify(data));
   }
 
+  warningHealth(now) {
+    const head = this.head('warnings');
+    const step = SCHEDULE.warnings.interval * MINUTE;
+    const expected = currentSlot('warnings', now);
+    const first = Math.max(expected - NOTICE_HISTORY_MS, head.firstExpectedSlot ?? expected);
+    const [{ count }] = this.sql.exec(`SELECT COUNT(*) AS count FROM alert_slots
+      WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status = 'complete'`, first, expected);
+    const unresolved = Math.max(0, (expected - first) / step - count);
+    const delayed = !head.lastCompleteAt || (head.lastCompleteSlot !== expected &&
+      (head.lastAttemptedSlot === expected || now >= expected + MINUTE || head.lastCompleteSlot !== expected - step));
+    return { lastCompleteAt: head.lastCompleteAt ?? null, unresolved, delayed,
+      status: delayed || unresolved ? 'degraded' : 'healthy' };
+  }
+
+  // One off-cycle request per source, only after the current slot has succeeded.
+  // Existing failed rows in alert_slots are also the durable backlog across deployments.
+  retryGap(source, now, head, current) {
+    if (source === 'fsm' || head.lastCompleteSlot !== current || head.recoveryAfter > now) return null;
+    const spec = SCHEDULE[source];
+    const minute = Math.floor(now / MINUTE);
+    const eligibleSlot = Math.min(current - spec.interval * MINUTE, now - ((spec.backfillAt || 0) + 1) * MINUTE);
+    const [row] = this.sql.exec(`SELECT slot, attempts FROM alert_slots WHERE source = ?
+      AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
+      AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
+      source, eligibleSlot, now, minute);
+    if (!row) return null;
+    const token = crypto.randomUUID();
+    this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
+      WHERE source = ? AND slot = ?`, token, now + 55000, minute, source, row.slot);
+    head.recoveryAfter = (minute + 1) * MINUTE;
+    this.saveHead(source, head);
+    return { slot: row.slot, token, late: true, recovery: true };
+  }
+
   claim(source, now) {
     const spec = SCHEDULE[source];
     const slot = currentSlot(source, now);
@@ -4514,6 +4549,13 @@ class AlertCollection {
         const previous = [...this.sql.exec("SELECT status FROM alert_slots WHERE source = ? AND slot = ?", source, head.lastExpectedSlot ?? -1)][0];
         if (head.lastExpectedSlot != null && previous?.status !== 'complete') {
           this.history(source, head.lastExpectedSlot, now, 'gap', { reason: previous?.status || 'not_attempted' });
+        }
+        if (source !== 'fsm' && head.lastExpectedSlot != null) {
+          // Materialize unattempted slots after a scheduler interruption (up to 48h per interruption).
+          const first = Math.max(head.lastExpectedSlot, slot - 2 * NOTICE_HISTORY_MS);
+          this.sql.exec(`WITH RECURSIVE missing(tm) AS (SELECT ? UNION ALL SELECT tm + ? FROM missing WHERE tm + ? < ?)
+            INSERT OR IGNORE INTO alert_slots(source, slot, attempts, status)
+            SELECT ?, tm, 0, 'not_attempted' FROM missing`, first, step, step, slot, source);
         }
         head.firstExpectedSlot ??= slot;
         head.lastExpectedSlot = slot;
@@ -4542,7 +4584,7 @@ class AlertCollection {
         source, target, token, now + 55000, minute);
         return { slot: target, token, late };
       }
-      return null;
+      return this.retryGap(source, now, head, slot);
     });
   }
 
@@ -4572,7 +4614,12 @@ class AlertCollection {
         error = ?, token = NULL, lease_until = NULL WHERE source = ? AND slot = ?`,
       status, checkedAt, snapshot ? JSON.stringify(snapshot) : null, error, source, slot);
       this.history(source, slot, checkedAt, 'attempt', { status, error, errorCode, backfill: Boolean(late), snapshot });
-      if (Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+      if (claim.recovery) {
+        head.recoveryFailures = snapshot?.complete ? 0 : Math.min(5, (head.recoveryFailures || 0) + 1);
+        head.recoveryAfter = Math.max(head.recoveryAfter, failure?.retryAt || 0,
+          now + (2 ** head.recoveryFailures) * MINUTE);
+      }
+      if (!late && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
         const consecutiveFailures = head.consecutiveFailures || 0;
         Object.assign(head, {
@@ -4662,7 +4709,7 @@ class AlertCollection {
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
-      return Response.json({ ok: true, warningCoverage: 'current_list',
+      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningCoverage: 'current_list',
         scheduler: this.head('scheduler').lastRunAt ?? null, sources, recentGaps, cursor: latest.id ?? 0 });
     }
     if (url.pathname === '/dashboard') {
@@ -4686,7 +4733,7 @@ class AlertCollection {
         'SELECT id, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
         Date.now() - NOTICE_HISTORY_MS
       )];
-      return Response.json({ ok: true, status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
+      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
         cursor: rows[0]?.id || 0, events: rows.map(row => ({
           ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
         }))
@@ -6059,12 +6106,13 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
   });
 }
 
-async function fetchWarningCollectionSnapshot(env) {
+async function fetchWarningCollectionSnapshot(env, historicalSlot) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php');
   u.searchParams.set('fe', 'f');
-  u.searchParams.set('tm', '');
+  const tm = historicalSlot == null ? '' : datePart(kst(historicalSlot)) + timePart(kst(historicalSlot));
+  u.searchParams.set('tm', tm);
   u.searchParams.set('disp', '0');
   u.searchParams.set('help', '2');
   u.searchParams.set('authKey', deEncodedKey(key));
@@ -6072,7 +6120,8 @@ async function fetchWarningCollectionSnapshot(env) {
   if (!r.ok) throw upstreamAlertError(r, '기상청 특보 현황');
   const bytes = new Uint8Array(await r.arrayBuffer());
   const text = new TextDecoder('euc-kr').decode(bytes);
-  const parsed = parseWrnNowSnapshot(text);
+  const parsed = parseWrnNowSnapshot(text, historicalSlot);
+  if (tm && parsed.some(row => row.tmFc > tm)) throw new Error('대상 회차 이후의 특보 발표 수신');
   Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
   return parsed;
 }
@@ -6181,7 +6230,7 @@ async function fetchOfficialWarningNotices(env, from, until) {
 
 function collectionSources(env) {
   return {
-    warnings: () => fetchWarningCollectionSnapshot(env),
+    warnings: (slot, late) => fetchWarningCollectionSnapshot(env, late ? slot : undefined),
     officialWarnings: (from, until) => fetchOfficialWarningNotices(env, from, until),
     fsm: (slot, late) => fetchFsmCollectionSlot(
       env,
