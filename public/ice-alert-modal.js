@@ -7,7 +7,7 @@
  *   3) 4칸(4열) 그리드 분할 + 동일 격상 시각(예: 10:35 동시 격상) 자동 그룹 묶음 및 격상 시각 명시
  */
 
-import { WATCH_WARNING_REGIONS, matchWatchedWarningZone } from './rwis-scope.js';
+import { WATCH_WARNING_REGIONS, ZONE_INTEGRATION_MAP, matchWatchedWarningZone } from './rwis-scope.js';
 import { warningNoticeTitle } from './official-warning-notices.js';
 
 export const ICE_ALERT_ACK_KEY = 'weather-watch:ice-alert-ack:v1';
@@ -1302,6 +1302,11 @@ function injectModalStylesOnce() {
       white-space: nowrap;
       flex-shrink: 0;
     }
+    .kec-ice-grade-details { text-align: right; }
+    .kec-ice-grade-details summary { cursor: pointer; list-style: none; }
+    .kec-ice-grade-details summary::-webkit-details-marker { display: none; }
+    .kec-ice-grade-details small { display: block; padding-top: 3px; }
+    .kec-ice-card-warnings { margin: 0; padding-inline-start: 1.2em; font-size: .82rem; font-weight: 700; }
     .kec-ice-lv-pill.lv-0 { background: #ccfbf1; color: #0f766e; border: 1px solid #5eead4; }
     .kec-ice-lv-pill.lv-1 { background: #fef9c3; color: #854d0e; border: 1px solid #fde047; }
     .kec-ice-lv-pill.lv-2 { background: #ffedd5; color: #c2410c; border: 1px solid #fdba74; }
@@ -1720,12 +1725,15 @@ export function mountIceAlertModal({
   onAcknowledge = null,
   onAutoClose = null,
   onSelectItem = null,
+  onShow = () => {},
+  getSectorWarnings = () => [],
   autoCloseSec = POPUP_AUTO_CLOSE_SEC,
   maxExtendSec = POPUP_MAX_EXTEND_SEC
 } = {}) {
   if (typeof document === 'undefined') {
     return {
       update: () => ({ activeAlertIds: [], escalatedIds: [] }),
+      refreshWarningContext: () => {},
       showPreview: () => {},
       showWarningNotices: () => ({ shouldPopup: false }),
       close: () => {}
@@ -2092,6 +2100,7 @@ export function mountIceAlertModal({
   function buildStnCardNode(item) {
     const box = document.createElement('div');
     box.className = `kec-ice-stn-item lv-${item.toLevel}`;
+    box.dataset.iceZone = String(item.id).match(/^(?:frg-)?zone:(\d+)$/)?.[1] || '';
     box.setAttribute('role', 'button');
     box.setAttribute('tabindex', '0');
     box.title = `${item.label} 구간으로 이동하고 알림 닫기`;
@@ -2119,11 +2128,22 @@ export function mountIceAlertModal({
     subMeta.textContent = metaParts.join(' · ') || '고정식 기상관측 확인';
     titleWrap.append(titleSpan, subMeta);
 
-    const pill = document.createElement('span');
+    const sourceDetails = document.createElement('details');
+    sourceDetails.className = 'kec-ice-grade-details';
+    const pill = document.createElement('summary');
     pill.className = `kec-ice-lv-pill lv-${item.toLevel}`;
     const fromPart = item.fromLevel !== null && item.fromLevel !== undefined ? `${item.fromLevel}→` : '';
-    pill.textContent = `${item.alertSource === 'FRG' ? '012 분석 · ' : ''}⬆ ${fromPart}${item.toLevel}단계 (${item.toLabel})`;
-    r1.append(titleWrap, pill);
+    pill.textContent = `⬆ ${fromPart}${item.toLevel}단계 (${item.toLabel}) ⓘ`;
+    pill.title = '등급 자료 출처 및 기준시각';
+    const source = document.createElement('small');
+    const sourceName = item.alertSource === 'FRG' ? '기상청 012 FRG' : item.alertSource === 'FSM' ? '기상청 RWIS FSM' : '도로살얼음 위험정보';
+    source.textContent = [sourceName, item.referenceTime && `기준 ${item.referenceTime}`].filter(Boolean).join(' · ');
+    sourceDetails.append(pill, source);
+    sourceDetails.addEventListener('click', event => event.stopPropagation());
+    sourceDetails.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+    });
+    r1.append(titleWrap, sourceDetails);
 
     // Row 2: 3칸 센서 칩 (대기온도 | 노면온도 | 노면상태)
     const chips = document.createElement('div');
@@ -2157,6 +2177,29 @@ export function mountIceAlertModal({
 
     box.append(r1, chips, r3);
     return box;
+  }
+
+  function refreshWarningContext() {
+    if (activeMode !== 'ice') return;
+    const warnings = getSectorWarnings().filter(warning => !warning.pending);
+    for (const card of backdrop.querySelectorAll('[data-ice-zone]')) {
+      const counties = ZONE_INTEGRATION_MAP[card.dataset.iceZone]?.county.replace(/군/g, '').split('·') || [];
+      const lines = warnings.filter(warning => counties.includes(warning.region.countyName.replace('군', '')))
+        .map(warning => (warning.held ? '직전 확인 · ' : '') + warning.line);
+      const current = card.querySelector('.kec-ice-card-warnings');
+      if (!lines.length) {
+        current?.remove();
+        continue;
+      }
+      const list = current || document.createElement('ul');
+      list.className = 'kec-ice-card-warnings';
+      list.replaceChildren(...lines.map(line => {
+        const li = document.createElement('li');
+        li.textContent = line;
+        return li;
+      }));
+      if (!current) card.append(list);
+    }
   }
 
   function buildWarningCardNode(item) {
@@ -2326,6 +2369,7 @@ export function mountIceAlertModal({
       })
     );
 
+    if (!silent) onShow();
     backdrop.hidden = false;
     if (bodyEl && !silent) bodyEl.scrollTop = 0;
     if (!silent) {
@@ -2424,6 +2468,8 @@ export function mountIceAlertModal({
       })
     );
 
+    refreshWarningContext();
+    if (!silent) onShow();
     backdrop.hidden = false;
     if (bodyEl && !silent) bodyEl.scrollTop = 0;
     if (!silent) {
@@ -2434,6 +2480,7 @@ export function mountIceAlertModal({
   }
 
   return {
+    refreshWarningContext,
     update({ items = [], roadStations = [], tmKst = '' } = {}) {
       const ackMap = readJsonStorage(ICE_ALERT_ACK_KEY);
       const dismissMap = readJsonStorage(ICE_ALERT_DISMISS_KEY);

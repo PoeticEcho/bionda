@@ -1,5 +1,5 @@
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
-import { startOfficialWarningNotices } from './official-warning-notices.js';
+import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js';
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
@@ -43,8 +43,12 @@ import {
   ZONE_INTEGRATION_MAP,
   indexStationRisks,
   normalizeZoneGrade,
+  parseKmaStampMs,
   enrichZonesWithBionda,
   branchAlertItems,
+  buildCompactBulletin,
+  extractRegionWarningsMap,
+  watchedWarningEntries,
   hasCompleteWarningCoverage,
   updateWarningHistory,
   alignShortTerm6hMatrix,
@@ -366,7 +370,6 @@ function formatKstHm(msOrIso) {
 function iceSourcesLabel(zone) {
   if (state.metric !== 'fsm') return '';
   const { liveLevel, analysisLevel } = zone.fsm;
-  if (Number.isFinite(liveLevel) && liveLevel === analysisLevel) return '';
   const collected = sharedReport?.zones[zone.suffix];
   const tm = getRwisCore()?.tm;
   const fsmSlot = collected ? collected.slot : typeof tm === 'string' ? tm : tm?.FR;
@@ -1076,6 +1079,9 @@ function renderZoneCards(enriched) {
     }
 
     const comparison = iceSourcesLabel(z);
+    const sourcesDiffer = Number.isFinite(z.fsm.liveLevel) && Number.isFinite(z.fsm.analysisLevel)
+      && z.fsm.liveLevel !== z.fsm.analysisLevel;
+    const sourceId = `iceSource-${z.suffix}`;
     const selCls = state.selectedZoneSuffix === z.suffix ? ' is-selected' : '';
     const iceAlertCls = isVir ? '' : (z.fsm?.rawMax ?? -1) >= 3
       ? ' is-ice-alert-danger'
@@ -1084,11 +1090,11 @@ function renderZoneCards(enriched) {
         : '';
     const badgeStyle = isMissing ? ' style="background:rgba(71,85,105,0.28);color:#cbd5e1;border-color:rgba(148,163,184,0.35);"' : '';
     return `
-      <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}" role="button" tabindex="0">
+      <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}" role="button" tabindex="0"${comparison ? ` aria-describedby="${sourceId}"` : ''}>
         <div class="rzc-top">
           <div class="rzc-name">${esc(z.name.replace('–', ' ↔ '))}</div>
           <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir ? '가시거리 ' : ''}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
-          <div class="rzc-county">${esc(z.county)}${!isVir && z.fsm.mergedFrom ? ' · 012 분석 보완' : ''}${surfChip}${basisHtml}</div>
+          <div class="rzc-county">${esc(z.county)}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
           <div class="rzc-tcol rzc-tcol-road" title="${esc(roadTitle)}" aria-label="${esc(roadTitle)}">
@@ -1112,16 +1118,39 @@ function renderZoneCards(enriched) {
           <span>${esc(fcstText)}</span>
           <span style="opacity:.78;font-size:11px;">${esc(sf.regionNames.slice(0, 2).join('·'))}</span>
         </div>
-        ${comparison ? `<small class="rzc-source-compare">${esc(comparison)}</small>` : ''}
         <div class="rzc-foot">
           <span>${z.startKm.toFixed(1)}–${z.endKm.toFixed(1)} km</span>
+          ${comparison ? `<button type="button" class="rzc-source-btn${sourcesDiffer ? ' is-different' : ''}" aria-label="${sourcesDiffer ? '원천 차이 상세' : '살얼음 자료 출처'}" aria-expanded="false" aria-controls="${sourceId}" aria-describedby="${sourceId}">${sourcesDiffer ? '원천 차이' : 'ⓘ'}</button>` : ''}
           <button type="button" class="rzc-cctv-btn" data-zone-cctv="${esc(z.suffix)}">📹 인근 CCTV</button>
         </div>
+        ${comparison ? `<small class="rzc-source-tooltip" id="${sourceId}" role="tooltip">${esc(comparison)}</small>` : ''}
       </div>
     `;
   }).join('');
 
   grid.querySelectorAll('.rwis-zone-card').forEach(card => {
+    const sourceButton = card.querySelector('.rzc-source-btn');
+    sourceButton?.addEventListener('click', e => {
+      e.stopPropagation();
+      const open = sourceButton.getAttribute('aria-expanded') === 'true';
+      sourceButton.setAttribute('aria-expanded', String(!open));
+      card.classList.toggle('is-source-open', !open);
+    });
+    card.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && sourceButton) {
+        sourceButton.setAttribute('aria-expanded', 'false');
+        card.classList.remove('is-source-open');
+        card.classList.add('is-source-dismissed');
+        e.stopPropagation();
+      } else if (e.target === card && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        card.click();
+      }
+    });
+    card.addEventListener('pointerleave', () => card.classList.remove('is-source-dismissed'));
+    card.addEventListener('focusout', e => {
+      if (!card.contains(e.relatedTarget)) card.classList.remove('is-source-dismissed');
+    });
     card.addEventListener('click', (e) => {
       const cctvBtn = e.target.closest('.rzc-cctv-btn');
       const suffix = card.dataset.zone;
@@ -1320,54 +1349,101 @@ function renderSidePanel(enriched) {
 }
 
 /* ───────────────────── Tab 1: 특이사항 속보 + 6H 13개소 단기예보 표 ───────────────────── */
-function renderShort6Tab(enriched = null) {
-  // 1. 상단 특이사항 속보 (24h 예보 + 5개 지역 특보 묶음 규칙 + 고령지사 주의·위험 격상 최우선)
-  const cardsEl = $('bulletinCards');
-  const metaEl = $('bulletinScopeMeta');
-  if (cardsEl) {
-    const cards = buildSpecialBulletinCards({
-      shortTerm13: state.shortTerm13,
-      warningsPayload: sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload,
-      warningHistory: sharedReport ? null : state.warningHistory,
-      roadStations: state.roadStations,
-      roadRisk: state.roadRisk,
-      enrichedZones: enriched?.zones || [],
-      nowMs: Date.now()
-    });
-    const warnOk = hasCompleteWarningCoverage(sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload);
-    const hasFcst = Boolean(state.shortTerm13?.regions?.length);
-    if (metaEl) {
-      if (!hasFcst && !warnOk) {
-        metaEl.textContent = '24h 예보 · 5개 지역 특보 수신 중…';
-      } else if (!warnOk) {
-        metaEl.textContent = '5개 지역 기상특보 확인 지연';
-      } else if (cards.length) {
-        metaEl.textContent = `특이사항 ${cards.length}건 · 5개 지역 특보 감시`;
-      } else {
-        metaEl.textContent = '특이사항 0건 · 5개 지역 특보 감시 중';
-      }
-    }
+let bulletinHealth = null;
+let bulletinHealthUnavailable = false;
+let lastWarningRegions = null;
+let legacyIceEpisodes = [];
+let bulletinDetailsData = null;
 
-    if (!hasFcst && !warnOk) {
-      cardsEl.innerHTML = '<div class="rwis-bulletin-empty">특보·24시간 예보 특이사항을 불러오는 중입니다…</div>';
-    } else if (!cards.length && !warnOk) {
-      cardsEl.innerHTML = '<div class="rwis-bulletin-empty">기상특보 확인 지연 · 마지막 정상 자료 확인 중</div>';
-    } else if (!cards.length) {
-      cardsEl.innerHTML = '<div class="rwis-bulletin-empty">✅ 향후 24시간 특이사항 없음 · 5개 지역(함양·거창·합천·고령·달성) 특보 없음 · 무강수 · 전구간 영상</div>';
-    } else {
-      cardsEl.innerHTML = cards.map(c => `
-        <div class="rwis-bcard tone-${esc(c.tone)}">
-          <div class="rwis-bcard-top">
-            <span class="rwis-bcard-title">${esc(c.icon)} ${esc(c.title)}</span>
-            <span class="rwis-bcard-badge">${esc(c.badge)}</span>
-          </div>
-          <div class="rwis-bcard-detail">${esc(c.detail)}</div>
-        </div>
-      `).join('');
-    }
-  }
+function currentWarningsForBulletin() {
+  const payload = sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload;
+  const complete = hasCompleteWarningCoverage(payload);
+  const incoming = extractRegionWarningsMap(payload);
+  if (complete) lastWarningRegions = incoming;
+  const previous = lastWarningRegions || new Map(Object.entries(state.warningHistory?.activeByRegion || {}));
+  const byRegion = complete ? incoming : new Map([...incoming].map(([region, rows]) =>
+    [region, (rows.length ? rows : previous.get(region) || []).map(warning => ({ ...warning, held: true }))]
+  ));
+  return { payload, complete, entries: watchedWarningEntries(byRegion) };
+}
 
-  // 2. 하단 13개소 6시간 단기예보 표
+function updateBulletinDetails() {
+  if (!bulletinDetailsData) return;
+  const { cards, entries, payload, enriched, healthLines } = bulletinDetailsData;
+  const additional = buildSpecialBulletinCards({
+    shortTerm13: state.shortTerm13, warningsPayload: payload,
+    warningHistory: sharedReport ? null : state.warningHistory,
+    roadStations: state.roadStations, roadRisk: state.roadRisk, enrichedZones: enriched.zones
+  }).filter(card => /^(measured-presalt|overlap-|warning-lifted)/.test(card.category));
+  const lines = [
+    ...entries.map(entry => entry.line),
+    ...cards.flatMap(card => (card.details || []).map(line => card.title + ' · ' + line)),
+    ...additional.map(card => card.title + ' · ' + card.detail)
+  ];
+  $('bulletinHealthDetail').textContent = healthLines.filter(Boolean).join(' · ');
+  $('bulletinDetailList').innerHTML = (lines.length ? lines : ['표시할 속보 없음'])
+    .map(line => '<li>' + esc(line) + '</li>').join('');
+}
+
+function renderBulletin(enriched) {
+  const { complete, entries, payload } = currentWarningsForBulletin();
+  const tm = getRwisCore()?.tm;
+  const sources = branchAlertItems(enriched.zones, {
+    fsmTime: typeof tm === 'string' ? tm : tm?.FR,
+    frgTime: state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst
+  });
+  const iceZones = sources.map((item, index) => {
+    const zone = enriched.zones[index];
+    const collected = sharedReport?.zones[zone.suffix];
+    const episode = collected
+      ? { fromLevel: collected.fromLevel, escalatedAt: collected.since, toLevel: collected.level }
+      : legacyIceEpisodes.find(episode => episode.id === item.id);
+    const confirmed = episode?.toLevel === item.iceLevel && Number.isFinite(episode.fromLevel)
+      && episode.fromLevel < item.iceLevel;
+    return {
+      level: item.iceLevel, name: zone.name,
+      reference: collected?.slot ?? parseKmaStampMs(item.referenceTime) ?? Date.parse(item.referenceTime || ''),
+      escalatedAt: confirmed
+        ? (collected ? episode.escalatedAt : Date.parse(episode.escalatedAt.replace(' ', 'T') + ':00+09:00'))
+        : null
+    };
+  });
+  const cards = buildCompactBulletin({ warnings: entries, iceZones, shortTerm13: state.shortTerm13 });
+  const health = warningHealthSummary(bulletinHealth, bulletinHealthUnavailable);
+  const delayed = health.delayed || Boolean(payload && !complete);
+  const hasActive = entries.some(entry => !entry.pending);
+  const warningStatus = delayed ? (hasActive ? '수신 지연 · 직전 특보 표시' : '관할 특보 확인 지연')
+    : !complete ? '관할 5개 지역 확인 중'
+    : hasActive ? '관할 5개 지역 특보 감시' : '관할 5개 지역 발효 특보 없음';
+  const stateCard = { id: 'health', title: '기상청 특보 수신 상태', tone: delayed ? 'warn' : 'info',
+    lines: [health.last, warningStatus] };
+  bulletinDetailsData = { cards, entries, enriched, payload, healthLines: [
+    warningHealthText(bulletinHealth, bulletinHealthUnavailable), warningStatus
+  ] };
+  const meta = $('bulletinScopeMeta');
+  const inline = cards.length === 6;
+  meta.textContent = inline
+    ? (delayed ? '특보 지연 · ' : '') + health.last
+    : '';
+  meta.classList.toggle('is-delayed', delayed && inline);
+  $('bulletinCards').innerHTML = (inline ? cards : [...cards, stateCard]).map(card =>
+    '<article class="rwis-bcard tone-' + esc(card.tone) + '" data-bulletin="' + esc(card.id) + '">' +
+      '<h3 class="rwis-bcard-title">' + esc(card.title) + '</h3>' +
+      card.lines.map(line => '<div class="rwis-bcard-detail" title="' + esc(line) + '">' + esc(line) + '</div>').join('') +
+    '</article>'
+  ).join('');
+  if ($('bulletinDetails').open) updateBulletinDetails();
+  iceAlertModal?.refreshWarningContext();
+}
+
+$('bulletinDetailsBtn').addEventListener('click', () => {
+  updateBulletinDetails();
+  $('bulletinDetails').showModal();
+});
+
+function renderShort6Tab(enriched) {
+  renderBulletin(enriched);
+
   const matEl = $('short6Matrix');
   if (!matEl) return;
   const { headerHours, rows } = alignShortTerm6hMatrix(state.shortTerm13);
@@ -1818,7 +1894,8 @@ function syncBranchIceAlertModal() {
     return;
   }
   if (!alertInputs) return;
-  iceAlertModal.update({ ...alertInputs, roadStations: state.roadStations });
+  const evaluation = iceAlertModal.update({ ...alertInputs, roadStations: state.roadStations });
+  legacyIceEpisodes = evaluation.activeItems || [];
 }
 
 function updateBurnInBtnUI(status) {
@@ -1872,9 +1949,9 @@ function renderAll() {
   const enriched = getEnriched();
   renderCorridorMap(enriched);
   renderZoneCards(enriched);
+  syncBranchIceAlertModal();
   renderSidePanel(enriched);
   updateStampUI(false);
-  syncBranchIceAlertModal();
 
   // 주의(2)·위험(3) 또는 기상특보·6h 결빙겹침 시 잔상방지 휘도를 즉시 100%로 복귀
   if (tvGuard) {
@@ -2160,6 +2237,7 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       const { zones } = enrichZonesWithBionda({ rwisZones: fsm?.zones, roadRisk: frg });
       alertInputs = { items: branchAlertItems(zones, { fsmTime, frgTime }), tmKst: fsmTime || frgTime };
       syncBranchIceAlertModal();
+      renderBulletin(getEnriched());
     };
     const receiveRwis = response => {
       const incoming = response.rwis || response;
@@ -2747,7 +2825,9 @@ function focusZoneFromIceAlert(item) {
 iceAlertModal = mountIceAlertModal({
   soundEnabled: loadRwisSoundEnabled,
   onAcknowledge: () => renderAll(),
-  onSelectItem: focusZoneFromIceAlert
+  onSelectItem: focusZoneFromIceAlert,
+  onShow: () => $('bulletinDetails').close(),
+  getSectorWarnings: () => bulletinDetailsData?.entries || []
 });
 startSharedAlertFeed(({ report, mode, delayed }) => {
   sharedReport = report;
@@ -2842,6 +2922,11 @@ function scheduleAlignedFiveMinRefresh() {
 }
 scheduleAlignedFiveMinRefresh();
 startOfficialWarningNotices($('officialWarningNotices'), {
+  onHealth: (health, unavailable) => {
+    bulletinHealth = health;
+    bulletinHealthUnavailable = unavailable;
+    renderBulletin(getEnriched());
+  },
   onNotice: events => {
     iceAlertModal?.showWarningNotices(events, {
       warningsPayload: sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload

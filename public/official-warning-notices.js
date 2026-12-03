@@ -19,10 +19,21 @@ export function warningNoticeTitle(event, now = Date.now()) {
   return `${warning} ${event.action}${isClear ? pending : ''}`;
 }
 
-export function warningHealthText(health) {
-  if (!health) return '특보 수집 상태 확인 중';
-  const last = Number.isFinite(health.lastCompleteAt) ? kstNoticeTime.format(health.lastCompleteAt) : '미수신';
-  return `${health.delayed ? '특보 확인 지연' : '특보 확인'} · 마지막 정상 수신 ${last} · 24시간 미복구 ${health.unresolved}회`;
+export function warningHealthSummary(health, unavailable = false) {
+  const stamp = Number.isFinite(health?.lastCompleteAt)
+    ? new Date(health.lastCompleteAt + 9 * 60 * MINUTE).toISOString() : '';
+  const delayed = unavailable || health?.delayed === true;
+  return {
+    delayed,
+    status: delayed ? '특보 수신 지연' : health ? '특보' : '특보 수신 확인 중',
+    last: stamp ? `마지막 정상 수신 ${stamp.slice(5, 10)} ${stamp.slice(11, 16)}` : '마지막 정상 수신 —',
+    gaps: Number.isInteger(health?.unresolved) ? `최근 24시간 미복구 ${health.unresolved}회` : ''
+  };
+}
+
+export function warningHealthText(health, unavailable = false) {
+  const { status, last, gaps } = warningHealthSummary(health, unavailable);
+  return [status, last, gaps].filter(Boolean).join(' · ');
 }
 
 function renderNotices(container, report) {
@@ -39,12 +50,22 @@ function renderNotices(container, report) {
   }));
 }
 
-export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY, onNotice = () => {}, onStatus = () => {} } = {}) {
+export function startOfficialWarningNotices(container, {
+  cursorKey = CURSOR_KEY, onNotice = () => {}, onStatus = () => {}, onHealth = () => {}
+} = {}) {
   if (!container) return;
   const healthLine = document.getElementById('warningCollectionHealth');
   let busy = false;
   let cursor = null;
   let noticeTimeout;
+  let lastHealth = null;
+  const publishHealth = (unavailable = false) => {
+    if (healthLine) {
+      healthLine.textContent = warningHealthText(lastHealth, unavailable);
+      healthLine.classList.toggle('is-delayed', unavailable || lastHealth?.delayed === true);
+    }
+    onHealth(lastHealth, unavailable);
+  };
   const refresh = async () => {
     if (document.hidden || busy) return;
     busy = true;
@@ -54,7 +75,8 @@ export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY,
       const report = await response.json();
       if (!report?.ok || !Array.isArray(report.events) || !Number.isSafeInteger(report.cursor)) throw new Error('특보 통보 이력 형식 오류');
       renderNotices(container, report);
-      if (healthLine) healthLine.textContent = warningHealthText(report.warningHealth);
+      if (report.warningHealth) lastHealth = report.warningHealth;
+      publishHealth(!report.warningHealth);
       const ready = report.status === 'complete' && Number.isFinite(report.lastReceivedAt)
         && Date.now() - report.lastReceivedAt < 3 * MINUTE;
       onStatus(ready);
@@ -88,7 +110,7 @@ export function startOfficialWarningNotices(container, { cursorKey = CURSOR_KEY,
       if (navigator.locks) await navigator.locks.request(cursorKey, notify);
       else notify();
     } catch {
-      if (healthLine) healthLine.textContent = '특보 수집 상태 확인 지연';
+      publishHealth(true);
       onStatus(false);
       container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
     } finally {

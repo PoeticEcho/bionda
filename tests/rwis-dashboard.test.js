@@ -1415,3 +1415,48 @@ test('구간별 노면·기온은 선택한 지점과 실측시각을 각각 보
   assert.equal(trend.ta.obs[0].ms, Date.parse('2026-12-01T15:04:00+09:00'));
   assert.equal(trend.airStationName, '남상졸음(도)');
 });
+
+test('TV 속보는 관할 특보 시각과 위험·주의 구간을 별도로 표시한다', async () => {
+  const { buildCompactBulletin, watchedWarningEntries } = await import('../public/rwis-data.js');
+  const { warningHealthSummary } = await import('../public/official-warning-notices.js');
+  const nowMs = Date.parse('2026-12-03T10:21:00+09:00');
+  const warnings = watchedWarningEntries(new Map([
+    ['함양중부', [
+      { title: '대설주의보', level: '주의보', tmEf: '202612030940', regId: 'L1083210' },
+      { title: '호우경보', level: '경보', tmEf: '202612031300', regId: 'L1083210' }
+    ]],
+    ['거창군남부', [
+      { title: '대설주의보', level: '주의보', tmEf: '202612031015', regId: 'L1083320' },
+      { title: '호우경보', level: '경보', tmEf: '202612031000', regId: 'L1083310' }
+    ]],
+    ['고령군', [{ title: '대설경보', level: '경보', tmEf: '202612031000', regId: 'L1070800' }]]
+  ]), nowMs);
+  const iceZones = [
+    { name: '함양IC–함양JC', level: 3, escalatedAt: nowMs - 6 * 60000 },
+    { name: '가조IC–해인사IC', level: 3, escalatedAt: nowMs - 60000 },
+    { name: '거창IC–가조IC', level: 2, reference: nowMs - 16 * 60000 },
+    { name: '고령JC–옥포JC', level: 2, reference: nowMs - 11 * 60000 }
+  ];
+  const cardHours = [
+    { time: '2026-12-03T09:00:00+09:00', temp: -10, wet: true, pty: '3' },
+    { time: '2026-12-03T11:00:00+09:00', temp: 3, wet: true, pty: '2', snowCm: 0.1 },
+    { time: '2026-12-04T05:00:00+09:00', temp: -2 }
+  ];
+  const shortTerm13 = { regions: [{ id: 'hamyang', name: '함양읍', hours: cardHours }] };
+  const cards = buildCompactBulletin({ warnings, iceZones, shortTerm13, nowMs });
+  assert.deepEqual(cards.map(card => card.id), ['weather-주의보', 'weather-경보', 'ice-3', 'ice-2', 'wet', 'freeze']);
+  assert.deepEqual(cards[0].lines, ['함양중부 · 09:40 발효', '거창남부 · 10:15 발효']);
+  assert.equal(cards[1].title, '대설경보 · 1개 지역');
+  assert.equal(warnings.find(warning => warning.title === '호우경보')?.pending, true);
+  assert.equal(cards[2].title, '도로살얼음 위험 격상 · 2구간');
+  assert.equal(cards[2].lines[0], '최근 격상 10:20');
+  assert.equal(cards[3].title, '도로살얼음 주의 · 2구간');
+  assert.equal(cards[3].lines[0], '기준 10:10');
+  assert.equal(cards[4].title, '6시간 이내 진눈깨비 예상 · 1개소');
+  assert.equal(cards[5].lines[1], '최초 05:00 · 최저 -2°C');
+
+  const health = { lastCompleteAt: nowMs, delayed: false, unresolved: 95 };
+  assert.equal(warningHealthSummary(health).delayed, false);
+  assert.equal(warningHealthSummary(health, true).last, '마지막 정상 수신 12-03 10:21');
+  assert.equal(warningHealthSummary(health, true).gaps, '최근 24시간 미복구 95회');
+});

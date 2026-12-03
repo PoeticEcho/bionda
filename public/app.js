@@ -1,6 +1,7 @@
 import { renderSharedAlerts, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
-import { branchAlertItems, enrichZonesWithBionda } from './rwis-data.js';
+import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
+import { matchWatchedWarningZone } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
 import { loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
 import { loadOverviewBundle, loadObservation, loadRoadStations, loadRoadRisk, seedOverviewCache, clearObservationsMemCache, getLastObsError, refreshObservationWithStations } from './observations.js';
@@ -507,11 +508,42 @@ function focusMinimapFromIceAlert(item) {
 
 const iceAlertModal = mountIceAlertModal({
   soundEnabled: () => settings.sound,
-  onSelectItem: focusMinimapFromIceAlert
+  onSelectItem: focusMinimapFromIceAlert,
+  getSectorWarnings: mainSectorWarnings
 });
 
 let branchAlertMode = 'checking';
 let pendingBranchAlert = null;
+let sharedWarningContext = null;
+const legacyWarningContext = new Map();
+
+function cacheMainSectorWarnings(place, warnings, fresh) {
+  const key = coord(place);
+  if (!presets.slice(0, 5).some(region => coord(region) === key)) return;
+  if (fresh && warnings?.confirmed) {
+    legacyWarningContext.set(key, warnings.active || []);
+  } else if (legacyWarningContext.has(key)) {
+    legacyWarningContext.set(key, legacyWarningContext.get(key).map(warning => ({ ...warning, held: true })));
+  }
+}
+
+function mainSectorWarnings() {
+  const byRegion = new Map();
+  const add = warning => {
+    const region = matchWatchedWarningZone({ ...warning, regKo: warning.regKo || warning.areaName });
+    if (!region) return;
+    if (!byRegion.has(region.name)) byRegion.set(region.name, []);
+    byRegion.get(region.name).push(warning);
+  };
+  if (sharedWarningContext) {
+    sharedWarningContext.report.warnings.forEach(warning =>
+      add({ ...warning, held: sharedWarningContext.delayed || warning.missingSince != null })
+    );
+  } else {
+    for (const warnings of legacyWarningContext.values()) warnings.forEach(add);
+  }
+  return watchedWarningEntries(byRegion);
+}
 
 async function fetchMainRwis(force) {
   if (branchAlertMode === 'shared') return null;
@@ -842,7 +874,10 @@ function updateUnifiedGlobalStamp() {
 
   const sources = [];
   if (latestObs) sources.push(`도로관측 ${fmt(latestObs)}${anyObsSnapshot ? ' (저장 자료 포함)' : ''}`);
-  if (latestModel) sources.push(`모델 ${fmt(latestModel)}`);
+  if (latestModel) {
+    const modelStamp = fmt(latestModel);
+    sources.push(`모델 ${modelStamp.slice(0, 5) === fmt(latestObs).slice(0, 5) ? modelStamp.slice(6) : modelStamp}`);
+  }
   $('globalStamp').textContent = [
     sources.length ? '기준 자료 · ' + sources.join(' · ') : '자료 확인 중',
     '5분마다 자동 갱신',
@@ -2008,6 +2043,7 @@ async function pollWarnings(force = false, hard = false) {
           const wrn = batch.resultsByKey.get(coord(p));
           if (wrn) {
             record(p).wrn = wrn;
+            cacheMainSectorWarnings(p, wrn, batch.ok && !batch.stale);
             if (batch.ok && !batch.stale && wrn.confirmed) syncSnowWarningHistory(p, wrn);
           }
         }
@@ -2020,6 +2056,7 @@ async function pollWarnings(force = false, hard = false) {
       r.checked = doneAt;
     }
     checkRiskDiffs();
+    iceAlertModal.refreshWarningContext();
     render();
   })().finally(() => {
     warningsPollInFlight = null;
@@ -2251,12 +2288,14 @@ export async function refresh(forceOrOpts = false) {
           if (Array.isArray(entry.warnings)) {
             r.wrn = buildWarningsFromApi(entry.warnings);
             r.wrn.confirmed = entry.warningsConfirmed === true;
+            cacheMainSectorWarnings(p, r.wrn, r.wrn.confirmed);
             if (r.wrn.confirmed) syncSnowWarningHistory(p, r.wrn);
             r.checked = Date.now();
           }
           bundledKeys.add(coord(p));
         }
       }
+      iceAlertModal.refreshWarningContext();
       render();
       return true;
     };
@@ -3002,6 +3041,8 @@ hydrateOverviewFromCache();
 startSharedAlertFeed(({ report, mode, delayed }) => {
   const wasShared = branchAlertMode === 'shared';
   branchAlertMode = mode;
+  sharedWarningContext = report ? { report, delayed: delayed || report.sources.warnings.stale } : null;
+  iceAlertModal.refreshWarningContext();
   renderSharedAlerts($('sharedAlertPanel'), report, delayed);
   if (report) {
     pendingBranchAlert = null;

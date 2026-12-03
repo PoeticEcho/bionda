@@ -2417,6 +2417,9 @@ body > main:is(.wrap, .hourly-wrap) { width: 100%; }
 .footer-inner a { color: inherit; font: inherit; text-decoration: none; text-underline-offset: 2px; }
 .rwis:hover, .media a:hover, .footer-inner a:hover { text-decoration: underline; }
 .footer-item::before, .footer-inner .briefing-guide::before { content: "▪ "; }
+.footer-update { display: grid; flex-basis: 100%; gap: 2px; }
+#warningCollectionHealth.is-delayed { color: #955009; font-weight: 750; }
+.dark-mode #warningCollectionHealth.is-delayed { color: #fbbf72; }
 .briefing-guide { white-space: nowrap; }
 
 /* Dialogs */
