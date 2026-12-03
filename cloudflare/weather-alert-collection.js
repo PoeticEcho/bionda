@@ -268,15 +268,22 @@ export class AlertCollection {
     const spec = SCHEDULE[source];
     const minute = Math.floor(now / MINUTE);
     const eligibleSlot = Math.min(current - spec.interval * MINUTE, now - ((spec.backfillAt || 0) + 1) * MINUTE);
-    const [row] = this.sql.exec(`SELECT slot, attempts FROM alert_slots WHERE source = ?
+    const recent = source === 'warnings' && head.recoverRecent !== false;
+    const [recentRow] = recent ? this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'warnings'
+      AND status <> 'complete' AND slot BETWEEN ? AND ? AND COALESCE(lease_until,0) <= ?
+      AND COALESCE(attempt_minute,-1) < ? ORDER BY slot DESC LIMIT 1`,
+      current - 60 * MINUTE, eligibleSlot, now, minute - 2) : [];
+    const [oldest] = recentRow ? [] : this.sql.exec(`SELECT slot FROM alert_slots WHERE source = ?
       AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
       AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
       source, eligibleSlot, now, minute);
+    const row = recentRow || oldest;
     if (!row) return null;
     const token = crypto.randomUUID();
     this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
       WHERE source = ? AND slot = ?`, token, now + 55000, minute, source, row.slot);
     head.recoveryAfter = (minute + 1) * MINUTE;
+    if (source === 'warnings') head.recoverRecent = !recent;
     this.saveHead(source, head);
     return { slot: row.slot, token, late: true, recovery: true };
   }
@@ -439,6 +446,14 @@ export class AlertCollection {
     });
   }
 
+  warningNoticeStatus() {
+    const head = this.head(WARNING_NOTICE_SOURCE);
+    return {
+      status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt ?? null,
+      lastAttemptAt: head.lastAttemptAt ?? null, retryAt: head.retryAt ?? null, error: head.error ?? null
+    };
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/tick') {
@@ -464,6 +479,7 @@ export class AlertCollection {
       const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
       return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningCoverage: 'current_list',
+        warningNotices: this.warningNoticeStatus(),
         scheduler: this.head('scheduler').lastRunAt ?? null, sources, recentGaps, cursor: latest.id ?? 0 });
     }
     if (url.pathname === '/dashboard') {
@@ -482,12 +498,11 @@ export class AlertCollection {
       return Response.json({ ...report, version }, { headers: { ETag: etag } });
     }
     if (url.pathname === '/warning-notices') {
-      const head = this.head(WARNING_NOTICE_SOURCE);
       const rows = [...this.sql.exec(
         'SELECT id, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
         Date.now() - NOTICE_HISTORY_MS
       )];
-      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
+      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), ...this.warningNoticeStatus(),
         cursor: rows[0]?.id || 0, events: rows.map(row => ({
           ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
         }))

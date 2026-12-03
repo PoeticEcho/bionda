@@ -73,6 +73,7 @@ import {
 } from '../lib/cctv-its.js';
 import { fetchFsmCollectionSlot, handleRwisFetch } from './rwis-worker.js';
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
+import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';
 
 /**
  * /rwis 프리픽스 — 광주대구선 RWIS·CCTV 대시보드 API (cloudflare/rwis-worker.js)
@@ -938,7 +939,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   const nowMs = Date.now();
   const roadLine = getRoadLineCode(env);
 
-  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, awsRes] = await Promise.allSettled([
+  const collector = alertCollectionStub(env);
+  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, awsRes, collectorRes] = await Promise.allSettled([
     getRoadKey(env)
       ? withDeadline(
           (!force ? readEdgeCachedJson(`/api/road-obs?line=${encodeURIComponent(roadLine)}`) : Promise.resolve(null))
@@ -973,7 +975,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     getServiceKey(env)
       ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json())
+    serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json()),
+    collector ? withDeadline(collector.fetch('https://collector.internal/status').then(response => response.json()),
+      4000, '예약 수집 상태 조회 지연') : null
   ]);
 
   const ageMinOf = raw => {
@@ -1034,29 +1038,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   }
 
   // 3) 기상청 RWIS 실시간 (FR/VR)
-  let rwisPipe;
-  if (rwisRes.status === 'fulfilled' && rwisRes.value?.ok) {
-    const rw = rwisRes.value.rwis || rwisRes.value;
-    const frTm = rw?.tm?.FR || (typeof rw?.tm === 'string' ? rw.tm : null);
-    const vrTm = rw?.tm?.VR || null;
-    const frMs = parseAnyTimeMs(frTm);
-    const vrMs = parseAnyTimeMs(vrTm);
-    const vrLagMin = (Number.isFinite(frMs) && Number.isFinite(vrMs)) ? Math.round((frMs - vrMs) / 60000) : null;
-    const ageMin = ageMinOf(frTm);
-    const zoneCnt = Array.isArray(rw?.zones) ? rw.zones.length : 0;
-    const status = (zoneCnt < 16 || (ageMin !== null && ageMin > 25)) ? 'degraded' : 'healthy';
-    rwisPipe = {
-      status,
-      frTm,
-      vrTm,
-      vrLagMinutes: vrLagMin,
-      ageMinutes: ageMin,
-      zoneCount: zoneCnt,
-      expectedZoneCount: 16
-    };
-  } else {
-    rwisPipe = { status: 'degraded', error: errMessage(rwisRes.reason || rwisRes.value?.error || 'RWIS 지연') };
-  }
+  const rwisPipe = rwisRes.status === 'fulfilled'
+    ? summarizeRwisHealth(rwisRes.value, nowMs)
+    : { status: 'degraded', error: errMessage(rwisRes.reason || 'RWIS 지연') };
 
   // 4) 13개소 단기·초단기예보
   let short13Pipe;
@@ -1100,7 +1084,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   }
 
   const aws = summarizeAwsHealth(awsRes);
-  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status];
+  const alertCollector = collector ? summarizeAlertCollector(collectorRes.value, nowMs) : null;
+  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status,
+    warningsPipe.status, alertCollector?.status];
   const overallStatus = allStatuses.includes('critical')
     ? 'critical'
     : allStatuses.includes('degraded')
@@ -1125,7 +1111,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       roadRisk012: roadRiskPipe,
       rwis: rwisPipe,
       shortTerm13: short13Pipe,
-      warnings: warningsPipe
+      warnings: warningsPipe,
+      ...(alertCollector ? { alertCollector } : {})
     }
   };
 }

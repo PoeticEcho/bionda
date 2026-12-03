@@ -459,8 +459,8 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
 
     const fsmE = normalizeZoneGrade(eZone?.fromRoadRiskFallback ? null : eZone?.fsm?.level);
     const fsmS = normalizeZoneGrade(sZone?.fromRoadRiskFallback ? null : sZone?.fsm?.level);
-    const virE = normalizeZoneGrade(eZone?.vir?.level);
-    const virS = normalizeZoneGrade(sZone?.vir?.level);
+    const virE = normalizeZoneGrade(eZone?.fromRoadRiskFallback ? null : eZone?.vir?.level);
+    const virS = normalizeZoneGrade(sZone?.fromRoadRiskFallback ? null : sZone?.vir?.level);
 
     // 해당 구간에 속한 관측소의 012 분석을 양방향 FSM이 모두 결측일 때만 사용 (인접 참고 nearStnIds는 절대 경보 격상에 사용하지 않음)
     let fallbackIce = null;
@@ -482,8 +482,9 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
       ? null
       : Math.max(rawFsmE ?? 0, rawFsmS ?? 0);
 
-    const rawVirE = virE ?? fallbackFog;
-    const rawVirS = virS ?? fallbackFog;
+    const hasVir = virE !== null || virS !== null;
+    const rawVirE = hasVir ? virE : fallbackFog;
+    const rawVirS = hasVir ? virS : fallbackFog;
     const rawVirMax = (rawVirE === null && rawVirS === null)
       ? null
       : Math.max(rawVirE ?? 0, rawVirS ?? 0);
@@ -573,9 +574,12 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
         rawE: rawVirE,
         rawS: rawVirS,
         rawMax: rawVirMax,
+        liveLevel: hasVir ? rawVirMax : null,
+        analysisLevel: fallbackFog,
+        mergedFrom: !hasVir && fallbackFog !== null ? 'FOG' : null,
         missing: rawVirMax === null,
         statusLabel: rawVirMax === null ? '정보 없음' : (LEVEL_NAME[rawVirMax] || '안전'),
-        hasLive: virE !== null || virS !== null
+        hasLive: hasVir
       },
       roadObs: {
         stationId: primaryStation?.stnId ? String(primaryStation.stnId) : (candidateIds[0] || ''),
@@ -647,6 +651,37 @@ export function parseKmaStampMs(stamp) {
   const h = Number(s.slice(8, 10));
   const mi = Number(s.slice(10, 12));
   return Date.UTC(y, mo, d, h - 9, mi);
+}
+
+export function mergeRwisMetrics(previous, incoming, nowMs = Date.now()) {
+  if (!previous?.zones?.length) return incoming;
+
+  const slot = (payload, code) => payload.tm?.[code] || (code === 'FR' && typeof payload.tm === 'string' ? payload.tm : null);
+  const keep = (code, maxAge) => {
+    const old = parseKmaStampMs(slot(previous, code)) ?? Date.parse(slot(previous, code));
+    const next = parseKmaStampMs(slot(incoming, code)) ?? Date.parse(slot(incoming, code));
+    return Number.isFinite(old) && nowMs - old <= maxAge * 60000 && (!Number.isFinite(next) || next < old);
+  };
+  const keepFr = keep('FR', 35);
+  const keepVr = keep('VR', 45);
+  if (!keepFr && !keepVr) return incoming;
+  const key = row => row.id || `${row.suffix}:${row.dir}`;
+  const oldRows = new Map(previous.zones.map(row => [key(row), row]));
+  const rows = incoming.zones?.length ? incoming.zones : previous.zones.map(row => ({ ...row, fsm: null, vir: null }));
+  return {
+    ...incoming,
+    tm: { FR: slot(keepFr ? previous : incoming, 'FR'), VR: slot(keepVr ? previous : incoming, 'VR') },
+    partial: true,
+    sources: {
+      FR: keepFr ? { ...incoming.sources?.FR, status: 'held' } : incoming.sources?.FR,
+      VR: keepVr ? { ...incoming.sources?.VR, status: 'held' } : incoming.sources?.VR
+    },
+    zones: rows.map(row => ({
+      ...row,
+      fsm: keepFr ? oldRows.get(key(row))?.fsm ?? null : row.fsm,
+      vir: keepVr ? oldRows.get(key(row))?.vir ?? null : row.vir
+    }))
+  };
 }
 
 function formatHmKst(msOrIso) {

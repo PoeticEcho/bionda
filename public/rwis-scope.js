@@ -31,3 +31,57 @@ export function matchWatchedWarningZone(warning) {
     (regKo && regKo === zone.countyName) || (!regKo && regId && regId === zone.parentRegId)
   ) || null;
 }
+
+export function summarizeRwisHealth(raw, nowMs = Date.now()) {
+  const rwis = raw?.rwis || raw;
+  if (!raw?.ok || !rwis?.zones) {
+    return { status: 'degraded', error: raw?.message || raw?.error || 'RWIS 지연' };
+  }
+  const timestamp = value => {
+    if (typeof value === 'number') return value;
+    if (!/^\d{12}$/.test(String(value))) return Date.parse(value);
+    return Date.parse(`${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(8, 10)}:${value.slice(10, 12)}:00+09:00`);
+  };
+  const frTm = rwis.tm?.FR || (typeof rwis.tm === 'string' ? rwis.tm : null);
+  const vrTm = rwis.tm?.VR || null;
+  const frMs = timestamp(frTm);
+  const vrMs = timestamp(vrTm);
+  const expectedZoneCount = Object.keys(ZONE_INTEGRATION_MAP).length * 2;
+  const evaluate = (code, field, ms, ageLimit) => {
+    const ageMinutes = Number.isFinite(ms) ? Math.round((nowMs - ms) / 60000) : null;
+    const zoneCount = rwis.zones.filter(zone => {
+      const value = zone[field];
+      return Number.isInteger(value?.level) && value.level >= 0 && value.level <= 3 &&
+        (value.totalLinks == null || (value.totalLinks > 0 && value.knownLinks === value.totalLinks));
+    }).length;
+    const details = rwis.sources?.[code];
+    const unavailable = ageMinutes === null || zoneCount === 0 || details?.status === 'unavailable';
+    const fallback = rwis.tmFallback?.[code] === true || ['fallback', 'held'].includes(details?.status) || rwis.stale === true;
+    const status = unavailable ? 'unavailable' : fallback ? 'fallback' :
+      (ageMinutes < -1 || ageMinutes > ageLimit || zoneCount < expectedZoneCount) ? 'degraded' : 'current';
+    return { status, ageMinutes, zoneCount, error: details?.error || null };
+  };
+  const fr = evaluate('FR', 'fsm', frMs, 25);
+  const vr = evaluate('VR', 'vir', vrMs, 35);
+  return {
+    status: fr.status === 'current' && vr.status === 'current' ? 'healthy' : 'degraded',
+    frTm, vrTm, fr, vr, ageMinutes: fr.ageMinutes, expectedZoneCount, zoneCount: rwis.zones.length,
+    vrLagMinutes: Number.isFinite(frMs) && Number.isFinite(vrMs) ? Math.round((frMs - vrMs) / 60000) : null
+  };
+}
+
+export function summarizeAlertCollector(report, nowMs = Date.now()) {
+  if (!report?.ok) return { status: 'degraded', error: '예약 수집 상태 확인 불가' };
+  const overdue = reference => !Number.isFinite(reference) || nowMs - reference > 180000;
+  const sources = Object.fromEntries(Object.entries(report.sources || {}).map(([name, head]) => [
+    name, { status: head.status, stale: Boolean(head.stale), expectedSlot: head.expectedSlot,
+      lastCompleteSlot: head.lastCompleteSlot ?? null, lastCompleteAt: head.lastCompleteAt ?? null,
+      consecutiveFailures: head.consecutiveFailures || 0 }
+  ]));
+  const lateSource = Object.values(sources).some(head => head.status === 'failed'
+    || (head.stale && (!Number.isFinite(head.lastCompleteSlot) || head.expectedSlot - head.lastCompleteSlot > 5 * 60000)));
+  const notices = report.warningNotices;
+  const status = overdue(report.scheduler) || lateSource || report.warningHealth?.status !== 'healthy'
+    || notices?.status !== 'complete' || overdue(notices.lastReceivedAt) ? 'degraded' : 'healthy';
+  return { status, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
+}

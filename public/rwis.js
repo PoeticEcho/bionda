@@ -43,6 +43,7 @@ import {
   ZONE_INTEGRATION_MAP,
   indexStationRisks,
   normalizeZoneGrade,
+  mergeRwisMetrics,
   parseKmaStampMs,
   enrichZonesWithBionda,
   branchAlertItems,
@@ -367,8 +368,15 @@ function formatKstHm(msOrIso) {
   return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
 
-function iceSourcesLabel(zone) {
-  if (state.metric !== 'fsm') return '';
+function zoneSourcesLabel(zone) {
+  if (state.metric === 'vir') {
+    const { liveLevel, analysisLevel, mergedFrom } = zone.vir;
+    const levels = level => Number.isFinite(level) ? `${LEVEL_NAME[level]}(${level})` : '자료 없음';
+    const vrTime = formatKstHm(getRwisCore()?.tm?.VR);
+    const fogTime = formatKstHm(state.roadRisk?.sources?.fogTmKst);
+    const used = mergedFrom ? '012 FOG 참고' : Number.isFinite(liveLevel) ? 'RWIS VIR 적용' : '등급 미수신';
+    return `RWIS VIR ${levels(liveLevel)} ${vrTime} · 012 FOG ${levels(analysisLevel)} ${fogTime} · ${used}`;
+  }
   const { liveLevel, analysisLevel } = zone.fsm;
   const collected = sharedReport?.zones[zone.suffix];
   const tm = getRwisCore()?.tm;
@@ -446,9 +454,7 @@ function renderCorridorMap(enriched) {
     ? (Number.isFinite(sharedFrSlot) ? new Date(sharedFrSlot).toISOString() : '')
     : typeof rwisTmObj === 'string' ? rwisTmObj
       : (rwisTmObj?.FR || state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst || '');
-  const vrRaw = typeof rwisTmObj === 'string'
-    ? ''
-    : (rwisTmObj?.VR || state.roadRisk?.sources?.fogTmKst || '');
+  const vrRaw = rwisTmObj?.VR || '';
   const rwisTmRaw = state.metric === 'vir' ? (vrRaw || frRaw) : (frRaw || vrRaw);
   const effectiveRoadTm = state.roadObsTm || extractRoadObsTm(state.roadStations);
   const syncStamp = formatKstHm(state.lastSyncedAt) || formatKstHm(effectiveRoadTm) || formatKstHm(rwisTmRaw);
@@ -474,9 +480,10 @@ function renderCorridorMap(enriched) {
     ? `갱신 ${syncStamp}${baseBits.length ? ` (${baseBits.join(' · ')})` : ''}`
     : '수신 중';
   const hasFrg = state.metric === 'fsm' && enriched.zones.some(z => z.fsm.mergedFrom);
-  const srcName = sharedReport && state.metric === 'fsm' ? '서버 수집 살얼음 경보' : hasFrg && rwisCore?.ok ? 'RWIS · 결측 구간 012 분석' : rwisCore?.ok
-    ? '기상청 RWIS 실시간'
-    : (state.roadRisk?.ok ? '기상청 012 도로위험 연동' : '기상청 도로기상');
+  const usingFog = enriched.zones.some(zone => zone.vir.mergedFrom);
+  const srcName = state.metric === 'vir' ? `기상청 RWIS VIR${usingFog ? ' · 결측 구간 012 FOG 참고' : ''}`
+    : sharedReport ? '서버 수집 살얼음 경보'
+    : hasFrg ? 'RWIS · 결측 구간 012 분석' : '기상청 RWIS FSM';
 
   const isLight = isRwisLightMode();
   const out = [];
@@ -769,7 +776,7 @@ function renderCorridorMap(enriched) {
     }
 
     // Invisible wide hit target for clicking a zone
-    out.push(`<path class="zone-hit" data-zone="${esc(zone.suffix)}" d="${centerPath}" fill="none" stroke="transparent" stroke-width="40" stroke-linecap="round"><title>${esc(zone.name)} (${zone.startKm}–${zone.endKm}km) ${esc(iceSourcesLabel(zone))}</title></path>`);
+    out.push(`<path class="zone-hit" data-zone="${esc(zone.suffix)}" d="${centerPath}" fill="none" stroke="transparent" stroke-width="40" stroke-linecap="round"><title>${esc(zone.name)} (${zone.startKm}–${zone.endKm}km) ${esc(zoneSourcesLabel(zone))}</title></path>`);
   }
   out.push('</g>');
 
@@ -962,7 +969,9 @@ function renderZoneCards(enriched) {
     const rawLv = getZoneRawLevel(z);
     const lv = rawLv ?? 0;
     const isMissing = rawLv === null;
-    const held = !isVir && !isMissing && (sharedDelayed || sharedReport?.zones[z.suffix]?.held);
+    const held = !isMissing && (isVir ? bucket.hasLive && getRwisCore()?.sources?.VR?.status === 'held'
+      : sharedReport ? sharedDelayed || sharedReport.zones[z.suffix]?.held
+      : bucket.hasLive && getRwisCore()?.sources?.FR?.status === 'held');
     const fmtDirLv = v => (v === null || v === undefined ? '정보 없음' : LEVEL_NAME[v]);
     const badgeText = isMissing
       ? '정보 없음'
@@ -1078,9 +1087,9 @@ function renderZoneCards(enriched) {
       fcstText = bits.join(' · ');
     }
 
-    const comparison = iceSourcesLabel(z);
-    const sourcesDiffer = Number.isFinite(z.fsm.liveLevel) && Number.isFinite(z.fsm.analysisLevel)
-      && z.fsm.liveLevel !== z.fsm.analysisLevel;
+    const comparison = zoneSourcesLabel(z);
+    const sourcesDiffer = Number.isFinite(bucket.liveLevel) && Number.isFinite(bucket.analysisLevel)
+      && bucket.liveLevel !== bucket.analysisLevel;
     const sourceId = `iceSource-${z.suffix}`;
     const selCls = state.selectedZoneSuffix === z.suffix ? ' is-selected' : '';
     const iceAlertCls = isVir ? '' : (z.fsm?.rawMax ?? -1) >= 3
@@ -1093,7 +1102,7 @@ function renderZoneCards(enriched) {
       <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}" role="button" tabindex="0"${comparison ? ` aria-describedby="${sourceId}"` : ''}>
         <div class="rzc-top">
           <div class="rzc-name">${esc(z.name.replace('–', ' ↔ '))}</div>
-          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir ? '가시거리 ' : ''}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
+          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir && bucket.mergedFrom ? '012 FOG ' : ''}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
           <div class="rzc-county">${esc(z.county)}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
@@ -1120,7 +1129,7 @@ function renderZoneCards(enriched) {
         </div>
         <div class="rzc-foot">
           <span>${z.startKm.toFixed(1)}–${z.endKm.toFixed(1)} km</span>
-          ${comparison ? `<button type="button" class="rzc-source-btn${sourcesDiffer ? ' is-different' : ''}" aria-label="${sourcesDiffer ? '원천 차이 상세' : '살얼음 자료 출처'}" aria-expanded="false" aria-controls="${sourceId}" aria-describedby="${sourceId}">${sourcesDiffer ? '원천 차이' : 'ⓘ'}</button>` : ''}
+          ${comparison ? `<button type="button" class="rzc-source-btn${sourcesDiffer ? ' is-different' : ''}" aria-label="${sourcesDiffer ? '원천 차이 상세' : isVir ? '가시거리 자료 출처' : '살얼음 자료 출처'}" aria-expanded="false" aria-controls="${sourceId}" aria-describedby="${sourceId}">${sourcesDiffer ? '원천 차이' : 'ⓘ'}</button>` : ''}
           <button type="button" class="rzc-cctv-btn" data-zone-cctv="${esc(z.suffix)}">📹 인근 CCTV</button>
         </div>
         ${comparison ? `<small class="rzc-source-tooltip" id="${sourceId}" role="tooltip">${esc(comparison)}</small>` : ''}
@@ -2241,24 +2250,25 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
     };
     const receiveRwis = response => {
       const incoming = response.rwis || response;
-      const current = getRwisCore();
-      const incomingTime = parseTm12ToMs(incoming.tm?.FR || incoming.tm);
-      const currentTime = parseTm12ToMs(current?.tm?.FR || current?.tm);
-      if (!Number.isFinite(currentTime) || (Number.isFinite(incomingTime) && incomingTime >= currentTime)) {
-        state.rwisStatus = { ...response, rwis: incoming };
-      }
-      fsm = getRwisCore();
+      const combined = mergeRwisMetrics(getRwisCore(), incoming);
+      state.rwisStatus = { ...response, rwis: combined };
+      fsm = combined.sources?.FR?.status === 'held' ? null : combined;
       fsmSettled = true;
       publishAlerts();
+    };
+    const holdRwisOnFailure = () => {
+      state.rwisStatus = mergeRwisMetrics(getRwisCore(), {
+        zones: [], partial: true,
+        sources: { FR: { status: 'unavailable' }, VR: { status: 'unavailable' } }
+      });
+      fsmSettled = true;
+      publishAlerts();
+      renderAll();
     };
     const rwisTask = fetchJsonSafe(`/api/rwis/api/rwis${refreshParam}`, 14000)
       .then(async v => {
         if (gen !== rwisLoadGen) return;
-        if (!v?.ok) {
-          fsmSettled = true;
-          publishAlerts();
-          return;
-        }
+        if (!v?.ok) return holdRwisOnFailure();
         receiveRwis(v);
         markCoreLive({ fromRoadObs: false });
         // RWIS 슬롯이 12분 이상 뒤처지면 이미 받은 격상을 먼저 알리고 새 회차를 확인한다.
@@ -2281,8 +2291,7 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       .catch(e => {
         if (gen !== rwisLoadGen) return;
         errors.push(`RWIS(${e?.message || 'err'})`);
-        fsmSettled = true;
-        publishAlerts();
+        holdRwisOnFailure();
       });
     const riskTask = fetchJsonSafe(`/api/road-risk?roadNum=012${forceQs}`, 12000)
       .then(v => {

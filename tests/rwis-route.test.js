@@ -410,12 +410,16 @@ test('P3-1: /api/rwis/api/rwis 는 5.6MB 대용량 위험표를 ReadableStream �
       ]
     }
   };
+  let unavailable = null;
 
   await withFetch(
     async (input) => {
       const u = String(input);
       if (u.includes('getConZoneByRoadNo')) return jsonRes(conzoneResp);
       if (u.includes('getNrmRoadRiskTimeSet')) return jsonRes({ body: { items: [{ nrmMaxTm: '202611251810' }] } });
+      if (unavailable && u.includes('getNrmRiskRoadTableAll') && u.includes(`riskCd=${unavailable}`)) {
+        throw new DOMException('timeout', 'AbortError');
+      }
       if (u.includes('getNrmRiskRoadTableAll') && u.includes('riskCd=FR')) return makeStreamRes(frTable, 19);
       if (u.includes('getNrmRiskRoadTableAll') && u.includes('riskCd=VR')) return makeStreamRes(vrTable, 13);
       throw new Error(`unexpected url: ${u}`);
@@ -431,6 +435,18 @@ test('P3-1: /api/rwis/api/rwis 는 5.6MB 대용량 위험표를 ReadableStream �
       assert.equal(s160.fsm.level, 1);
       assert.equal(s160.vir.level, 2);
       assert.equal(body.summary.fsmMax, 2);
+
+      for (const [lost, retained, field, level] of [['VR', 'FR', 'fsm', 2], ['FR', 'VR', 'vir', 0]]) {
+        unavailable = lost;
+        const partial = await worker.fetch(new Request('https://bionda.pages.dev/api/rwis/api/rwis?refresh=1'), {});
+        assert.equal(partial.status, 200);
+        assert.equal(partial.headers.get('cache-control'), 'public, max-age=15');
+        const data = await partial.json();
+        assert.equal(data.tm[lost], null);
+        assert.equal(data.tm[retained], '202611251810');
+        assert.deepEqual(data.sources[lost], { status: 'unavailable', error: 'UPSTREAM_TIMEOUT' });
+        assert.equal(data.zones.find(z => z.id === '0120CZE160')[field].level, level);
+      }
     }
   );
 });

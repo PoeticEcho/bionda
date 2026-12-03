@@ -935,11 +935,17 @@ test('모바일 버그 수정 검증: diagnostics.js 개별 파이프라인 진�
     ok: true,
     rwis: {
       tm: { FR: '202611262215', VR: '202611262200' },
-      zones: new Array(16).fill({})
+      zones: new Array(16).fill({ fsm: { level: 2 }, vir: { level: 0 } })
     }
   }, nowMs);
   assert.equal(rwOk.status, 'healthy');
   assert.equal(rwOk.vrLagMinutes, 15);
+  const fr = { level: 2 };
+  const fallback = evaluateRwisHealth({ ok: true, tm: { FR: '202611262215', VR: '202611262200' },
+    tmFallback: { FR: false, VR: true }, zones: new Array(16).fill({ fsm: fr, vir: { level: 0 } }) }, nowMs);
+  assert.equal(fallback.status, 'degraded');
+  assert.equal(fallback.fr.status, 'current');
+  assert.equal(fallback.vr.status, 'fallback');
 
   const s13Timeout = evaluateShort13Health({ ok: false, error: '응답 시간 초과 (34초)' }, nowMs);
   assert.equal(s13Timeout.status, 'critical');

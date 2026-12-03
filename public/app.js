@@ -1361,9 +1361,9 @@ export function board() {
       if (officialFogLv >= 1) {
         const fogLbl = FOG_RISK_LABELS[officialFogLv] || '관심';
         const fogBadge = el('span', '', `badge-ice rank-${officialFogLv}`);
-        fogBadge.title = `012선 도로 가시거리(안개) ${officialFogLv}단계 [${fogLbl}]`;
+        fogBadge.title = `기상청 012 FOG(1km) 안개 분석 ${officialFogLv}단계 [${fogLbl}]`;
         fogBadge.append(
-          el('span', `🌫️ 안개 ${fogLbl}`, 'badge-full'),
+          el('span', `🌫️ 012 안개 ${fogLbl}`, 'badge-full'),
           el('span', `🌫${fogLbl}`, 'badge-short')
         );
         siteLine.append(fogBadge);
