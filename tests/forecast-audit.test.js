@@ -76,6 +76,22 @@ test('10-minute rain-only overlays preserve the hour’s temperature edition', (
   assert.equal(result.regions[0].hours[1].temperatureBase, tmfcIso);
 });
 
+test('현재 발표 회차의 저장본은 신선도와 전달 상태를 각각 진단한다', async () => {
+  const { evaluateShort13Health } = await import('../public/diagnostics.js');
+  const now = Date.parse('2026-12-03T13:00:00+09:00');
+  const payload = {
+    ...snapshot,
+    sources: { shortBase: '2026-12-03T11:00:00+09:00', ultraBase: '2026-12-03T12:30:00+09:00' }
+  };
+  assert.equal(evaluateShort13Health(payload, now).status, 'healthy');
+  const lastGood = { ...payload, sources: { ...payload.sources, status: 'stale-preserved', servedFromLastGood: true } };
+  const diagnostics = evaluateShort13Health(lastGood, now);
+  assert.equal(diagnostics.status, 'degraded');
+  assert.equal(diagnostics.freshness.status, 'fresh');
+  assert.equal(diagnostics.freshness.servedFromLastGood, true);
+  assert.equal(diagnostics.freshness.stale, false);
+});
+
 test('retired assets return a real 404 without the HTML fallback', async () => {
   const api = await import('../functions/api/[[path]].js');
   const share = await import('../functions/share/[asset].js');

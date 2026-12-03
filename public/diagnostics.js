@@ -124,7 +124,7 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
   const mixedGeneration = Boolean(s12.sources?.mixedGeneration);
   const isFallback = Boolean(s12.sources?.isFallback);
   const freshness = getForecastFreshness(s12, nowMs);
-  const status = freshness.status === 'fresh' ? 'healthy' : 'degraded';
+  const status = freshness.status === 'fresh' && !freshness.servedFromLastGood ? 'healthy' : 'degraded';
   return {
     status,
     provider: s12.sources?.provider || null,
@@ -312,6 +312,8 @@ if (typeof document !== 'undefined') {
             ${s13.vsrt10mBase ? kvRow('10분 초단기 (vsrt10m)', fmtTime(s13.vsrt10mBase)) : ''}
             ${kvRow('수신 완비 지역', s13.completeRegions != null ? `${s13.completeRegions} / ${s13.expectedRegions}곳` : (s13.error || '—'))}
             ${s13.freshness?.stale ? kvRow('발표 정합', `이전 발표 · 기대 단기 ${fmtTime(s13.freshness.products.short.expected)}`) : ''}
+            ${s13.freshness?.servedFromLastGood ? kvRow('자료 제공', s13.freshness.status === 'fresh'
+              ? '현재 발표 회차 · 저장본 제공' : '직전 정상본 제공') : ''}
             ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : s13.freshness?.stale ? '이전 발표' : '✓ 단일 최신 세대')))}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}
           </div>

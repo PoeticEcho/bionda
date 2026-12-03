@@ -55,7 +55,9 @@ export function startOfficialWarningNotices(container, {
 } = {}) {
   if (!container) return;
   const healthLine = document.getElementById('warningCollectionHealth');
+  const watchingSince = Date.now();
   let busy = false;
+  let delayedAtStartup = false;
   let cursor = null;
   let noticeTimeout;
   let lastHealth = null;
@@ -81,6 +83,7 @@ export function startOfficialWarningNotices(container, {
         && Date.now() - report.lastReceivedAt < 3 * MINUTE;
       onStatus(ready);
       if (!ready) {
+        if (cursor === null) delayedAtStartup = true;
         container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
         return;
       }
@@ -91,7 +94,9 @@ export function startOfficialWarningNotices(container, {
             if (stored !== null) cursor = Math.max(cursor ?? 0, Number(stored) || 0);
           }
         } catch {}
-        const fresh = cursor === null ? [] : report.events.filter(event => event.id > cursor);
+        const fresh = cursor === null
+          ? (delayedAtStartup ? report.events.filter(event => event.announcedAt >= watchingSince) : [])
+          : report.events.filter(event => event.id > cursor);
         cursor = Math.max(cursor ?? 0, report.cursor);
         try { localStorage.setItem(cursorKey, String(cursor)); } catch {}
         const notices = fresh.filter(event => event.action !== '대치해제' || !fresh.some(replacement =>
@@ -110,6 +115,7 @@ export function startOfficialWarningNotices(container, {
       if (navigator.locks) await navigator.locks.request(cursorKey, notify);
       else notify();
     } catch {
+      if (cursor === null) delayedAtStartup = true;
       publishHealth(true);
       onStatus(false);
       container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
