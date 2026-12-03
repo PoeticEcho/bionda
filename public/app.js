@@ -667,9 +667,6 @@ function placeDangerScore(p) {
   return score;
 }
 
-function isExtra(p) {
-  return presets.slice(5).some(q => coord(q) === coord(p));
-}
 function isRiskPlace(p) {
   const rec = getEffectiveRecord(p);
   return (
@@ -1181,8 +1178,6 @@ export function board() {
     const allAct = getActiveActionCards(getEffectiveRecord(p));
     return allAct.length > 0 && getUnackedActionCards(p, getEffectiveRecord(p)).length === 0;
   }).length;
-  const extras = places.filter(isExtra);
-
   if ((!settings.showActionCards || !actionPlaces.length) && filter === 'action') {
     filter = 'all';
     actionStageFilter = null;
@@ -1230,7 +1225,6 @@ export function board() {
   groupBtns.push(
     mkFilterBtn(`⚠️ 위험·특보 ${riskPlaces.length}`, 'risk', 'grp-warn'),
     ...(modeledIcePlaces.length ? [mkFilterBtn(`❄ 자체 결빙 예측 ${modeledIcePlaces.length}`, 'ice-model')] : []),
-    mkFilterBtn(`남원·함양·거창 ${extras.length}`, 'extra'),
     mapJumpBtn
   );
   $('groups').replaceChildren(...groupBtns);
@@ -1289,8 +1283,6 @@ export function board() {
       ? riskPlaces
       : filter === 'ice-model'
       ? modeledIcePlaces
-      : filter === 'extra'
-      ? extras
       : [...places];
   if (settings.sortRisk) {
     visible = [...visible].sort((a, b) => placeDangerScore(b) - placeDangerScore(a));
