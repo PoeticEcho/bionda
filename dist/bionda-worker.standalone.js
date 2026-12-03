@@ -4618,7 +4618,9 @@ function roadPushObservation(zone, section, now) {
   return {
     section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,
     expiresAt: Math.min(zone.slot + sourceWindow[zone.source], zone.receivedAt + 10 * pushMinute),
-    snapshotId: zone.snapshotId, complete: zone.complete
+    snapshotId: zone.snapshotId, complete: zone.complete, routeId: zone.routeId ?? '012', directionScope: 'both',
+    sourceRevision: zone.sourceRevision ?? null, quality: zone.quality ?? (zone.complete ? 'complete' : 'partial'),
+    reason: zone.reason ?? (zone.source === 'FSM' ? 'fsm_preferred' : 'fsm_both_unavailable')
   };
 }
 
@@ -5245,7 +5247,9 @@ function alertDashboard(heads, now) {
     const receivedAt = Math.max(...controlling.map(row => row.checkedAt));
     const complete = frg ? Boolean(frg.current && frg.complete)
       : Boolean(east?.current && south?.current && east.complete && south.complete);
-    return [zone, { ...state, complete, receivedAt,
+    const reason = frg ? 'fsm_both_unavailable' : 'fsm_preferred';
+    return [zone, { ...state, complete, receivedAt, routeId: '012', directionScope: 'both',
+      quality: state.held ? 'held' : complete ? 'complete' : 'partial', reason, sourceRevision: null,
       snapshotId: `${state.source}:${zone}:${state.slot}`, policyVersion: ROAD_PUSH_POLICY,
       frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
   }));

@@ -1,9 +1,8 @@
 import { webPushCoversIce } from './road-push-ui.js';
-import { ZONE_INTEGRATION_MAP } from './rwis-scope.js';
 import { renderSharedAlerts, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
-import { matchWatchedWarningZone } from './rwis-scope.js';
+import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
 import { loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
 import { loadOverviewBundle, loadObservation, loadRoadStations, loadRoadRisk, seedOverviewCache, clearObservationsMemCache, getLastObsError, refreshObservationWithStations } from './observations.js';

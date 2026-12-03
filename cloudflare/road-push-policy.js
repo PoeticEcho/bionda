@@ -17,7 +17,9 @@ export function roadPushObservation(zone, section, now) {
   return {
     section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,
     expiresAt: Math.min(zone.slot + sourceWindow[zone.source], zone.receivedAt + 10 * pushMinute),
-    snapshotId: zone.snapshotId, complete: zone.complete
+    snapshotId: zone.snapshotId, complete: zone.complete, routeId: zone.routeId ?? '012', directionScope: 'both',
+    sourceRevision: zone.sourceRevision ?? null, quality: zone.quality ?? (zone.complete ? 'complete' : 'partial'),
+    reason: zone.reason ?? (zone.source === 'FSM' ? 'fsm_preferred' : 'fsm_both_unavailable')
   };
 }
 
