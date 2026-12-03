@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "비온다 BIONDA",
+  "short_name": "비온다",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1521",
+  "theme_color": "#0c2c30",
+  "icons": [
+    { "src": "apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

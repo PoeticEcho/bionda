@@ -21,6 +21,7 @@ export function sharedIceAlertItems(zones, report, delayed = false) {
       referenceTime: Number.isFinite(zone.slot) ? new Date(zone.slot).toISOString() : '',
       escalatedAt: Number.isFinite(zone.since) ? new Date(zone.since).toISOString() : '',
       episodeId: zone.episodeId,
+      eventId: zone.eventId,
       episodeFromLevel: zone.fromLevel
     };
   });
