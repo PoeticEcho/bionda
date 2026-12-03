@@ -2057,3 +2057,9 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
 }
 #rwisSourceStatusBtn { background: none; border: 0; padding: 0; line-height: inherit; cursor: pointer; }
 body.rwis-page:not(.dark-mode) #rwisSourceStatusBtn { color: #005d93; }
+@media (min-width: 1321px) and (min-height: 1020px) {
+  .rwis-zone-card { gap: 3px; padding-block: 6px; }
+  .rzc-spark-svg { height: 24px; }
+  .rzc-telemetry.rzc-telemetry-dual { padding-block: 3px; }
+  .rwis-s6-matrix .s6-c2 { font-size: 10px; }
+}
