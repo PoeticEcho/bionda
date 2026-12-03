@@ -217,12 +217,15 @@ export function groupEscalatedItemsByTime(items = [], fallbackRefTime = '') {
   for (const [escalatedAt, list] of byTime.entries()) {
     // 같은 격상 시각 그룹 내부는 위험(3단계) 우선 -> 서(함양IC 95k)~동(옥포JC 176k) 노선 순 정렬
     list.sort((a, b) => (b.toLevel - a.toLevel) || (a.sortOrder - b.sortOrder));
-    const hasNew = list.some(it => it.isNewlyTriggered !== false);
+    const newCount = list.filter(it => it.isConfirmedEscalation ?? it.isNewlyTriggered !== false).length;
+    const hasNew = newCount > 0;
     const maxLevel = list.reduce((m, it) => Math.max(m, it.toLevel || 2), 2);
     groups.push({
       escalatedAt,
       escalatedHm: extractHmFromRefTime(escalatedAt),
       hasNew,
+      newCount,
+      hasConfirmedTime: list.some(it => it.fromLevel == null ? it.isConfirmedEscalation !== false : it.fromLevel < it.toLevel),
       maxLevel,
       count: list.length,
       items: list,
@@ -503,6 +506,7 @@ export function evaluateBranchIceEscalations({
       escalatedAt: activeMeta.escalatedAt,
       escalatedHm: extractHmFromRefTime(activeMeta.escalatedAt),
       isNewlyTriggered: isTriggered,
+      isConfirmedEscalation: isTriggered && (newEpisode || jumpedUp || newEscalation),
       ...weather
     };
 
@@ -2417,7 +2421,7 @@ export function mountIceAlertModal({
     backdrop.querySelector('#kecIceAlertSub').textContent = ev.subDirective || '';
 
     const displayItems = ev.activeItems?.length ? ev.activeItems : (ev.triggeredItems || []);
-    const newCount = (ev.triggeredItems || []).length;
+    const newCount = (ev.triggeredItems || []).filter(item => item.isConfirmedEscalation !== false).length;
     const corridor = ev.corridorOverview || [];
     const totalMonitored = corridor.length || 8;
     backdrop.querySelector('#kecIceCountBadge').textContent =
@@ -2448,12 +2452,13 @@ export function mountIceAlertModal({
         gHead.className = 'kec-ice-group-head';
         const tBadge = document.createElement('span');
         tBadge.className = 'kec-ice-time-badge';
-        tBadge.textContent = `${grp.hasNew ? '🔔' : '⏱'} 격상 시각 : ${grp.escalatedAt}`;
+        tBadge.textContent = `${grp.hasNew ? '🔔' : '⏱'} ${grp.hasConfirmedTime ? '격상 시각' : '확인 기준시각'} · ${grp.escalatedAt}`;
 
         const gTag = document.createElement('span');
         gTag.className = 'kec-ice-group-tag';
         if (grp.hasNew) {
-          gTag.textContent = grp.count >= 2 ? `신규 동시 격상 · ${grp.count}구간` : `신규 격상 · 1구간`;
+          const existing = grp.count - grp.newCount;
+          gTag.textContent = `신규 격상 ${grp.newCount}구간${existing ? ` · 기존 발효 ${existing}구간` : ''}`;
         } else {
           gTag.textContent = `기존 발효 유지 · ${grp.count}구간`;
         }

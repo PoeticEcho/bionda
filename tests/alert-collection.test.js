@@ -571,3 +571,81 @@ test('190존 동일 경보를 탭·원천 간 공유하고 실제 해제 후 재
   apply('frg-zone:190', 0, '1820', false);
   assert.deepEqual(apply('zone:190', 3, '1900'), []);
 });
+test('신규 특보 공백과 이전 적체를 번갈아 복구한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const minute = 60000;
+  let now = Date.UTC(2026, 11, 3, 2);
+  t.mock.method(Date, 'now', () => now);
+  const current = now;
+  const older = current - 120 * minute;
+  const recent = current - 6 * minute;
+  const attempts = [];
+  const ctx = sqliteContext();
+  const collector = new AlertCollection(ctx, { warnings(slot, late) {
+    if (late) attempts.push(slot);
+    return [];
+  } });
+  collector.saveHead('warnings', {
+    active: {}, lastExpectedSlot: current, lastCompleteSlot: current, firstExpectedSlot: older
+  });
+  for (const [slot, status] of [[older, 'failed'], [recent, 'failed'], [current, 'complete']]) {
+    ctx.storage.sql.exec('INSERT INTO alert_slots(source, slot, attempts, status) VALUES (?, ?, 1, ?)',
+      'warnings', slot, status);
+  }
+  await collector.collect('warnings', now);
+  now += minute;
+  await collector.collect('warnings', now);
+  assert.deepEqual(attempts, [recent, older]);
+  assert.equal(collector.head('warnings').lastCompleteSlot, current);
+});
+
+test('VIR은 독립 회차로 수집되고 불완전한 하향으로 발효 등급을 해제하지 않는다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const minute = 60000;
+  const slot = Date.UTC(2026, 11, 3, 2);
+  let now = slot + 19 * minute;
+  t.mock.method(Date, 'now', () => now);
+  const zones = (level, complete) => Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir => ({
+    suffix, dir, vir: { level: suffix === '170' ? level : 0, knownLinks: complete ? 2 : 1, totalLinks: 2 }
+  })));
+  let payload = zones(3, true);
+  const collector = new AlertCollection(sqliteContext(), { vir: () => payload });
+  const read = async () => (await collector.fetch(new Request('https://test/dashboard'))).json();
+  await collector.collect('vir', now);
+  assert.equal((await read()).visibilityZones['170'].level, 3);
+  assert.equal((await read()).visibilityZones['170'].complete, true);
+  payload = zones(0, true);
+  payload.find(row => row.suffix === '170' && row.dir === 'S').vir = {
+    level: null, knownLinks: 0, totalLinks: 2
+  };
+  now += 5 * minute;
+  await collector.collect('vir', now);
+  const partial = await read();
+  assert.equal(partial.visibilityZones['170'].level, 3);
+  assert.equal(partial.visibilityZones['170'].E, 3, '정상 방향만 하향돼도 반대 방향 수신 전까지 기존 위험 보존');
+  assert.equal(partial.visibilityZones['170'].held, true);
+  assert.equal(partial.visibilityZones['170'].complete, false);
+  assert.equal(partial.zones['170'].level, null);
+  payload = zones(0, true);
+  now += minute;
+  await collector.collect('vir', now);
+  assert.equal((await read()).visibilityZones['170'].level, 0);
+  const history = await (await collector.fetch(new Request('https://test/history?source=vir&type=event'))).json();
+  assert.equal(history.items.filter(item => item.kind === 'reduced').length, 2);
+
+  const lateCollector = new AlertCollection(sqliteContext(), { vir: (target, late) => {
+    if (!late) throw Object.assign(new Error('publication pending'), { code: 'RWIS_NOT_PUBLISHED' });
+    assert.equal(target, slot);
+    return zones(3, true);
+  } });
+  for (const lag of [19, 24, 29]) {
+    now = slot + lag * minute;
+    await lateCollector.collect('vir', now);
+  }
+  const recovered = await (await lateCollector.fetch(new Request('https://test/dashboard'))).json();
+  assert.equal(recovered.visibilityZones['170'].level, 3);
+  assert.equal(recovered.visibilityZones['170'].slot, slot);
+  assert.equal(recovered.visibilityZones['170'].held, true);
+  assert.equal(lateCollector.head('vir').lastRecoveredSlot, slot);
+});

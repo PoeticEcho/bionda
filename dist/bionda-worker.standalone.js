@@ -3180,7 +3180,7 @@ async function buildCctvPayload(env = {}, fetchImpl = fetch) {
 
 
 // ─── 광주대구선 RWIS·CCTV (/rwis) ───
-const { fetchFsmCollectionSlot, handleRwisFetch } = (() => {
+const { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } = (() => {
 /**
  * 광주대구선(무안광주대구선 12호선) CCTV + 도로기상(RWIS) 통합 Worker
  * ─ Cloudflare Workers · ES Module 형식 · v2.0
@@ -3214,6 +3214,8 @@ const CACHE_TTL = {
 };
 
 const UPSTREAM_TIMEOUT_MS = 15000;
+const RWIS_READ_BUDGET_MS = 6500;
+const RWIS_PARTIAL_TTL_SECONDS = 15;
 const ITS_ENDPOINT = 'https://openapi.its.go.kr:9443/cctvInfo';
 const ROADPLUS_ENDPOINT = 'https://www.roadplus.co.kr/api/main/selectCctvInfoAjax';
 const ROADPLUS_TIMEOUT_MS = 10000;
@@ -3349,7 +3351,7 @@ async function withCache(key, ttl, refresh, build) {
     if (hit) return { data: hit, cache: 'HIT' };
   }
   const data = await build();
-  await cacheWrite(key, data, ttl);
+  await cacheWrite(key, data, typeof ttl === 'function' ? ttl(data) : ttl);
   return { data, cache: refresh ? 'REFRESH' : 'MISS' };
 }
 
@@ -3679,12 +3681,12 @@ async function fetchConzones(env) {
 }
 
 /** ② 최신 유효 기준시각 nrmMaxTm (YYYYMMDDHHmm) */
-async function fetchRiskTm(env, riskCd) {
+async function fetchRiskTm(env, riskCd, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   const base = rwisBase(env);
   const json = await fetchJson(
     `${base}/rrw/algo/info/getNrmRoadRiskTimeSet?riskCd=${encodeURIComponent(riskCd)}`,
     {},
-    UPSTREAM_TIMEOUT_MS,
+    timeoutMs,
     `RWIS 기준시각(${riskCd})`
   );
   const items = (json && json.body && json.body.items) || [];
@@ -3791,12 +3793,12 @@ function createRiskTableScanner(field, wantedLinks) {
   };
 }
 
-async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
+async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   const base = rwisBase(env);
   const url = `${base}/rrw/algo/data/getNrmRiskRoadTableAll?riskCd=${encodeURIComponent(riskCd)}&tm=${encodeURIComponent(tm)}`;
   const label = `RWIS 위험표(${riskCd})`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -3868,7 +3870,7 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
     if (!aborted && err && err.code) throw err;
     throw httpError(
       aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNREACHABLE',
-      aborted ? `${label} 응답이 ${UPSTREAM_TIMEOUT_MS / 1000}초 안에 오지 않았습니다.` : `${label} 서버에 연결할 수 없습니다.`,
+      aborted ? `${label} 응답 시간 초과` : `${label} 서버에 연결할 수 없습니다.`,
       { cause: String(err && err.message ? err.message : err) }
     );
   } finally {
@@ -3881,11 +3883,13 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
  * 기상청 표는 nrmMaxTm 보다 몇 분 늦게 올라오는 일이 있고, 그때 HTTP 200 + resultCode 03
  * (NODATA_ERROR) + 빈 items 로 돌아옵니다. 실제 사용한 관측시각을 tm 으로 돌려줍니다.
  */
-async function fetchRiskTable(env, riskCd, tm, field, wantedLinks) {
+async function fetchRiskTable(env, riskCd, tm, field, wantedLinks, deadline) {
   const tried = [];
   for (let step = 0; step <= RWIS_FALLBACK_STEPS; step += 1) {
     const slot = shiftTm(tm, -RWIS_SLOT_MINUTES * step);
-    const result = await fetchRiskTableSlot(env, riskCd, slot, field, wantedLinks);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw httpError('UPSTREAM_TIMEOUT', `RWIS 위험표(${riskCd}) 응답 시간 초과`);
+    const result = await fetchRiskTableSlot(env, riskCd, slot, field, wantedLinks, remaining);
     if (!result.empty) return { ...result, latest: tm, steps: step, tried };
     tried.push({ tm: slot, resultCode: result.code || null, items: result.itemCount });
   }
@@ -3951,31 +3955,43 @@ async function loadRiskZones(env) {
   return { zoneDefs, conzones, wantedLinks };
 }
 
-async function fetchFsmCollectionSlot(env, tm, { checkPublication = true } = {}) {
+async function fetchRwisCollectionSlot(env, tm, riskCode, field, { checkPublication = true } = {}) {
+  const metric = field.toLowerCase();
+  const unavailable = `RWIS ${field} 대상 회차 미수신`;
+  const pending = `RWIS ${field} 대상 회차 발행 대기`;
   const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
   if (sourceUrl) {
     const data = await buildRwisFromSource(sourceUrl);
-    const sourceTime = typeof data.tm === 'string' ? data.tm : data.tm.FR;
-    if (sourceTime !== tm || data.stale) throw new Error('RWIS FSM 대상 회차 미수신');
+    const sourceTime = typeof data.tm === 'string' && riskCode === 'FR' ? data.tm : data.tm?.[riskCode];
+    if (checkPublication && sourceTime && sourceTime < tm) throw httpError('RWIS_NOT_PUBLISHED', pending);
+    if (sourceTime !== tm || data.stale) throw new Error(unavailable);
     return data.zones;
   }
 
-  if (checkPublication && (await fetchRiskTm(env, 'FR')) < tm) {
-    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+  if (checkPublication && (await fetchRiskTm(env, riskCode)) < tm) {
+    throw httpError('RWIS_NOT_PUBLISHED', pending);
   }
   const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
-  const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', wantedLinks);
+  const table = await fetchRiskTableSlot(env, riskCode, tm, field, wantedLinks);
   if (checkPublication && /^0*3$/.test(table.code) && table.empty) {
-    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+    throw httpError('RWIS_NOT_PUBLISHED', pending);
   }
   if (table.empty || (table.code && !/^0+$/.test(table.code))) {
-    throw httpError('RWIS_SLOT_UNAVAILABLE', 'RWIS FSM 대상 회차 미수신');
+    throw httpError('RWIS_SLOT_UNAVAILABLE', unavailable);
   }
   return zoneDefs.map(({ id, zone, dir }) => ({
     suffix: zone.suffix,
     dir: dir.code,
-    fsm: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
+    [metric]: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
   }));
+}
+
+function fetchFsmCollectionSlot(env, tm, options) {
+  return fetchRwisCollectionSlot(env, tm, 'FR', 'FSM', options);
+}
+
+function fetchVirCollectionSlot(env, tm, options) {
+  return fetchRwisCollectionSlot(env, tm, 'VR', 'VIR', options);
 }
 
 async function buildRwisPayload(env) {
@@ -3984,16 +4000,26 @@ async function buildRwisPayload(env) {
 
   const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
 
-  const [frLatest, vrLatest] = await Promise.all([fetchRiskTm(env, 'FR'), fetchRiskTm(env, 'VR')]);
-  const [frTable, vrTable] = await Promise.all([
-    fetchRiskTable(env, 'FR', frLatest, 'FSM', wantedLinks),
-    fetchRiskTable(env, 'VR', vrLatest, 'VIR', wantedLinks),
-  ]);
-  const frLevels = frTable.levels;
-  const vrLevels = vrTable.levels;
+  const read = async (code, field) => {
+    const deadline = Date.now() + RWIS_READ_BUDGET_MS;
+    const latest = await fetchRiskTm(env, code, RWIS_READ_BUDGET_MS);
+    return fetchRiskTable(env, code, latest, field, wantedLinks, deadline);
+  };
+  const [fr, vr] = await Promise.allSettled([read('FR', 'FSM'), read('VR', 'VIR')]);
+  if (fr.status === 'rejected' && vr.status === 'rejected') throw fr.reason;
+  const frTable = fr.value;
+  const vrTable = vr.value;
+  const empty = new Map();
+  const frLevels = frTable?.levels || empty;
+  const vrLevels = vrTable?.levels || empty;
   // tm 은 실제로 등급을 읽어 온 관측시각(후퇴했으면 그 슬롯)
-  const frTm = frTable.tm;
-  const vrTm = vrTable.tm;
+  const frTm = frTable?.tm || null;
+  const vrTm = vrTable?.tm || null;
+  const metricStatus = result => result.status === 'fulfilled'
+    ? { status: result.value.steps > 0 ? 'fallback' : 'current' }
+    : { status: 'unavailable', error: result.reason?.code || 'UPSTREAM_UNAVAILABLE' };
+  const sources = { FR: metricStatus(fr), VR: metricStatus(vr) };
+  const partial = !frTable || !vrTable;
 
   const zones = zoneDefs.map(({ id, zone, dir }) => {
     const conzone = conzones.get(id) || null;
@@ -4050,16 +4076,18 @@ async function buildRwisPayload(env) {
     road: { no: ROAD.roadNo, n2: ROAD.roadNoN2, name: ROAD.name, range: MASTER.range },
     tm: { FR: frTm, VR: vrTm },
     tmLabel: { FR: formatTm(frTm), VR: formatTm(vrTm) },
-    tmLatest: { FR: frLatest, VR: vrLatest },
-    tmFallbackSteps: { FR: frTable.steps, VR: vrTable.steps },
+    tmLatest: { FR: frTable?.latest || null, VR: vrTable?.latest || null },
+    tmFallbackSteps: { FR: frTable?.steps ?? null, VR: vrTable?.steps ?? null },
     tmFallback: {
-      FR: frTable.steps > 0,
-      VR: vrTable.steps > 0,
+      FR: frTable?.steps > 0,
+      VR: vrTable?.steps > 0,
       note:
-        frTable.steps > 0 || vrTable.steps > 0
+        frTable?.steps > 0 || vrTable?.steps > 0
           ? `최신 기준시각 표가 아직 없어 ${RWIS_SLOT_MINUTES}분 단위로 직전 슬롯을 씁니다.`
           : null,
     },
+    sources,
+    partial,
     levelNames: LEVEL_NAME,
     levelDetails: LEVEL_DETAIL,
     summary,
@@ -4172,10 +4200,10 @@ async function handleCctv(url, env) {
 async function handleRwis(url, env) {
   const refresh = isRefresh(url);
   try {
-    const { data, cache } = await withCache('rwis:v2:all', CACHE_TTL.rwis, refresh, () => buildRwisPayload(env));
+    const { data, cache } = await readCachedRwis(env, refresh);
     return jsonResponse({ ...data, cache }, 200, {
       'X-Cache': cache,
-      'Cache-Control': `public, max-age=${CACHE_TTL.rwis}`,
+      'Cache-Control': `public, max-age=${rwisCacheTtl(data)}`,
     });
   } catch (err) {
     const code = (err && err.code) || 'UNKNOWN_ERROR';
@@ -4187,11 +4215,19 @@ async function handleRwis(url, env) {
   }
 }
 
+function rwisCacheTtl(data) {
+  return data.partial ? RWIS_PARTIAL_TTL_SECONDS : CACHE_TTL.rwis;
+}
+
+function readCachedRwis(env, refresh) {
+  return withCache('rwis:v3:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
+}
+
 async function handleStatus(url, env) {
   const refresh = isRefresh(url);
   const [cctvResult, rwisResult] = await Promise.allSettled([
     withCache('cctv:v2', CACHE_TTL.cctv, refresh, () => buildCctvPayload(env)),
-    withCache('rwis:v2:all', CACHE_TTL.rwis, refresh, () => buildRwisPayload(env)),
+    readCachedRwis(env, refresh),
   ]);
 
   const errors = {};
@@ -4331,7 +4367,7 @@ async function handleRwisFetch(request, env = {}, ctx = null) {
 
 // 이 파일만 따로 배포(단독 Worker)할 때를 위해 기본 export 도 그대로 둡니다.
 
-return { fetchFsmCollectionSlot, handleRwisFetch };
+return { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch };
 })();
 
 // 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 13개 단기예보(/api/short-term-12) 연계 매핑
@@ -4368,6 +4404,60 @@ function matchWatchedWarningZone(warning) {
   ) || null;
 }
 
+function summarizeRwisHealth(raw, nowMs = Date.now()) {
+  const rwis = raw?.rwis || raw;
+  if (!raw?.ok || !Array.isArray(rwis?.zones)) {
+    return { status: 'degraded', error: raw?.message || raw?.error || 'RWIS 지연' };
+  }
+  const timestamp = value => {
+    if (typeof value === 'number') return value;
+    if (!/^\d{12}$/.test(String(value))) return Date.parse(value);
+    return Date.parse(`${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(8, 10)}:${value.slice(10, 12)}:00+09:00`);
+  };
+  const frTm = rwis.tm?.FR || (typeof rwis.tm === 'string' ? rwis.tm : null);
+  const vrTm = rwis.tm?.VR || null;
+  const frMs = timestamp(frTm);
+  const vrMs = timestamp(vrTm);
+  const expectedZoneCount = Object.keys(ZONE_INTEGRATION_MAP).length * 2;
+  const evaluate = (code, field, ms, ageLimit) => {
+    const ageMinutes = Number.isFinite(ms) ? Math.round((nowMs - ms) / 60000) : null;
+    const zoneCount = rwis.zones.filter(zone => {
+      const value = zone[field];
+      return Number.isInteger(value?.level) && value.level >= 0 && value.level <= 3 &&
+        (value.totalLinks == null || (value.totalLinks > 0 && value.knownLinks === value.totalLinks));
+    }).length;
+    const details = rwis.sources?.[code];
+    const unavailable = ageMinutes === null || zoneCount === 0 || details?.status === 'unavailable';
+    const fallback = rwis.tmFallback?.[code] === true || ['fallback', 'held'].includes(details?.status) || rwis.stale === true;
+    const status = unavailable ? 'unavailable' : fallback ? 'fallback' :
+      (ageMinutes < -1 || ageMinutes > ageLimit || zoneCount < expectedZoneCount) ? 'degraded' : 'current';
+    return { status, ageMinutes, zoneCount, error: details?.error || null };
+  };
+  const fr = evaluate('FR', 'fsm', frMs, 25);
+  const vr = evaluate('VR', 'vir', vrMs, 35);
+  return {
+    status: fr.status === 'current' && vr.status === 'current' ? 'healthy' : 'degraded',
+    frTm, vrTm, fr, vr, ageMinutes: fr.ageMinutes, expectedZoneCount, zoneCount: rwis.zones.length,
+    vrLagMinutes: Number.isFinite(frMs) && Number.isFinite(vrMs) ? Math.round((frMs - vrMs) / 60000) : null
+  };
+}
+
+function summarizeAlertCollector(report, nowMs = Date.now()) {
+  if (!report?.ok) return { status: 'degraded', error: '예약 수집 상태 확인 불가' };
+  const overdue = reference => !Number.isFinite(reference) || nowMs - reference > 180000;
+  const sources = Object.fromEntries(Object.entries(report.sources || {}).map(([name, head]) => [
+    name, { status: head.status, stale: Boolean(head.stale), expectedSlot: head.expectedSlot,
+      lastCompleteSlot: head.lastCompleteSlot ?? null, lastCompleteAt: head.lastCompleteAt ?? null,
+      consecutiveFailures: head.consecutiveFailures || 0 }
+  ]));
+  const lateSource = Object.values(sources).some(head => head.status === 'failed'
+    || (head.stale && (!Number.isFinite(head.lastCompleteSlot) || head.expectedSlot - head.lastCompleteSlot > 5 * 60000)));
+  const notices = report.warningNotices;
+  const status = overdue(report.scheduler) || lateSource || report.warningHealth?.status !== 'healthy'
+    || notices?.status !== 'complete' || overdue(notices.lastReceivedAt) ? 'degraded' : 'healthy';
+  return { status, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
+}
+
 
 const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
@@ -4376,6 +4466,7 @@ const WARNING_NOTICE_SOURCE = 'official-warning-notices';
 const SCHEDULE = {
   warnings: { interval: 2, delay: 0 },
   fsm: { interval: 5, delay: 9, regularAttempts: 5, backfillAt: 14 },
+  vir: { interval: 5, delay: 19, regularAttempts: 5, backfillAt: 29 },
   frg: { interval: 5, delay: 3, backfillAt: 16 }
 };
 const ZONES = Object.entries(ZONE_INTEGRATION_MAP);
@@ -4401,9 +4492,9 @@ function normalize(source, data) {
     return { complete: true, rows };
   }
 
-  if (source === 'fsm') {
+  if (source === 'fsm' || source === 'vir') {
     const input = new Map(data.filter(row => !row.fromRoadRiskFallback).map(row => [
-      `${row.suffix || String(row.id).slice(-3)}:${row.dir || String(row.id).match(/CZ([ES])/)?.[1]}`, row.fsm
+      `${row.suffix || String(row.id).slice(-3)}:${row.dir || String(row.id).match(/CZ([ES])/)?.[1]}`, row[source]
     ]));
     const rows = Object.fromEntries(ZONES.flatMap(([zone]) => ['E', 'S'].map(direction => {
       const key = `${zone}:${direction}`;
@@ -4434,6 +4525,10 @@ function reconcile(source, snapshot, head, slot, checkedAt) {
     if (source !== 'warnings') {
       // Partial snapshots can establish higher danger. A lower grade needs complete coverage.
       if (row.level === null || (!row.complete && row.level < Math.max(2, previous?.level ?? 0))) continue;
+      if (source === 'vir' && row.level < previous?.level) {
+        const opposite = snapshot.rows[`${row.zone}:${row.direction === 'E' ? 'S' : 'E'}`];
+        if (!opposite?.complete) continue;
+      }
     }
     const changed = !previous || row.level !== previous.level
       || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));
@@ -4495,45 +4590,53 @@ function alertDashboard(heads, now) {
       stale
     }];
   }));
-  const zones = Object.fromEntries(ZONES.map(([zone]) => {
-    const select = (source, direction) => {
-      const head = heads[source];
-      const row = head.active[direction ? `${zone}:${direction}` : zone];
-      if (!row) return null;
-      const { delay, interval } = SCHEDULE[source];
-      const maxAge = Math.max(12, delay + interval) * MINUTE;
-      const current = row.slot === head.lastReceivedSlot && now - row.slot <= maxAge;
-      // Only established hazards may remain visible after their observation expires.
-      return current || row.level >= 2 ? { ...row, current } : null;
-    };
-    const east = select('fsm', 'E');
-    const south = select('fsm', 'S');
-    const analysis = select('frg');
-    const frg = east || south ? null : analysis;
-    const rows = [east, south, frg].filter(Boolean);
-    if (!rows.length) return [zone, { E: null, S: null, level: null }];
-    const source = frg ? 'frg' : 'fsm';
+  const select = (source, zone, direction) => {
+    const head = heads[source];
+    const row = head?.active[direction ? `${zone}:${direction}` : zone];
+    if (!row) return null;
+    const { delay, interval } = SCHEDULE[source];
+    const maxAge = Math.max(source === 'vir' ? 30 : 12, delay + interval) * MINUTE;
+    const current = row.slot === head.lastReceivedSlot && now - row.slot <= maxAge;
+    return current || row.level >= 2 ? { ...row, current } : null;
+  };
+  const describeZone = (source, zone, east, south, fallback = null) => {
+    const rows = [east, south, fallback].filter(Boolean);
+    if (!rows.length) return { E: null, S: null, level: null };
     const level = Math.max(...rows.map(row => row.level));
     const controlling = rows.filter(row => row.level === level);
     const latest = Math.max(...controlling.map(row => row.slot));
     const episode = heads[source].episodes?.[zone];
     const since = episode?.level === level ? episode.since : null;
-    return [zone, {
-      E: east?.level ?? frg?.level ?? null,
-      S: south?.level ?? frg?.level ?? null,
+    const held = !controlling.some(row => row.current) || summaries[source].stale
+      || (source === 'vir' && heads.vir.lastReceivedWasLate === true);
+    return {
+      E: east?.level ?? fallback?.level ?? null,
+      S: south?.level ?? fallback?.level ?? null,
       level,
       source: source.toUpperCase(),
-      frgLevel: analysis?.level ?? null,
-      frgSlot: analysis?.slot ?? null,
       slot: latest,
       since,
       fromLevel: episode?.level === level ? episode.fromLevel : null,
       episodeId: since == null ? null : `${source}:${zone}:${level}:${since}`,
-      held: !controlling.some(row => row.current) || summaries[source].stale,
-      notifiable: level >= 2 && !summaries[source].stale && controlling.some(row => row.current)
-    }];
+      held,
+      notifiable: level >= 2 && !held
+    };
+  };
+  const zones = Object.fromEntries(ZONES.map(([zone]) => {
+    const east = select('fsm', zone, 'E');
+    const south = select('fsm', zone, 'S');
+    const analysis = select('frg', zone);
+    const frg = east || south ? null : analysis;
+    const state = describeZone(frg ? 'frg' : 'fsm', zone, east, south, frg);
+    return [zone, state.level === null ? state : { ...state, frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
   }));
-  return { sources: summaries, zones, warnings: Object.values(heads.warnings.active) };
+  const visibilityZones = Object.fromEntries(ZONES.map(([zone]) => {
+    const east = select('vir', zone, 'E');
+    const south = select('vir', zone, 'S');
+    const state = describeZone('vir', zone, east, south);
+    return [zone, { ...state, complete: Boolean(east?.current && south?.current && east.complete && south.complete) }];
+  }));
+  return { sources: summaries, zones, ...(heads.vir ? { visibilityZones } : {}), warnings: Object.values(heads.warnings.active) };
 }
 
 class AlertCollection {
@@ -4637,15 +4740,22 @@ class AlertCollection {
     const spec = SCHEDULE[source];
     const minute = Math.floor(now / MINUTE);
     const eligibleSlot = Math.min(current - spec.interval * MINUTE, now - ((spec.backfillAt || 0) + 1) * MINUTE);
-    const [row] = this.sql.exec(`SELECT slot, attempts FROM alert_slots WHERE source = ?
+    const recent = source === 'warnings' && head.recoverRecent !== false;
+    const [recentRow] = recent ? this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'warnings'
+      AND status <> 'complete' AND slot BETWEEN ? AND ? AND COALESCE(lease_until,0) <= ?
+      AND COALESCE(attempt_minute,-1) < ? ORDER BY slot DESC LIMIT 1`,
+      current - 60 * MINUTE, eligibleSlot, now, minute - 2) : [];
+    const [oldest] = recentRow ? [] : this.sql.exec(`SELECT slot FROM alert_slots WHERE source = ?
       AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
       AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
       source, eligibleSlot, now, minute);
+    const row = recentRow || oldest;
     if (!row) return null;
     const token = crypto.randomUUID();
     this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
       WHERE source = ? AND slot = ?`, token, now + 55000, minute, source, row.slot);
     head.recoveryAfter = (minute + 1) * MINUTE;
+    if (source === 'warnings') head.recoverRecent = !recent;
     this.saveHead(source, head);
     return { slot: row.slot, token, late: true, recovery: true };
   }
@@ -4738,25 +4848,30 @@ class AlertCollection {
           now + (2 ** head.recoveryFailures) * MINUTE);
       }
       if (!claim.recovery && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
-      if (!late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot)) {
+      const currentAttempt = !late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot);
+      if (currentAttempt) {
         const consecutiveFailures = head.consecutiveFailures || 0;
         Object.assign(head, {
           lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error, errorCode,
           consecutiveFailures: snapshot ? 0 : consecutiveFailures + Number(failureStatus === 'failed')
         });
-        if (snapshot) {
-          const result = reconcile(source, snapshot, head, slot, checkedAt);
-          const previousActive = head.active;
-          head.active = result.active;
-          if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot);
-          head.lastReceivedAt = checkedAt;
-          head.lastReceivedSlot = slot;
-          if (snapshot.complete) {
-            head.lastCompleteAt = checkedAt;
-            head.lastCompleteSlot = slot;
-          }
-          for (const event of result.events) this.history(source, slot, checkedAt, event.kind, event);
+      }
+      // A late VIR publication can be the newest actual reading, even if the next scheduled slot is still pending.
+      const latestVir = source === 'vir' && snapshot?.complete && (head.lastReceivedSlot == null
+        || slot > head.lastReceivedSlot || (slot === head.lastReceivedSlot && head.lastCompleteSlot !== slot));
+      if (snapshot && (currentAttempt || latestVir)) {
+        const result = reconcile(source, snapshot, head, slot, checkedAt);
+        const previousActive = head.active;
+        head.active = result.active;
+        if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot);
+        head.lastReceivedAt = checkedAt;
+        head.lastReceivedSlot = slot;
+        if (source === 'vir') head.lastReceivedWasLate = late;
+        if (snapshot.complete) {
+          head.lastCompleteAt = checkedAt;
+          head.lastCompleteSlot = slot;
         }
+        for (const event of result.events) this.history(source, slot, checkedAt, event.kind, event);
       }
       if (late && snapshot?.complete) {
         if (head.lastRecoveredSlot == null || slot > head.lastRecoveredSlot) {
@@ -4808,12 +4923,21 @@ class AlertCollection {
     });
   }
 
+  warningNoticeStatus() {
+    const head = this.head(WARNING_NOTICE_SOURCE);
+    return {
+      status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt ?? null,
+      lastAttemptAt: head.lastAttemptAt ?? null, retryAt: head.retryAt ?? null, error: head.error ?? null
+    };
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/tick') {
       const now = Date.now();
       const results = await Promise.allSettled([
-        ...Object.keys(SCHEDULE).map(source => this.collect(source, now)), this.collectWarningNotices(now)
+        ...Object.keys(SCHEDULE).filter(source => typeof this.sources[source] === 'function').map(source => this.collect(source, now)),
+        this.collectWarningNotices(now)
       ]);
       this.auditStoredFsm(now);
       if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
@@ -4823,7 +4947,7 @@ class AlertCollection {
     }
     if (request.method !== 'GET') return new Response(null, { status: 405 });
     if (url.pathname === '/status') {
-      const sources = Object.fromEntries(Object.keys(SCHEDULE).map(source => {
+      const sources = Object.fromEntries(Object.keys(SCHEDULE).filter(source => typeof this.sources[source] === 'function').map(source => {
         const head = this.head(source);
         const expectedSlot = currentSlot(source, Date.now());
         const stale = head.lastCompleteSlot !== expectedSlot;
@@ -4833,11 +4957,13 @@ class AlertCollection {
       const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
       return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningCoverage: 'current_list',
+        warningNotices: this.warningNoticeStatus(),
         scheduler: this.head('scheduler').lastRunAt ?? null, sources, recentGaps, cursor: latest.id ?? 0 });
     }
     if (url.pathname === '/dashboard') {
       const now = Date.now();
-      const heads = Object.fromEntries(Object.keys(SCHEDULE).map(source => [source, this.head(source)]));
+      const heads = Object.fromEntries(Object.keys(SCHEDULE).filter(source => source !== 'vir' || this.sources.vir)
+        .map(source => [source, this.head(source)]));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       const ended = [...this.sql.exec(`SELECT id, source, slot, recorded_at, data FROM alert_history
         WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
@@ -4851,12 +4977,11 @@ class AlertCollection {
       return Response.json({ ...report, version }, { headers: { ETag: etag } });
     }
     if (url.pathname === '/warning-notices') {
-      const head = this.head(WARNING_NOTICE_SOURCE);
       const rows = [...this.sql.exec(
         'SELECT id, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
         Date.now() - NOTICE_HISTORY_MS
       )];
-      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt || null,
+      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), ...this.warningNoticeStatus(),
         cursor: rows[0]?.id || 0, events: rows.map(row => ({
           ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
         }))
@@ -5763,7 +5888,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   const nowMs = Date.now();
   const roadLine = getRoadLineCode(env);
 
-  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, awsRes] = await Promise.allSettled([
+  const collector = alertCollectionStub(env);
+  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, awsRes, collectorRes] = await Promise.allSettled([
     getRoadKey(env)
       ? withDeadline(
           (!force ? readEdgeCachedJson(`/api/road-obs?line=${encodeURIComponent(roadLine)}`) : Promise.resolve(null))
@@ -5798,7 +5924,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     getServiceKey(env)
       ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json())
+    serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json()),
+    collector ? withDeadline(collector.fetch('https://collector.internal/status').then(response => response.json()),
+      4000, '예약 수집 상태 조회 지연') : null
   ]);
 
   const ageMinOf = raw => {
@@ -5859,29 +5987,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   }
 
   // 3) 기상청 RWIS 실시간 (FR/VR)
-  let rwisPipe;
-  if (rwisRes.status === 'fulfilled' && rwisRes.value?.ok) {
-    const rw = rwisRes.value.rwis || rwisRes.value;
-    const frTm = rw?.tm?.FR || (typeof rw?.tm === 'string' ? rw.tm : null);
-    const vrTm = rw?.tm?.VR || null;
-    const frMs = parseAnyTimeMs(frTm);
-    const vrMs = parseAnyTimeMs(vrTm);
-    const vrLagMin = (Number.isFinite(frMs) && Number.isFinite(vrMs)) ? Math.round((frMs - vrMs) / 60000) : null;
-    const ageMin = ageMinOf(frTm);
-    const zoneCnt = Array.isArray(rw?.zones) ? rw.zones.length : 0;
-    const status = (zoneCnt < 16 || (ageMin !== null && ageMin > 25)) ? 'degraded' : 'healthy';
-    rwisPipe = {
-      status,
-      frTm,
-      vrTm,
-      vrLagMinutes: vrLagMin,
-      ageMinutes: ageMin,
-      zoneCount: zoneCnt,
-      expectedZoneCount: 16
-    };
-  } else {
-    rwisPipe = { status: 'degraded', error: errMessage(rwisRes.reason || rwisRes.value?.error || 'RWIS 지연') };
-  }
+  const rwisPipe = rwisRes.status === 'fulfilled'
+    ? summarizeRwisHealth(rwisRes.value, nowMs)
+    : { status: 'degraded', error: errMessage(rwisRes.reason || 'RWIS 지연') };
 
   // 4) 13개소 단기·초단기예보
   let short13Pipe;
@@ -5925,7 +6033,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   }
 
   const aws = summarizeAwsHealth(awsRes);
-  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status];
+  const alertCollector = collector ? summarizeAlertCollector(collectorRes.value, nowMs) : null;
+  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status,
+    warningsPipe.status, alertCollector?.status];
   const overallStatus = allStatuses.includes('critical')
     ? 'critical'
     : allStatuses.includes('degraded')
@@ -5950,7 +6060,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       roadRisk012: roadRiskPipe,
       rwis: rwisPipe,
       shortTerm13: short13Pipe,
-      warnings: warningsPipe
+      warnings: warningsPipe,
+      ...(alertCollector ? { alertCollector } : {})
     }
   };
 }
@@ -6335,14 +6446,14 @@ async function fetchOfficialWarningNotices(env, from, until) {
 }
 
 function collectionSources(env) {
+  const rwisSlot = (fetchSlot, slot, late) => fetchSlot(env,
+    new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
+    { checkPublication: !late });
   return {
     warnings: (slot, late) => fetchWarningCollectionSnapshot(env, late ? slot : undefined),
     officialWarnings: (from, until) => fetchOfficialWarningNotices(env, from, until),
-    fsm: (slot, late) => fetchFsmCollectionSlot(
-      env,
-      new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
-      { checkPublication: !late }
-    ),
+    fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
+    vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)
   };
 }

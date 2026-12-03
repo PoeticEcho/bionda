@@ -935,11 +935,17 @@ test('모바일 버그 수정 검증: diagnostics.js 개별 파이프라인 진�
     ok: true,
     rwis: {
       tm: { FR: '202611262215', VR: '202611262200' },
-      zones: new Array(16).fill({})
+      zones: new Array(16).fill({ fsm: { level: 2 }, vir: { level: 0 } })
     }
   }, nowMs);
   assert.equal(rwOk.status, 'healthy');
   assert.equal(rwOk.vrLagMinutes, 15);
+  const fr = { level: 2 };
+  const fallback = evaluateRwisHealth({ ok: true, tm: { FR: '202611262215', VR: '202611262200' },
+    tmFallback: { FR: false, VR: true }, zones: new Array(16).fill({ fsm: fr, vir: { level: 0 } }) }, nowMs);
+  assert.equal(fallback.status, 'degraded');
+  assert.equal(fallback.fr.status, 'current');
+  assert.equal(fallback.vr.status, 'fallback');
 
   const s13Timeout = evaluateShort13Health({ ok: false, error: '응답 시간 초과 (34초)' }, nowMs);
   assert.equal(s13Timeout.status, 'critical');
@@ -1008,6 +1014,13 @@ test('도로살얼음 격상 팝업 TV 고도화: 1분(60초) 카운트다운, 8
   });
   assert.equal(boot.shouldPopup, false);
   assert.equal(boot.corridorOverview.length, 8);
+  const atFirstVisit = evaluateBranchIceEscalations({
+    items: makeZones({ '160': 2, '170': 2, '180': 2, '190': 2, '200': 2 }),
+    tmKst: '2026-11-27T10:20:00+09:00', nowMs: t0
+  });
+  assert.equal(atFirstVisit.activeItems.length, 5);
+  assert.equal(atFirstVisit.escalationGroups[0].newCount, 0);
+  assert.equal(atFirstVisit.escalationGroups[0].hasConfirmedTime, false);
 
   // 2) 10:20에 2개 구간(160, 180) 동시 격상 -> 1개 그룹(10:20, 4칸 그리드)
   const wave1 = evaluateBranchIceEscalations({
@@ -1025,6 +1038,7 @@ test('도로살얼음 격상 팝업 TV 고도화: 1분(60초) 카운트다운, 8
   assert.equal(wave1.escalationGroups[0].escalatedAt, '2026-11-27 10:20');
   assert.equal(wave1.escalationGroups[0].spanCols, 4);
   assert.equal(wave1.escalationGroups[0].innerCols, 4);
+  assert.equal(wave1.escalationGroups[0].newCount, 2);
 
   // 1분 자동 닫힘(Ack 기록) 시뮬레이션
   const ackAfterWave1 = {
@@ -1459,4 +1473,61 @@ test('TV 속보는 관할 특보 시각과 위험·주의 구간을 별도로 �
   assert.equal(warningHealthSummary(health).delayed, false);
   assert.equal(warningHealthSummary(health, true).last, '마지막 정상 수신 12-03 10:21');
   assert.equal(warningHealthSummary(health, true).gaps, '최근 24시간 미복구 95회');
+});
+test('VIR 격상은 회차가 전진한 공식 실측에서만 중복 없이 표시한다', async () => {
+  const { advanceVisibilityAlerts, enrichZonesWithBionda, mergeRwisMetrics } = await import('../public/rwis-data.js');
+  const initial = advanceVisibilityAlerts({}, { 170: { level: 3, slot: 1000 }, 190: { level: 0, slot: 1000 } });
+  assert.deepEqual(initial.escalated, []);
+  const next = advanceVisibilityAlerts(initial.state, { 170: { level: 0, slot: 900 }, 190: { level: 3, slot: 2000 } });
+  assert.equal(next.state[170].level, 3);
+  assert.deepEqual(next.escalated, ['190']);
+  assert.deepEqual(advanceVisibilityAlerts(next.state, next.state).escalated, []);
+
+  const old = { tm: { FR: '202612031005', VR: '202612031000' }, zones: [
+    { suffix: '190', dir: 'E', fsm: { level: 0 }, vir: { level: 3 } }
+  ] };
+  const incoming = { tm: { FR: '202612031010', VR: null }, sources: { FR: { status: 'current' }, VR: { status: 'unavailable' } },
+    zones: [{ suffix: '190', dir: 'E', fsm: { level: 1 }, vir: { level: null } }] };
+  const merged = mergeRwisMetrics(old, incoming, Date.parse('2026-12-03T10:20:00+09:00'));
+  assert.equal(merged.sources.VR.status, 'held');
+  assert.deepEqual(merged.tm, { FR: '202612031010', VR: '202612031000' });
+  const zone = enrichZonesWithBionda({
+    rwisZones: merged.zones, roadRisk: { stationRisks: [{ stnId: '14208', fogLevel: 1 }] }
+  }).zones.find(row => row.suffix === '190');
+  assert.equal(zone.vir.rawMax, 3);
+  assert.equal(zone.vir.rawS, null, '결측 방향에 012 FOG를 섞지 않음');
+  assert.equal(zone.vir.analysisLevel, 1);
+  assert.equal(zone.vir.complete, false);
+  const safe = { 170: { level: 0, slot: 60000, complete: true } };
+  const partialDanger = { 170: { level: 3, slot: 360000, complete: false } };
+  const raised = advanceVisibilityAlerts(safe, partialDanger);
+  assert.deepEqual(raised.escalated, ['170'], '한 방향에서 확인한 위험으로 격상');
+  assert.deepEqual(advanceVisibilityAlerts(raised.state, partialDanger).escalated, []);
+  const partialClear = advanceVisibilityAlerts(raised.state, { 170: { level: 0, slot: 660000, complete: false } });
+  assert.equal(partialClear.state[170].level, 3, '결측 방향이 있으면 위험 유지');
+  const cleared = advanceVisibilityAlerts(partialClear.state, { 170: { level: 0, slot: 660000, complete: true } });
+  assert.equal(cleared.state[170].level, 0);
+  const afterDay = advanceVisibilityAlerts(safe, { 170: { level: 3, slot: 86460000, complete: true } });
+  assert.equal(afterDay.state[170].level, 3);
+  assert.deepEqual(afterDay.escalated, [], '하루 전 안전값 이후의 첫 관측은 현재 위험으로 표출');
+  const upgradeSameSlot = advanceVisibilityAlerts({ 170: { level: 2, slot: 360000 } }, partialDanger);
+  assert.deepEqual(upgradeSameSlot.escalated, ['170'], '같은 회차에 추가 수신한 위험 상승을 반영');
+
+  const prior = { tm: { FR: '202612031005', VR: '202612031000' }, zones: [
+    { suffix: '170', dir: 'E', vir: { level: 3 } },
+    { suffix: '170', dir: 'S', vir: { level: 0 } }
+  ] };
+  const partial = { tm: { FR: '202612031010', VR: '202612031005' }, zones: [
+    { suffix: '170', dir: 'E', vir: { level: 0 } },
+    { suffix: '170', dir: 'S', vir: { level: null } }
+  ] };
+  const now = Date.parse('2026-12-03T10:25:00+09:00');
+  const held = mergeRwisMetrics(prior, partial, now);
+  const partialZone = enrichZonesWithBionda({ rwisZones: held.zones }).zones.find(row => row.suffix === '170').vir;
+  assert.equal(partialZone.liveLevel, 3);
+  assert.equal(partialZone.heldSlot, '202612031000');
+  assert.equal(partialZone.rawS, null);
+  const complete = { ...partial, zones: [partial.zones[0], { ...partial.zones[1], vir: { level: 0 } }] };
+  const final = mergeRwisMetrics(held, complete, now);
+  assert.equal(enrichZonesWithBionda({ rwisZones: final.zones }).zones.find(row => row.suffix === '170').vir.liveLevel, 0);
 });

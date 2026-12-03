@@ -31,6 +31,8 @@ const CACHE_TTL = {
 };
 
 const UPSTREAM_TIMEOUT_MS = 15000;
+const RWIS_READ_BUDGET_MS = 6500;
+const RWIS_PARTIAL_TTL_SECONDS = 15;
 const ITS_ENDPOINT = 'https://openapi.its.go.kr:9443/cctvInfo';
 const ROADPLUS_ENDPOINT = 'https://www.roadplus.co.kr/api/main/selectCctvInfoAjax';
 const ROADPLUS_TIMEOUT_MS = 10000;
@@ -166,7 +168,7 @@ async function withCache(key, ttl, refresh, build) {
     if (hit) return { data: hit, cache: 'HIT' };
   }
   const data = await build();
-  await cacheWrite(key, data, ttl);
+  await cacheWrite(key, data, typeof ttl === 'function' ? ttl(data) : ttl);
   return { data, cache: refresh ? 'REFRESH' : 'MISS' };
 }
 
@@ -496,12 +498,12 @@ async function fetchConzones(env) {
 }
 
 /** ② 최신 유효 기준시각 nrmMaxTm (YYYYMMDDHHmm) */
-async function fetchRiskTm(env, riskCd) {
+async function fetchRiskTm(env, riskCd, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   const base = rwisBase(env);
   const json = await fetchJson(
     `${base}/rrw/algo/info/getNrmRoadRiskTimeSet?riskCd=${encodeURIComponent(riskCd)}`,
     {},
-    UPSTREAM_TIMEOUT_MS,
+    timeoutMs,
     `RWIS 기준시각(${riskCd})`
   );
   const items = (json && json.body && json.body.items) || [];
@@ -608,12 +610,12 @@ function createRiskTableScanner(field, wantedLinks) {
   };
 }
 
-async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
+async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   const base = rwisBase(env);
   const url = `${base}/rrw/algo/data/getNrmRiskRoadTableAll?riskCd=${encodeURIComponent(riskCd)}&tm=${encodeURIComponent(tm)}`;
   const label = `RWIS 위험표(${riskCd})`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -685,7 +687,7 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
     if (!aborted && err && err.code) throw err;
     throw httpError(
       aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNREACHABLE',
-      aborted ? `${label} 응답이 ${UPSTREAM_TIMEOUT_MS / 1000}초 안에 오지 않았습니다.` : `${label} 서버에 연결할 수 없습니다.`,
+      aborted ? `${label} 응답 시간 초과` : `${label} 서버에 연결할 수 없습니다.`,
       { cause: String(err && err.message ? err.message : err) }
     );
   } finally {
@@ -698,11 +700,13 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks) {
  * 기상청 표는 nrmMaxTm 보다 몇 분 늦게 올라오는 일이 있고, 그때 HTTP 200 + resultCode 03
  * (NODATA_ERROR) + 빈 items 로 돌아옵니다. 실제 사용한 관측시각을 tm 으로 돌려줍니다.
  */
-async function fetchRiskTable(env, riskCd, tm, field, wantedLinks) {
+async function fetchRiskTable(env, riskCd, tm, field, wantedLinks, deadline) {
   const tried = [];
   for (let step = 0; step <= RWIS_FALLBACK_STEPS; step += 1) {
     const slot = shiftTm(tm, -RWIS_SLOT_MINUTES * step);
-    const result = await fetchRiskTableSlot(env, riskCd, slot, field, wantedLinks);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw httpError('UPSTREAM_TIMEOUT', `RWIS 위험표(${riskCd}) 응답 시간 초과`);
+    const result = await fetchRiskTableSlot(env, riskCd, slot, field, wantedLinks, remaining);
     if (!result.empty) return { ...result, latest: tm, steps: step, tried };
     tried.push({ tm: slot, resultCode: result.code || null, items: result.itemCount });
   }
@@ -768,31 +772,43 @@ async function loadRiskZones(env) {
   return { zoneDefs, conzones, wantedLinks };
 }
 
-export async function fetchFsmCollectionSlot(env, tm, { checkPublication = true } = {}) {
+async function fetchRwisCollectionSlot(env, tm, riskCode, field, { checkPublication = true } = {}) {
+  const metric = field.toLowerCase();
+  const unavailable = `RWIS ${field} 대상 회차 미수신`;
+  const pending = `RWIS ${field} 대상 회차 발행 대기`;
   const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
   if (sourceUrl) {
     const data = await buildRwisFromSource(sourceUrl);
-    const sourceTime = typeof data.tm === 'string' ? data.tm : data.tm.FR;
-    if (sourceTime !== tm || data.stale) throw new Error('RWIS FSM 대상 회차 미수신');
+    const sourceTime = typeof data.tm === 'string' && riskCode === 'FR' ? data.tm : data.tm?.[riskCode];
+    if (checkPublication && sourceTime && sourceTime < tm) throw httpError('RWIS_NOT_PUBLISHED', pending);
+    if (sourceTime !== tm || data.stale) throw new Error(unavailable);
     return data.zones;
   }
 
-  if (checkPublication && (await fetchRiskTm(env, 'FR')) < tm) {
-    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+  if (checkPublication && (await fetchRiskTm(env, riskCode)) < tm) {
+    throw httpError('RWIS_NOT_PUBLISHED', pending);
   }
   const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
-  const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', wantedLinks);
+  const table = await fetchRiskTableSlot(env, riskCode, tm, field, wantedLinks);
   if (checkPublication && /^0*3$/.test(table.code) && table.empty) {
-    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+    throw httpError('RWIS_NOT_PUBLISHED', pending);
   }
   if (table.empty || (table.code && !/^0+$/.test(table.code))) {
-    throw httpError('RWIS_SLOT_UNAVAILABLE', 'RWIS FSM 대상 회차 미수신');
+    throw httpError('RWIS_SLOT_UNAVAILABLE', unavailable);
   }
   return zoneDefs.map(({ id, zone, dir }) => ({
     suffix: zone.suffix,
     dir: dir.code,
-    fsm: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
+    [metric]: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
   }));
+}
+
+export function fetchFsmCollectionSlot(env, tm, options) {
+  return fetchRwisCollectionSlot(env, tm, 'FR', 'FSM', options);
+}
+
+export function fetchVirCollectionSlot(env, tm, options) {
+  return fetchRwisCollectionSlot(env, tm, 'VR', 'VIR', options);
 }
 
 async function buildRwisPayload(env) {
@@ -801,16 +817,26 @@ async function buildRwisPayload(env) {
 
   const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
 
-  const [frLatest, vrLatest] = await Promise.all([fetchRiskTm(env, 'FR'), fetchRiskTm(env, 'VR')]);
-  const [frTable, vrTable] = await Promise.all([
-    fetchRiskTable(env, 'FR', frLatest, 'FSM', wantedLinks),
-    fetchRiskTable(env, 'VR', vrLatest, 'VIR', wantedLinks),
-  ]);
-  const frLevels = frTable.levels;
-  const vrLevels = vrTable.levels;
+  const read = async (code, field) => {
+    const deadline = Date.now() + RWIS_READ_BUDGET_MS;
+    const latest = await fetchRiskTm(env, code, RWIS_READ_BUDGET_MS);
+    return fetchRiskTable(env, code, latest, field, wantedLinks, deadline);
+  };
+  const [fr, vr] = await Promise.allSettled([read('FR', 'FSM'), read('VR', 'VIR')]);
+  if (fr.status === 'rejected' && vr.status === 'rejected') throw fr.reason;
+  const frTable = fr.value;
+  const vrTable = vr.value;
+  const empty = new Map();
+  const frLevels = frTable?.levels || empty;
+  const vrLevels = vrTable?.levels || empty;
   // tm 은 실제로 등급을 읽어 온 관측시각(후퇴했으면 그 슬롯)
-  const frTm = frTable.tm;
-  const vrTm = vrTable.tm;
+  const frTm = frTable?.tm || null;
+  const vrTm = vrTable?.tm || null;
+  const metricStatus = result => result.status === 'fulfilled'
+    ? { status: result.value.steps > 0 ? 'fallback' : 'current' }
+    : { status: 'unavailable', error: result.reason?.code || 'UPSTREAM_UNAVAILABLE' };
+  const sources = { FR: metricStatus(fr), VR: metricStatus(vr) };
+  const partial = !frTable || !vrTable;
 
   const zones = zoneDefs.map(({ id, zone, dir }) => {
     const conzone = conzones.get(id) || null;
@@ -867,16 +893,18 @@ async function buildRwisPayload(env) {
     road: { no: ROAD.roadNo, n2: ROAD.roadNoN2, name: ROAD.name, range: MASTER.range },
     tm: { FR: frTm, VR: vrTm },
     tmLabel: { FR: formatTm(frTm), VR: formatTm(vrTm) },
-    tmLatest: { FR: frLatest, VR: vrLatest },
-    tmFallbackSteps: { FR: frTable.steps, VR: vrTable.steps },
+    tmLatest: { FR: frTable?.latest || null, VR: vrTable?.latest || null },
+    tmFallbackSteps: { FR: frTable?.steps ?? null, VR: vrTable?.steps ?? null },
     tmFallback: {
-      FR: frTable.steps > 0,
-      VR: vrTable.steps > 0,
+      FR: frTable?.steps > 0,
+      VR: vrTable?.steps > 0,
       note:
-        frTable.steps > 0 || vrTable.steps > 0
+        frTable?.steps > 0 || vrTable?.steps > 0
           ? `최신 기준시각 표가 아직 없어 ${RWIS_SLOT_MINUTES}분 단위로 직전 슬롯을 씁니다.`
           : null,
     },
+    sources,
+    partial,
     levelNames: LEVEL_NAME,
     levelDetails: LEVEL_DETAIL,
     summary,
@@ -989,10 +1017,10 @@ async function handleCctv(url, env) {
 async function handleRwis(url, env) {
   const refresh = isRefresh(url);
   try {
-    const { data, cache } = await withCache('rwis:v2:all', CACHE_TTL.rwis, refresh, () => buildRwisPayload(env));
+    const { data, cache } = await readCachedRwis(env, refresh);
     return jsonResponse({ ...data, cache }, 200, {
       'X-Cache': cache,
-      'Cache-Control': `public, max-age=${CACHE_TTL.rwis}`,
+      'Cache-Control': `public, max-age=${rwisCacheTtl(data)}`,
     });
   } catch (err) {
     const code = (err && err.code) || 'UNKNOWN_ERROR';
@@ -1004,11 +1032,19 @@ async function handleRwis(url, env) {
   }
 }
 
+function rwisCacheTtl(data) {
+  return data.partial ? RWIS_PARTIAL_TTL_SECONDS : CACHE_TTL.rwis;
+}
+
+function readCachedRwis(env, refresh) {
+  return withCache('rwis:v3:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
+}
+
 async function handleStatus(url, env) {
   const refresh = isRefresh(url);
   const [cctvResult, rwisResult] = await Promise.allSettled([
     withCache('cctv:v2', CACHE_TTL.cctv, refresh, () => buildCctvPayload(env)),
-    withCache('rwis:v2:all', CACHE_TTL.rwis, refresh, () => buildRwisPayload(env)),
+    readCachedRwis(env, refresh),
   ]);
 
   const errors = {};
