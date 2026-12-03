@@ -25,35 +25,8 @@ export async function onRequest(context) {
   }
   if (context.env?.API_WORKER && typeof context.env.API_WORKER.fetch === 'function') {
     const service = context.env.API_WORKER;
-    if (method === 'GET' && url.pathname === '/api/short-term-12' && url.searchParams.get('view') === 'aws') {
-      if (getServiceKey(context.env)) return worker.fetch(context.request, context.env, context);
-      const bypassAwsEdge = url.searchParams.get('force') === '1'
-        || url.searchParams.get('refresh') === '1'
-        || url.searchParams.get('hard') === '1';
-      const edgeCache = globalThis.caches?.default;
-      const awsCacheReq = new Request('https://bionda-edge-cache.internal/api/short-term-12?view=aws', { method: 'GET' });
-      if (!bypassAwsEdge && edgeCache) {
-        try {
-          const hit = await edgeCache.match(awsCacheReq);
-          if (hit) return new Response(hit.body, { status: hit.status, headers: hit.headers });
-        } catch {}
-      }
-      const upstreamRes = await service.fetch(context.request);
-      if (upstreamRes.ok && edgeCache) {
-        try {
-          const cloned = upstreamRes.clone();
-          const parsed = await cloned.json();
-          if (parsed?.ok && !parsed.servedFromLastGood && parsed.regions?.some(r => Boolean(r?.obsTimeKst))) {
-            const headers = new Headers(upstreamRes.headers);
-            headers.set('Cache-Control', 'public, max-age=0, s-maxage=90');
-            const toStore = new Response(JSON.stringify(parsed), { status: 200, headers });
-            const putTask = edgeCache.put(awsCacheReq, toStore.clone()).catch(() => {});
-            if (typeof context.waitUntil === 'function') context.waitUntil(putTask);
-            return toStore;
-          }
-        } catch {}
-      }
-      return upstreamRes;
+    if ((method === 'GET' || method === 'HEAD') && url.pathname === '/api/short-term-12' && url.searchParams.get('view') === 'aws') {
+      return service.fetch(context.request);
     }
     const comparison = url.pathname === '/api/short-term-12';
     const bundle = url.pathname === '/api/overview-bundle';

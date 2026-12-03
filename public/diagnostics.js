@@ -134,13 +134,16 @@ export function evaluateAwsHealth(payload, nowMs = Date.now()) {
   }
   const temperatures = [...observations.values()].filter(row => Number.isFinite(row.obsTemp));
   const missingRegions = SHORT13_MAP_LOCATIONS.filter(({ id }) => !Number.isFinite(observations.get(id)?.obsTemp)).map(({ name }) => name);
+  const preserved = new Set(payload.preservedRegionIds || []);
+  const preservedRegions = SHORT13_MAP_LOCATIONS.filter(({ id }) => preserved.has(id) && observations.has(id)).map(({ name }) => name);
   const latest = temperatures.reduce((max, row) => !max || Date.parse(row.obsTimeKst) > Date.parse(max)
     ? row.obsTimeKst : max, null);
   const hamyang = observations.get('hamyang')?.obsTemp;
   return {
-    status: temperatures.length === expected.size && !payload.servedFromLastGood ? 'healthy' : 'degraded',
+    status: temperatures.length === expected.size && !payload.servedFromLastGood && !preservedRegions.length ? 'healthy' : 'degraded',
     ...(payload.source && { source: payload.source }),
     ...(missingRegions.length && { missingRegions }),
+    ...(preservedRegions.length && { preservedRegions }),
     received: temperatures.length,
     expected: expected.size,
     latest,
@@ -324,7 +327,8 @@ if (typeof document !== 'undefined') {
       kvRow('함양읍 현재 기온', aws.exampleTemp),
       aws.missingRegions ? kvRow('최신 기온 미수신', aws.missingRegions.join(', ')) : '',
       aws.source ? kvRow('관측 출처', aws.source === 'weather.go.kr' ? '기상청 날씨누리' : '기상청 API허브') : '',
-      kvRow('수신 상태', aws.cached ? `직전 관측 사용 · ${aws.error || '원천 지연'}` : (aws.error || (aws.status === 'healthy' ? '조회 정상' : aws.received > 0 ? '일부 지역 미수신' : '—')))
+      kvRow('수신 상태', aws.cached ? `직전 관측 사용 · ${aws.error || '원천 지연'}` : (aws.error || (aws.status === 'healthy' ? '조회 정상' : aws.preservedRegions?.length ? '일부 지역 직전 관측' : aws.received > 0 ? '일부 지역 미수신' : '—'))),
+      ...(aws.preservedRegions?.length ? [kvRow('직전 관측 지역', aws.preservedRegions.join('·'))] : [])
     ].join('');
     $('diagCardsGrid').innerHTML = cards.join('');
   }

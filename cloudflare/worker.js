@@ -74,6 +74,9 @@ import {
 import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from './rwis-worker.js';
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
 import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';
+import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';
+
+export { AwsRefresh };
 
 /**
  * /rwis 프리픽스 — 광주대구선 RWIS·CCTV 대시보드 API (cloudflare/rwis-worker.js)
@@ -887,10 +890,14 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
     || requestUrl.searchParams.get('refresh') === '1'
     || requestUrl.searchParams.get('hard') === '1';
-  const awsCacheReq = new Request('https://bionda-edge-cache.internal/api/short-term-12?view=aws', { method: 'GET' });
+  const awsCachePath = '/api/short-term-12?view=aws';
+  const awsCacheReq = new Request(`https://bionda-edge-cache.internal${awsCachePath}${env.AWS_REFRESH ? '&shared=1' : ''}`);
   if (!bypassAwsEdge) {
     const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
     if (awsEdgeHit) return awsEdgeHit;
+  }
+  if (env.AWS_REFRESH) {
+    return serveSharedAwsObservations(request, env, ctx, awsCacheReq, bypassAwsEdge);
   }
   let data;
   let sourceError;
@@ -907,25 +914,17 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   }
   if (data?.regions.some(row => row.obsTimeKst)) {
     const res = jsonResponse(request, env, 200, data, { 'Cache-Control': 'public, max-age=0, s-maxage=90' });
-    putEdgeCache(ctx, awsCacheReq, res);
+    if (request.method !== 'HEAD') putEdgeCache(ctx, awsCacheReq, res);
     const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
     putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
     return res;
   }
   const noStore = { 'Cache-Control': 'no-store' };
   if (!bypassAwsEdge) {
-    const previous = await readEdgeCachedJson(AWS_LAST_GOOD_PATH);
-    const now = Date.now();
-    const day = isoKst(kst(now)).slice(0, 10);
-    const regions = previous?.regions.map(row => {
-      const age = now - Date.parse(row.obsTimeKst);
-      if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < 15 * 60000) return row;
-      return { id: row.id, obsStnId: row.obsStnId, obsStnName: row.obsStnName,
-        obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
-    });
-    if (regions?.some(row => row.obsTimeKst)) {
+    const previous = freshAwsSnapshot(await readEdgeCachedJson(AWS_LAST_GOOD_PATH));
+    if (previous?.regions.some(row => row.obsTimeKst)) {
       return jsonResponse(request, env, 200, {
-        ...previous, regions, servedFromLastGood: true,
+        ...previous, servedFromLastGood: true,
         sourceError: sourceError || { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' }
       }, noStore);
     }
@@ -933,6 +932,40 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   return sourceError
     ? jsonResponse(request, env, 502, { ok: false, ...sourceError }, noStore)
     : jsonResponse(request, env, 200, data, noStore);
+}
+
+async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitForRefresh) {
+  let status = 503;
+  let payload = { ok: false, code: 'AWS_REFRESH_UNAVAILABLE', error: 'AWS 공통 갱신 상태 확인 지연' };
+  try {
+    const coordinator = env.AWS_REFRESH.getByName(AWS_REFRESH_NAME);
+    const upstream = await coordinator.fetch(`https://aws.internal/snapshot${waitForRefresh ? '?wait=1' : ''}`);
+    const data = await upstream.json();
+    if (upstream.ok && data?.kind === 'aws-observations' && Array.isArray(data.regions)) {
+      const cacheControl = upstream.headers.get('Cache-Control') || 'no-store';
+      const response = jsonResponse(request, env, 200, data, { 'Cache-Control': cacheControl });
+      if (!data.servedFromLastGood && /s-maxage=[1-9]/.test(cacheControl)) {
+        if (request.method !== 'HEAD') putEdgeCache(ctx, awsCacheReq, response);
+        const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
+        putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
+      }
+      return response;
+    }
+    if (!upstream.ok && data?.code) {
+      status = upstream.status;
+      payload = data;
+    }
+  } catch {
+    // A coordinator failure must not send every client back to KMA.
+  }
+  const previous = freshAwsSnapshot(await readEdgeCachedJson(AWS_LAST_GOOD_PATH));
+  if (previous?.regions.some(row => row.obsTimeKst)) {
+    const { code, error, upstreamStatus } = payload;
+    return jsonResponse(request, env, 200, {
+      ...previous, servedFromLastGood: true, sourceError: { code, error, upstreamStatus }
+    });
+  }
+  return jsonResponse(request, env, status, payload);
 }
 
 async function buildDataHealthPayload(env, request, { force = false } = {}, ctx = null) {
