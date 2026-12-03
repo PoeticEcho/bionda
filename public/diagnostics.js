@@ -380,6 +380,7 @@ if (typeof document !== 'undefined') {
     alertSources.replaceChildren();
     alertGaps.replaceChildren();
     let collectorHealth = 'degraded';
+    let warningBacklog = 0;
     const alertTask = async () => {
       try {
         const data = await fetchJsonDiag(apiUrl('/api/alert-collection'), { timeoutMs: 5000, retries: 0 });
@@ -389,8 +390,11 @@ if (typeof document !== 'undefined') {
         alertStatus.textContent = schedulerAge > 180000 ? '예약 실행 확인 지연' : '예약 실행 중';
         const collector = summarizeAlertCollector(data);
         collectorHealth = collector.status;
+        warningBacklog = collector.warningBacklogOnly ? collector.warningHealth.unresolved : 0;
         addLine(alertSources, warningHealthText(data.warningHealth));
-        if (collectorHealth === 'degraded') alertStatus.textContent += ' · 수집 확인 필요';
+        if (collectorHealth === 'degraded') {
+          alertStatus.textContent += warningBacklog ? ' · 과거 특보 회차 복구 중' : ' · 수집 확인 필요';
+        }
         const notices = collector.warningNotices;
         const noticeStatus = notices?.status === 'complete' && Date.now() - notices.lastReceivedAt <= 180000 ? '정상' : '수신 지연';
         addLine(alertSources, `특보 통보 이력 ${noticeStatus} · 마지막 정상 수신 ${stamp(notices?.lastReceivedAt)}${notices?.error ? ' · ' + notices.error : ''}`);
@@ -459,8 +463,8 @@ if (typeof document !== 'undefined') {
       await Promise.allSettled(tasks);
       if (gen !== activeRunGen) return;
 
-      const coreStatuses = Object.values(state).map(pipeline => pipeline.status);
-      coreStatuses.push(collectorHealth);
+      const cardStatuses = Object.values(state).map(pipeline => pipeline.status);
+      const coreStatuses = [...cardStatuses, collectorHealth];
       const overallStatus = coreStatuses.includes('critical')
         ? 'critical'
         : coreStatuses.includes('degraded')
@@ -468,8 +472,9 @@ if (typeof document !== 'undefined') {
           : 'healthy';
 
       banner.className = `ops-banner is-${overallStatus}`;
-      $('diagOverallText').textContent =
-        overallStatus === 'healthy'
+      $('diagOverallText').textContent = warningBacklog && cardStatuses.every(status => status === 'healthy')
+        ? `⚠️ 현재 수신 정상 · 특보 최근 24시간 미복구 ${warningBacklog}회`
+        : overallStatus === 'healthy'
           ? '✅ 전 데이터 파이프라인 정상 — 시각 정합성·불변식·캐시 상태 양호'
           : overallStatus === 'degraded'
             ? '⚠️ 일부 파이프라인 지연 또는 직전 회차 보완 동작 중 — 아래 상세 카드를 확인하세요'

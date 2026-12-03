@@ -92,6 +92,73 @@ test('현재 발표 회차의 저장본은 신선도와 전달 상태를 각각 
   assert.equal(diagnostics.freshness.stale, false);
 });
 
+test('기본 예보 경로와 roster=13은 같은 Worker 캐시 회차를 읽는다', async t => {
+  const { default: worker } = await import('../cloudflare/worker.js');
+  const now = Date.parse('2026-12-03T22:33:22+09:00');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const fallback = {
+    ...snapshot,
+    updatedAt: '2026-12-03T22:11:54+09:00',
+    sources: { provider: 'weather.go.kr', shortBase: '2026-12-03T20:00:00+09:00',
+      ultraBase: '2026-12-03T21:50:00+09:00', servedFromLastGood: true }
+  };
+  const fresh = {
+    ...snapshot,
+    updatedAt: '2026-12-03T22:33:15+09:00',
+    sources: { provider: 'weather.go.kr', shortBase: '2026-12-03T20:00:00+09:00',
+      ultraBase: '2026-12-03T22:10:00+09:00' }
+  };
+  const values = new Map([
+    ['/api/short-term-12', fallback],
+    ['/api/short-term-12?roster=13', fresh]
+  ]);
+  const seen = [];
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    async match(key) {
+      const { pathname, search } = new URL(key.url);
+      const path = pathname + search;
+      seen.push(path);
+      return values.has(path) ? Response.json(values.get(path)) : undefined;
+    }
+  } } });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'caches', descriptor);
+    else delete globalThis.caches;
+  });
+  for (const route of values.keys()) {
+    const response = await worker.fetch(new Request('https://test.local' + route));
+    const payload = await response.json();
+    assert.equal(payload.updatedAt, fresh.updatedAt);
+    assert.equal(payload.sources.ultraBase, fresh.sources.ultraBase);
+    assert.equal(payload.sources.status, 'fresh');
+  }
+  assert.deepEqual(seen, ['/api/short-term-12?roster=13', '/api/short-term-12?roster=13']);
+});
+
+test('진단은 과거 특보 미복구와 현재 수신 또는 예약 실행 지연을 구별한다', async () => {
+  const { summarizeAlertCollector } = await import('../public/rwis-scope.js');
+  const now = Date.parse('2026-12-03T22:35:00+09:00');
+  const report = {
+    ok: true, scheduler: now, sources: { warnings: { status: 'complete' }, fsm: { status: 'complete' } },
+    warningNotices: { status: 'complete', lastReceivedAt: now },
+    warningHealth: { status: 'degraded', delayed: false, unresolved: 74 }
+  };
+  const latest = summarizeAlertCollector(report, now);
+  assert.equal(latest.status, 'degraded');
+  assert.equal(latest.warningBacklogOnly, true);
+  for (const change of [
+    { warningHealth: { ...report.warningHealth, delayed: true } },
+    { warningNotices: { ...report.warningNotices, status: 'failed' } },
+    { sources: { warnings: { status: 'failed' } } },
+    { scheduler: now - 4 * 60000 }
+  ]) {
+    const summary = summarizeAlertCollector({ ...report, ...change }, now);
+    assert.equal(summary.status, 'degraded');
+    assert.equal(summary.warningBacklogOnly, false);
+  }
+});
+
 test('retired assets return a real 404 without the HTML fallback', async () => {
   const api = await import('../functions/api/[[path]].js');
   const share = await import('../functions/share/[asset].js');

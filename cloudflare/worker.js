@@ -180,6 +180,10 @@ function jsonResponse(request, env, status, payload, extraHeaders = {}) {
 function edgeCacheRequest(urlObj, stripT = false) {
   const u = new URL('https://bionda-edge-cache.internal' + urlObj.pathname + urlObj.search);
   if (stripT) u.searchParams.delete('t');
+  if (u.pathname === '/api/short-term-12' && !u.search) {
+    // The default route and roster=13 serve the same set of regions.
+    u.searchParams.set('roster', '13');
+  }
   if ((urlObj.pathname === '/api/overview-bundle' || urlObj.pathname === '/api/warnings') && u.searchParams.has('places')) {
     const rawPlaces = u.searchParams.get('places') || '';
     const canon = canonicalOverviewPlacesKey(parseOverviewPlacesParam(rawPlaces));
@@ -965,7 +969,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     getServiceKey(env)
       ? withDeadline(
           (!force
-            ? readEdgeCachedJson('/api/short-term-12?roster=13').then(hit => hit || readEdgeCachedJson('/api/short-term-12'))
+            ? readEdgeCachedJson('/api/short-term-12?roster=13')
             : Promise.resolve(null)
           ).then(hit => hit || fetchShortTerm12(env, { force, refreshShort: false, refreshUltra: force })),
           11500,

@@ -81,7 +81,9 @@ export function summarizeAlertCollector(report, nowMs = Date.now()) {
   const lateSource = Object.values(sources).some(head => head.status === 'failed'
     || (head.stale && (!Number.isFinite(head.lastCompleteSlot) || head.expectedSlot - head.lastCompleteSlot > 5 * 60000)));
   const notices = report.warningNotices;
-  const status = overdue(report.scheduler) || lateSource || report.warningHealth?.status !== 'healthy'
-    || notices?.status !== 'complete' || overdue(notices.lastReceivedAt) ? 'degraded' : 'healthy';
-  return { status, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
+  const currentIssue = overdue(report.scheduler) || lateSource || notices?.status !== 'complete'
+    || overdue(notices.lastReceivedAt);
+  const warningBacklogOnly = !currentIssue && report.warningHealth?.delayed === false && report.warningHealth.unresolved > 0;
+  const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
+  return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
 }

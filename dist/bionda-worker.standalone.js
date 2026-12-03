@@ -4453,9 +4453,11 @@ function summarizeAlertCollector(report, nowMs = Date.now()) {
   const lateSource = Object.values(sources).some(head => head.status === 'failed'
     || (head.stale && (!Number.isFinite(head.lastCompleteSlot) || head.expectedSlot - head.lastCompleteSlot > 5 * 60000)));
   const notices = report.warningNotices;
-  const status = overdue(report.scheduler) || lateSource || report.warningHealth?.status !== 'healthy'
-    || notices?.status !== 'complete' || overdue(notices.lastReceivedAt) ? 'degraded' : 'healthy';
-  return { status, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
+  const currentIssue = overdue(report.scheduler) || lateSource || notices?.status !== 'complete'
+    || overdue(notices.lastReceivedAt);
+  const warningBacklogOnly = !currentIssue && report.warningHealth?.delayed === false && report.warningHealth.unresolved > 0;
+  const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
+  return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
 }
 
 
@@ -5129,6 +5131,10 @@ function jsonResponse(request, env, status, payload, extraHeaders = {}) {
 function edgeCacheRequest(urlObj, stripT = false) {
   const u = new URL('https://bionda-edge-cache.internal' + urlObj.pathname + urlObj.search);
   if (stripT) u.searchParams.delete('t');
+  if (u.pathname === '/api/short-term-12' && !u.search) {
+    // The default route and roster=13 serve the same set of regions.
+    u.searchParams.set('roster', '13');
+  }
   if ((urlObj.pathname === '/api/overview-bundle' || urlObj.pathname === '/api/warnings') && u.searchParams.has('places')) {
     const rawPlaces = u.searchParams.get('places') || '';
     const canon = canonicalOverviewPlacesKey(parseOverviewPlacesParam(rawPlaces));
@@ -5914,7 +5920,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     getServiceKey(env)
       ? withDeadline(
           (!force
-            ? readEdgeCachedJson('/api/short-term-12?roster=13').then(hit => hit || readEdgeCachedJson('/api/short-term-12'))
+            ? readEdgeCachedJson('/api/short-term-12?roster=13')
             : Promise.resolve(null)
           ).then(hit => hit || fetchShortTerm12(env, { force, refreshShort: false, refreshUltra: force })),
           11500,
