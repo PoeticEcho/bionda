@@ -3142,10 +3142,19 @@ $('short6View').addEventListener('change', event => {
 openSectionDeepLink();
 
 const compactLayout = matchMedia('(max-width: 1320px)');
-const placeBulletin = () => {
+const mobileLayout = matchMedia('(max-width: 1024px)');
+const mapPanel = $('rwisMapPanel');
+const placeDashboardPanels = () => {
+  const mapAnchor = $(mobileLayout.matches ? 'rwisVisibilityNotice' : 'rwisZonesGrid');
+  if (mapPanel.nextElementSibling !== mapAnchor) {
+    const focused = document.activeElement;
+    mapAnchor.before(mapPanel);
+    if (mapPanel.contains(focused)) focused.focus({ preventScroll: true });
+  }
   const box = document.querySelector('.rwis-bulletin-box');
   const anchor = document.querySelector(compactLayout.matches ? '.rwis-grid' : '.rwis-side-col > .rwis-panel');
   if (box && anchor && box.nextElementSibling !== anchor) anchor.before(box);
 };
-compactLayout.addEventListener('change', placeBulletin);
-placeBulletin();
+compactLayout.addEventListener('change', placeDashboardPanels);
+mobileLayout.addEventListener('change', placeDashboardPanels);
+placeDashboardPanels();
