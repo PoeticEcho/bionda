@@ -85,7 +85,6 @@
       </div>
     </details>
     <section id="overview" aria-label="관심지역 종합 상황판">
-      <small id="warningCollectionHealth" role="status">특보 수집 상태 확인 중</small>
       <details id="officialWarningNotices" class="official-warning-notices">
         <summary>기상청 특보 통보 이력</summary>
         <p>대설·호우·태풍 · 최근 24시간</p>
@@ -480,7 +479,10 @@
   <!-- Unified Bottom Timestamp Bar (Requirement 2.2) -->
   <footer class="global-footer">
     <div class="wrap footer-inner">
-      <span id="globalStamp" class="footer-item">자료 확인 중 · 5분마다 자동 갱신</span>
+      <div class="footer-update">
+        <span id="globalStamp" class="footer-item">자료 확인 중 · 5분마다 자동 갱신</span>
+        <span id="warningCollectionHealth" class="footer-item" role="status">특보 수신 확인 중</span>
+      </div>
       <span class="footer-sources">출처 <a href="https://www.weather.go.kr" target="_blank" rel="noopener">기상청</a> · <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · 자체 살얼음 판정 모델</span>
       <span class="footer-ops-links">
         <a class="briefing-guide" href="./diagnostics.html">🔍 데이터 진단</a>

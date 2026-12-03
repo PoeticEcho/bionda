@@ -56,10 +56,11 @@ export function renderSharedAlerts(target, report, delayed) {
     const qualifier = delayed || source.stale ? ' 지연' : source.status === 'partial' ? ' 일부 결측' : '';
     return `${name} ${hm}${qualifier}`;
   };
-  const { warnings, fsm, frg } = report.sources;
+  const { warnings, fsm, frg, vir } = report.sources;
   status.textContent = [
     sourceLabel('특보', warnings, warnings.lastReceivedAt),
     sourceLabel('살얼음', fsm, fsm.lastReceivedSlot),
+    ...(vir ? [sourceLabel('가시거리', vir, vir.lastReceivedSlot)] : []),
     sourceLabel('012 분석', frg, frg.lastReceivedSlot)
   ].join(' · ');
 
@@ -73,9 +74,13 @@ export function renderSharedAlerts(target, report, delayed) {
     if (ice.level >= 2) appendLine(currentList,
       `${zoneNames.get(zone)} ${LEVEL_NAME[ice.level]} · ${ice.source}${ice.held || delayed ? ' · 직전 확인' : ''}`);
   }
+  for (const [zone, visibility] of Object.entries(report.visibilityZones || {})) {
+    if (visibility.level >= 2) appendLine(currentList,
+      `${zoneNames.get(zone)} 가시거리 ${LEVEL_NAME[visibility.level]} · RWIS VIR${visibility.held || delayed ? ' · 직전 확인' : ''}`);
+  }
   const activeCount = currentList.children.length;
   if (!activeCount) {
-    appendLine(currentList, delayed || warnings.stale || fsm.stale || frg.stale
+    appendLine(currentList, delayed || warnings.stale || fsm.stale || frg.stale || vir?.stale
       ? '발효 상태 확인 지연' : '마지막 확인 기준 발효 경보 없음');
   }
 

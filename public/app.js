@@ -1,6 +1,7 @@
 import { renderSharedAlerts, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
-import { branchAlertItems, enrichZonesWithBionda } from './rwis-data.js';
+import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
+import { matchWatchedWarningZone } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
 import { loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
 import { loadOverviewBundle, loadObservation, loadRoadStations, loadRoadRisk, seedOverviewCache, clearObservationsMemCache, getLastObsError, refreshObservationWithStations } from './observations.js';
@@ -443,8 +444,8 @@ function checkRiskDiffs() {
     } else if (iceRank > prevIce && iceRank >= 1) {
       showAlertToast(
         p,
-        iceRank === 2 ? '❄️ 살얼음 주의' : '❄️ 살얼음 관심',
-        `${p.name}(${p.site || ''}) · 도로 살얼음 '${rec.w.ice.level}' 단계 격상 (${rec.w.ice.shortCause || '노면 결빙 주의'})`,
+        '❄️ 자체 결빙 예측',
+        `${p.name}(${p.site || ''}) · 예측 등급 '${rec.w.ice.level}' (${rec.w.ice.shortCause || '노면 결빙 주의'})`,
         false
       );
       playAlertTone('warning');
@@ -507,11 +508,42 @@ function focusMinimapFromIceAlert(item) {
 
 const iceAlertModal = mountIceAlertModal({
   soundEnabled: () => settings.sound,
-  onSelectItem: focusMinimapFromIceAlert
+  onSelectItem: focusMinimapFromIceAlert,
+  getSectorWarnings: mainSectorWarnings
 });
 
 let branchAlertMode = 'checking';
 let pendingBranchAlert = null;
+let sharedWarningContext = null;
+const legacyWarningContext = new Map();
+
+function cacheMainSectorWarnings(place, warnings, fresh) {
+  const key = coord(place);
+  if (!presets.slice(0, 5).some(region => coord(region) === key)) return;
+  if (fresh && warnings?.confirmed) {
+    legacyWarningContext.set(key, warnings.active || []);
+  } else if (legacyWarningContext.has(key)) {
+    legacyWarningContext.set(key, legacyWarningContext.get(key).map(warning => ({ ...warning, held: true })));
+  }
+}
+
+function mainSectorWarnings() {
+  const byRegion = new Map();
+  const add = warning => {
+    const region = matchWatchedWarningZone({ ...warning, regKo: warning.regKo || warning.areaName });
+    if (!region) return;
+    if (!byRegion.has(region.name)) byRegion.set(region.name, []);
+    byRegion.get(region.name).push(warning);
+  };
+  if (sharedWarningContext) {
+    sharedWarningContext.report.warnings.forEach(warning =>
+      add({ ...warning, held: sharedWarningContext.delayed || warning.missingSince != null })
+    );
+  } else {
+    for (const warnings of legacyWarningContext.values()) warnings.forEach(add);
+  }
+  return watchedWarningEntries(byRegion);
+}
 
 async function fetchMainRwis(force) {
   if (branchAlertMode === 'shared') return null;
@@ -642,7 +674,6 @@ function isRiskPlace(p) {
   const rec = getEffectiveRecord(p);
   return (
     (rec.wrn?.count || 0) > 0 ||
-    (rec.w?.ice?.rank || 0) > 0 ||
     (rec.roadRisk?.iceLevel || 0) > 0 ||
     (rec.roadRisk?.fogLevel || 0) > 0 ||
     (rec.w?.ice?.flood?.rank || 0) > 0 ||
@@ -843,7 +874,10 @@ function updateUnifiedGlobalStamp() {
 
   const sources = [];
   if (latestObs) sources.push(`도로관측 ${fmt(latestObs)}${anyObsSnapshot ? ' (저장 자료 포함)' : ''}`);
-  if (latestModel) sources.push(`모델 ${fmt(latestModel)}`);
+  if (latestModel) {
+    const modelStamp = fmt(latestModel);
+    sources.push(`모델 ${modelStamp.slice(0, 5) === fmt(latestObs).slice(0, 5) ? modelStamp.slice(6) : modelStamp}`);
+  }
   $('globalStamp').textContent = [
     sources.length ? '기준 자료 · ' + sources.join(' · ') : '자료 확인 중',
     '5분마다 자동 갱신',
@@ -1141,6 +1175,7 @@ export function board() {
   updateUnifiedGlobalStamp();
 
   const riskPlaces = places.filter(isRiskPlace);
+  const modeledIcePlaces = places.filter(p => (getEffectiveRecord(p).w?.ice?.rank || 0) > 0);
   const actionPlaces = places.filter(p => getUnackedActionCards(p, getEffectiveRecord(p)).length > 0);
   const ackedCount = places.filter(p => {
     const allAct = getActiveActionCards(getEffectiveRecord(p));
@@ -1185,6 +1220,7 @@ export function board() {
     }
   };
 
+  if (filter === 'ice-model' && !modeledIcePlaces.length) filter = 'all';
   const groupBtns = [mkFilterBtn(`전체 ${places.length}`, 'all')];
   if (settings.showActionCards && actionPlaces.length > 0) {
     groupBtns.push(
@@ -1192,7 +1228,8 @@ export function board() {
     );
   }
   groupBtns.push(
-    mkFilterBtn(isMob ? `⚠️ 특보·결빙 ${riskPlaces.length}` : `⚠️ 위험·특보 발효 ${riskPlaces.length}`, 'risk', 'grp-warn'),
+    mkFilterBtn(`⚠️ 위험·특보 ${riskPlaces.length}`, 'risk', 'grp-warn'),
+    ...(modeledIcePlaces.length ? [mkFilterBtn(`❄ 자체 결빙 예측 ${modeledIcePlaces.length}`, 'ice-model')] : []),
     mkFilterBtn(`남원·함양·거창 ${extras.length}`, 'extra'),
     mapJumpBtn
   );
@@ -1250,6 +1287,8 @@ export function board() {
         : actionPlaces
       : filter === 'risk'
       ? riskPlaces
+      : filter === 'ice-model'
+      ? modeledIcePlaces
       : filter === 'extra'
       ? extras
       : [...places];
@@ -1287,27 +1326,30 @@ export function board() {
       const rr = r.roadRisk;
       const officialIceLv = rr?.iceLevel || 0;
       const officialFogLv = rr?.fogLevel || 0;
-      const combinedIceStage = Math.max(officialIceLv, iceRank);
-
-      if (combinedIceStage > 0) {
-        const iceLbl = ROAD_RISK_LABELS[combinedIceStage] || w?.ice?.level || '관심';
-        const icon = combinedIceStage === 3 ? '🚨' : '❄';
-        const iceBadge = el('span', '', `badge-ice rank-${combinedIceStage}`);
-        const stnNote = rr?.stationName ? ` · 연계 ${rr.stationName}(${rr.stationKm}k)` : '';
-        iceBadge.title = `도로살얼음 ${combinedIceStage}단계 [${iceLbl}]${stnNote}` + (officialIceLv ? ` (012선 KMA: ${rr.iceLabel})` : ' (자체 예보모델)');
-        iceBadge.append(
-          el('span', `${icon} 살얼음 ${iceLbl}`, 'badge-full'),
-          el('span', `${icon}${iceLbl}`, 'badge-short')
+      const addIceBadge = (level, label, compactLabel, title) => {
+        const severity = ROAD_RISK_LABELS[level] || '관심';
+        const badge = el('span', '', `badge-ice rank-${level}`);
+        badge.title = title;
+        badge.append(
+          el('span', `${level === 3 ? '🚨' : '❄'} ${label} ${severity}`, 'badge-full'),
+          el('span', `${compactLabel} ${severity}`, 'badge-short')
         );
-        siteLine.append(iceBadge);
-      } else if (floodRank > 0) {
+        siteLine.append(badge);
+      };
+      if (officialIceLv > 0) {
+        addIceBadge(officialIceLv, '012 살얼음', '012', `기상청 012선 살얼음 ${officialIceLv}단계`);
+      }
+      if (iceRank > 0) {
+        addIceBadge(iceRank, '자체 예측', '예측', `비온다 자체 결빙 예측 ${iceRank}단계`);
+      }
+      if (!officialIceLv && !iceRank && floodRank > 0) {
         const fBadge = el('span', '', 'badge-ice flood-badge');
         fBadge.append(
           el('span', w.ice.flood.badge, 'badge-full'),
           el('span', w.ice.flood.shortBadge, 'badge-short')
         );
         siteLine.append(fBadge);
-      } else if (w?.ice?.windAlert?.active) {
+      } else if (!officialIceLv && !iceRank && w?.ice?.windAlert?.active) {
         const wBadge = el('span', '', 'badge-ice rank-1');
         wBadge.append(
           el('span', w.ice.windAlert.badge, 'badge-full'),
@@ -1319,9 +1361,9 @@ export function board() {
       if (officialFogLv >= 1) {
         const fogLbl = FOG_RISK_LABELS[officialFogLv] || '관심';
         const fogBadge = el('span', '', `badge-ice rank-${officialFogLv}`);
-        fogBadge.title = `012선 도로 가시거리(안개) ${officialFogLv}단계 [${fogLbl}]`;
+        fogBadge.title = `기상청 012 FOG(1km) 안개 분석 ${officialFogLv}단계 [${fogLbl}]`;
         fogBadge.append(
-          el('span', `🌫️ 안개 ${fogLbl}`, 'badge-full'),
+          el('span', `🌫️ 012 안개 ${fogLbl}`, 'badge-full'),
           el('span', `🌫${fogLbl}`, 'badge-short')
         );
         siteLine.append(fogBadge);
@@ -1615,12 +1657,12 @@ function renderDetail() {
       const iceBadge = el('span', iceTxt, iceCls);
       iceBadge.title = '기상청 012선 도로살얼음 위험수준(5분주기): 0 안전 / 1 관심 / 2 주의(온도·노면 확인 후 예비살포) / 3 위험(예비살포 실시)';
       const fogTxt = fogLv === null
-        ? '🌫️ 가시거리 정보 없음'
+        ? '🌫️ 012 안개 정보 없음'
         : fogLv === 0
-          ? '🌫️ 안개없음 (0단계)'
-          : `🌫️ 안개 ${FOG_RISK_LABELS[fogLv]} (${fogLv}단계)`;
+          ? '🌫️ 012 안개없음 (0단계)'
+          : `🌫️ 012 안개 ${FOG_RISK_LABELS[fogLv]} (${fogLv}단계)`;
       const fogBadge = el('span', fogTxt, `badge-ice rank-${fogLv ?? 0}`);
-      fogBadge.title = '기상청 012선 도로 가시거리 위험수준: 0 안개없음 / 1 관심 / 2 주의 / 3 위험';
+      fogBadge.title = '기상청 012 FOG(1km) 안개 분석: 0 안개없음 / 1 관심 / 2 주의 / 3 위험';
       rightDiv.append(iceBadge, fogBadge);
       riskBar.replaceChildren(leftDiv, rightDiv);
       riskBar.hidden = false;
@@ -1696,7 +1738,8 @@ function renderDetail() {
     : w && !w.stale
     ? (w.ice.level || '살얼음 정상(0단계)')
     : '판단 보류';
-  $('ice').textContent = iceLevel;
+  const iceSource = officialIceLv > 0 && officialIceLv >= iceRank ? '012 분석' : iceRank > 0 ? '자체 예측' : '';
+  $('ice').textContent = iceSource ? `${iceSource} · ${iceLevel}` : iceLevel;
   $('ice').className = `rank-${Math.min(3, effectiveIceRank)}`;
   $('iceBadgePill').textContent = effectiveIceRank >= 3
     ? '🚨 살얼음 위험(3단계 · 즉시 순찰)'
@@ -1705,6 +1748,7 @@ function renderDetail() {
     : effectiveIceRank === 1
     ? '❄ 살얼음 관심(1단계)'
     : '❄ 정상 (위험없음)';
+  if (iceSource) $('iceBadgePill').textContent = `${iceSource} · ${$('iceBadgePill').textContent}`;
   $('reason').textContent = w && !w.stale
     ? (officialIceLv >= 1 && iceRank < officialIceLv
         ? `012선(${r.roadRisk?.stationName || '인접구간'}) 도로살얼음 ${ROAD_RISK_LABELS[officialIceLv]}(${officialIceLv}단계) 감지 · ${w.ice.shortReason || w.ice.reason}`
@@ -1999,6 +2043,7 @@ async function pollWarnings(force = false, hard = false) {
           const wrn = batch.resultsByKey.get(coord(p));
           if (wrn) {
             record(p).wrn = wrn;
+            cacheMainSectorWarnings(p, wrn, batch.ok && !batch.stale);
             if (batch.ok && !batch.stale && wrn.confirmed) syncSnowWarningHistory(p, wrn);
           }
         }
@@ -2011,6 +2056,7 @@ async function pollWarnings(force = false, hard = false) {
       r.checked = doneAt;
     }
     checkRiskDiffs();
+    iceAlertModal.refreshWarningContext();
     render();
   })().finally(() => {
     warningsPollInFlight = null;
@@ -2242,12 +2288,14 @@ export async function refresh(forceOrOpts = false) {
           if (Array.isArray(entry.warnings)) {
             r.wrn = buildWarningsFromApi(entry.warnings);
             r.wrn.confirmed = entry.warningsConfirmed === true;
+            cacheMainSectorWarnings(p, r.wrn, r.wrn.confirmed);
             if (r.wrn.confirmed) syncSnowWarningHistory(p, r.wrn);
             r.checked = Date.now();
           }
           bundledKeys.add(coord(p));
         }
       }
+      iceAlertModal.refreshWarningContext();
       render();
       return true;
     };
@@ -2993,6 +3041,8 @@ hydrateOverviewFromCache();
 startSharedAlertFeed(({ report, mode, delayed }) => {
   const wasShared = branchAlertMode === 'shared';
   branchAlertMode = mode;
+  sharedWarningContext = report ? { report, delayed: delayed || report.sources.warnings.stale } : null;
+  iceAlertModal.refreshWarningContext();
   renderSharedAlerts($('sharedAlertPanel'), report, delayed);
   if (report) {
     pendingBranchAlert = null;
