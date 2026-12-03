@@ -35,6 +35,14 @@ class_name = "WeatherAlertCollection"
 tag = "alert-collection-v1"
 new_sqlite_classes = ["WeatherAlertCollection"]
 
+[[durable_objects.bindings]]
+name = "AWS_REFRESH"
+class_name = "AwsRefresh"
+
+[[migrations]]
+tag = "aws-refresh-v1"
+new_sqlite_classes = ["AwsRefresh"]
+
 # PR 미리보기의 SQLite 저장소는 미리보기별로 생성된다. 예약 수집은 운영 Cron에서 실행한다.
 [previews.vars]
 ROAD_LINE_CODE = "14"
@@ -45,3 +53,7 @@ mode = "smart"
 [[previews.durable_objects.bindings]]
 name = "WEATHER_ALERT_COLLECTION"
 class_name = "WeatherAlertCollection"
+
+[[previews.durable_objects.bindings]]
+name = "AWS_REFRESH"
+class_name = "AwsRefresh"
