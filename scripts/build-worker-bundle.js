@@ -11,6 +11,9 @@ const coreSrc = fs.readFileSync(path.join(ROOT, 'lib', 'bionda-core.js'), 'utf8'
 const cctvSrc = fs.readFileSync(path.join(ROOT, 'lib', 'cctv-its.js'), 'utf8');
 const rwisSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'rwis-worker.js'), 'utf8');
 const scopeSrc = fs.readFileSync(path.join(ROOT, 'public', 'rwis-scope.js'), 'utf8');
+const roadPushSrc = ['web-push.js', 'road-push-policy.js', 'road-push-store.js']
+  .map(file => fs.readFileSync(path.join(ROOT, 'cloudflare', file), 'utf8')).join('\n')
+  .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const collectionSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'weather-alert-collection.js'), 'utf8');
 const workerSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'worker.js'), 'utf8');
 
@@ -21,8 +24,9 @@ const rwisClean = rwisSrc
   .replace(/^export\s+/gm, '')
   .replace(/^default\s+rwisWorker;\s*$/m, '');
 const rwisBlock = `// ─── 광주대구선 RWIS·CCTV (/rwis) ───\nconst { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } = (() => {\n${rwisClean}\nreturn { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch };\n})();\n`;
-const collectionBlock = scopeSrc.replace(/^export /gm, '') + '\n' + collectionSrc.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const collectionBlock = scopeSrc.replace(/^export /gm, '') + '\n' + roadPushSrc + '\n' + collectionSrc.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const workerClean = workerSrc
+  .replace("import { RoadPushStore } from './road-push-store.js';", '')
   .replace("import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';", '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/bionda-core\.js['"];\s*/, '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/cctv-its\.js['"];\s*/, '')

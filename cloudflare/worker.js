@@ -73,6 +73,7 @@ import {
 } from '../lib/cctv-its.js';
 import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from './rwis-worker.js';
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
+import { RoadPushStore } from './road-push-store.js';
 import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';
 
 /**
@@ -1512,6 +1513,24 @@ function collectionSources(env) {
 export class WeatherAlertCollection extends AlertCollection {
   constructor(ctx, env) {
     super(ctx, collectionSources(env));
+    this.pushEnvironment = env;
+  }
+
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    if (pathname === '/tick' || pathname.startsWith('/push/') ||
+        (pathname === '/dashboard' && this.pushEnvironment.ROAD_WEB_PUSH === 'live')) {
+      this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones);
+    }
+    if (pathname === '/push/ops') {
+      const token = this.pushEnvironment.ROAD_WEB_PUSH_ADMIN_TOKEN;
+      if (request.method !== 'GET' || !token || request.headers.get('Authorization') !== `Bearer ${token}`) {
+        return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return Response.json(this.roadPush.status(Date.now()), { headers: { 'Cache-Control': 'no-store' } });
+    }
+    if (pathname.startsWith('/push/')) return this.roadPush.route(request, request.headers.get('CF-Connecting-IP') || 'unknown');
+    return super.fetch(request);
   }
 }
 
@@ -1532,6 +1551,27 @@ export default {
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
+    if (pathname.startsWith('/api/push/')) {
+      const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      const origin = request.headers.get('Origin');
+      if (env.ROAD_WEB_PUSH_ORIGIN && requestUrl.origin !== env.ROAD_WEB_PUSH_ORIGIN) {
+        return Response.json({ ok: false, code: 'ORIGIN_MISMATCH' }, { status: 403, headers });
+      }
+      if ((origin && origin !== requestUrl.origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site'
+          || (request.method !== 'GET' && origin !== requestUrl.origin)) {
+        return Response.json({ ok: false, code: 'ORIGIN_MISMATCH' }, { status: 403, headers });
+      }
+      const collector = alertCollectionStub(env);
+      if (!collector) return Response.json({ ok: false, code: 'PUSH_UNAVAILABLE' }, { status: 503, headers });
+      try {
+        const internal = new URL('https://collector.internal');
+        internal.pathname = pathname.slice(4);
+        internal.search = requestUrl.search;
+        return await collector.fetch(new Request(internal, request));
+      } catch {
+        return Response.json({ ok: false, code: 'PUSH_UNAVAILABLE' }, { status: 503, headers });
+      }
+    }
     const alertDashboard = pathname === '/api/alert-collection/dashboard';
     if ((alertDashboard || ['/api/alert-collection', '/api/alert-collection/history', '/api/alert-collection/warning-notices'].includes(pathname)) && request.method !== 'OPTIONS') {
       if (request.method !== 'GET') return jsonResponse(request, env, 405, { ok: false }, { Allow: 'GET' });
