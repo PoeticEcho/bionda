@@ -431,7 +431,7 @@ function zoneCardObservation(suffix, stations, snapshotTime = '') {
   };
 }
 
-export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadObsTime = '', roadRisk = null, shortTerm13 = null, collectedZones = null } = {}) {
+export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadObsTime = '', roadRisk = null, shortTerm13 = null, collectedZones = null, collectedVisibility = null } = {}) {
   const stnById = new Map();
   for (const s of roadStations || []) {
     if (s && s.stnId) {
@@ -459,8 +459,11 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
 
     const fsmE = normalizeZoneGrade(eZone?.fromRoadRiskFallback ? null : eZone?.fsm?.level);
     const fsmS = normalizeZoneGrade(sZone?.fromRoadRiskFallback ? null : sZone?.fsm?.level);
-    const virE = normalizeZoneGrade(eZone?.fromRoadRiskFallback ? null : eZone?.vir?.level);
-    const virS = normalizeZoneGrade(sZone?.fromRoadRiskFallback ? null : sZone?.vir?.level);
+    const visibility = collectedVisibility?.[zone.suffix];
+    const virSource = Number.isFinite(visibility?.level) ? visibility : null;
+    const virE = normalizeZoneGrade(virSource ? virSource.E : eZone?.fromRoadRiskFallback ? null : eZone?.vir?.level);
+    const virS = normalizeZoneGrade(virSource ? virSource.S : sZone?.fromRoadRiskFallback ? null : sZone?.vir?.level);
+    const completeVir = value => value?.totalLinks == null || (value.totalLinks > 0 && value.knownLinks === value.totalLinks);
 
     // 해당 구간에 속한 관측소의 012 분석을 양방향 FSM이 모두 결측일 때만 사용 (인접 참고 nearStnIds는 절대 경보 격상에 사용하지 않음)
     let fallbackIce = null;
@@ -579,7 +582,10 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
         mergedFrom: !hasVir && fallbackFog !== null ? 'FOG' : null,
         missing: rawVirMax === null,
         statusLabel: rawVirMax === null ? '정보 없음' : (LEVEL_NAME[rawVirMax] || '안전'),
-        hasLive: hasVir
+        hasLive: hasVir,
+        complete: virSource ? virSource.complete : virE !== null && virS !== null && completeVir(eZone.vir) && completeVir(sZone.vir),
+        slot: virSource?.slot ?? null,
+        held: Boolean(virSource?.held)
       },
       roadObs: {
         stationId: primaryStation?.stnId ? String(primaryStation.stnId) : (candidateIds[0] || ''),
@@ -651,6 +657,18 @@ export function parseKmaStampMs(stamp) {
   const h = Number(s.slice(8, 10));
   const mi = Number(s.slice(10, 12));
   return Date.UTC(y, mo, d, h - 9, mi);
+}
+
+export function advanceVisibilityAlerts(previous, readings) {
+  const state = { ...previous };
+  const escalated = [];
+  for (const [zone, current] of Object.entries(readings)) {
+    const last = previous[zone];
+    if (!Number.isFinite(current.level) || !Number.isFinite(current.slot) || last?.slot >= current.slot) continue;
+    state[zone] = current;
+    if (last && current.level >= 2 && current.level > last.level) escalated.push(zone);
+  }
+  return { state, escalated };
 }
 
 export function mergeRwisMetrics(previous, incoming, nowMs = Date.now()) {

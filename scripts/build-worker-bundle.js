@@ -20,7 +20,7 @@ const cctvClean = cctvSrc.replace(/\nmodule\.exports\s*=\s*\{[\s\S]*?\};\s*$/, '
 const rwisClean = rwisSrc
   .replace(/^export\s+/gm, '')
   .replace(/^default\s+rwisWorker;\s*$/m, '');
-const rwisBlock = `// ─── 광주대구선 RWIS·CCTV (/rwis) ───\nconst { fetchFsmCollectionSlot, handleRwisFetch } = (() => {\n${rwisClean}\nreturn { fetchFsmCollectionSlot, handleRwisFetch };\n})();\n`;
+const rwisBlock = `// ─── 광주대구선 RWIS·CCTV (/rwis) ───\nconst { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } = (() => {\n${rwisClean}\nreturn { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch };\n})();\n`;
 const collectionBlock = scopeSrc.replace(/^export /gm, '') + '\n' + collectionSrc.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const workerClean = workerSrc
   .replace("import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';", '')

@@ -393,7 +393,7 @@ if (typeof document !== 'undefined') {
         const noticeStatus = notices?.status === 'complete' && Date.now() - notices.lastReceivedAt <= 180000 ? '정상' : '수신 지연';
         addLine(alertSources, `특보 통보 이력 ${noticeStatus} · 마지막 정상 수신 ${stamp(notices?.lastReceivedAt)}${notices?.error ? ' · ' + notices.error : ''}`);
         addLine(alertSources, `마지막 예약 실행 ${stamp(data.scheduler)}`);
-        const names = { warnings: '특보', fsm: '살얼음 FSM', frg: '012 FRG' };
+        const names = { warnings: '특보', fsm: '살얼음 FSM', vir: '가시거리 VIR', frg: '012 FRG' };
         for (const [source, head] of Object.entries(data.sources)) {
           addLine(alertSources, `${names[source]} · 기대 ${stamp(head.expectedSlot)} · 수신 ${stamp(head.lastReceivedSlot)} · 마지막 완전 수신 ${stamp(head.lastCompleteAt)} · 연속 실패 ${head.consecutiveFailures || 0}회`);
         }

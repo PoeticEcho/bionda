@@ -134,18 +134,17 @@ test('/rwis/api/rwis 는 RWIS_SOURCE_URL 사전 계산 JSON 을 그대로 중계
   assert.equal(hit, 'https://example.com/rwis_latest.json');
 });
 
-test('FSM 수집은 발행 대기 중 위험표를 생략하고 백필은 대상 회차를 직접 조회한다', async () => {
-  const { fetchFsmCollectionSlot } = await import('../cloudflare/rwis-worker.js');
+test('FSM과 VIR 수집은 발행 대기 중 위험표를 생략하고 백필은 대상 회차를 직접 조회한다', async () => {
+  const { fetchFsmCollectionSlot, fetchVirCollectionSlot } = await import('../cloudflare/rwis-worker.js');
   const tm = '202612012230';
   let latest = '202612012225';
   let resultCode = '03';
-  let metadataCalls = 0;
+  const metadataCalls = [];
   const tableSlots = [];
   await withFetch(async (input, init) => {
     const url = new URL(input);
     if (url.pathname.endsWith('/getNrmRoadRiskTimeSet')) {
-      metadataCalls++;
-      assert.equal(url.searchParams.get('riskCd'), 'FR');
+      metadataCalls.push(url.searchParams.get('riskCd'));
       return new Response(JSON.stringify({ body: { items: [{ nrmMaxTm: latest }] } }));
     }
     if (url.pathname.endsWith('/getConZoneByRoadNo.do')) {
@@ -154,7 +153,8 @@ test('FSM 수집은 발행 대기 중 위험표를 생략하고 백필은 대상
     }
     if (url.pathname.endsWith('/getNrmRiskRoadTableAll')) {
       tableSlots.push(url.searchParams.get('tm'));
-      const items = resultCode === '00' ? ['E', 'S'].map(dir => ({ LINK_ID: `link-${dir}`, FSM: 2 })) : [];
+      const field = url.searchParams.get('riskCd') === 'FR' ? 'FSM' : 'VIR';
+      const items = resultCode === '00' ? ['E', 'S'].map(dir => ({ LINK_ID: `link-${dir}`, [field]: 2 })) : [];
       return new Response(JSON.stringify({ header: { resultCode }, body: { items } }));
     }
     throw new Error(`unexpected upstream: ${url}`);
@@ -166,8 +166,15 @@ test('FSM 수집은 발행 대기 중 위험표를 생략하고 백필은 대상
     resultCode = '00';
     const rows = await fetchFsmCollectionSlot({}, tm, { checkPublication: false });
     assert.deepEqual(tableSlots, [tm, tm]);
-    assert.equal(metadataCalls, 2);
+    assert.deepEqual(metadataCalls, ['FR', 'FR']);
     assert.deepEqual(rows.filter(row => row.suffix === '160').map(row => row.fsm.level), [2, 2]);
+    latest = '202612012225';
+    await assert.rejects(fetchVirCollectionSlot({}, tm), { code: 'RWIS_NOT_PUBLISHED' });
+    assert.deepEqual(tableSlots, [tm, tm]);
+    const visibility = await fetchVirCollectionSlot({}, tm, { checkPublication: false });
+    assert.deepEqual(metadataCalls, ['FR', 'FR', 'VR']);
+    assert.deepEqual(tableSlots, [tm, tm, tm]);
+    assert.deepEqual(visibility.filter(row => row.suffix === '160').map(row => row.vir.level), [2, 2]);
   });
 });
 

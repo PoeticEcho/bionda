@@ -34,7 +34,7 @@ export function matchWatchedWarningZone(warning) {
 
 export function summarizeRwisHealth(raw, nowMs = Date.now()) {
   const rwis = raw?.rwis || raw;
-  if (!raw?.ok || !rwis?.zones) {
+  if (!raw?.ok || !Array.isArray(rwis?.zones)) {
     return { status: 'degraded', error: raw?.message || raw?.error || 'RWIS 지연' };
   }
   const timestamp = value => {

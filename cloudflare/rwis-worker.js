@@ -772,31 +772,43 @@ async function loadRiskZones(env) {
   return { zoneDefs, conzones, wantedLinks };
 }
 
-export async function fetchFsmCollectionSlot(env, tm, { checkPublication = true } = {}) {
+async function fetchRwisCollectionSlot(env, tm, riskCode, field, { checkPublication = true } = {}) {
+  const metric = field.toLowerCase();
+  const unavailable = `RWIS ${field} 대상 회차 미수신`;
+  const pending = `RWIS ${field} 대상 회차 발행 대기`;
   const sourceUrl = String(env.RWIS_SOURCE_URL || '').trim();
   if (sourceUrl) {
     const data = await buildRwisFromSource(sourceUrl);
-    const sourceTime = typeof data.tm === 'string' ? data.tm : data.tm.FR;
-    if (sourceTime !== tm || data.stale) throw new Error('RWIS FSM 대상 회차 미수신');
+    const sourceTime = typeof data.tm === 'string' && riskCode === 'FR' ? data.tm : data.tm?.[riskCode];
+    if (checkPublication && sourceTime && sourceTime < tm) throw httpError('RWIS_NOT_PUBLISHED', pending);
+    if (sourceTime !== tm || data.stale) throw new Error(unavailable);
     return data.zones;
   }
 
-  if (checkPublication && (await fetchRiskTm(env, 'FR')) < tm) {
-    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+  if (checkPublication && (await fetchRiskTm(env, riskCode)) < tm) {
+    throw httpError('RWIS_NOT_PUBLISHED', pending);
   }
   const { zoneDefs, conzones, wantedLinks } = await loadRiskZones(env);
-  const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', wantedLinks);
+  const table = await fetchRiskTableSlot(env, riskCode, tm, field, wantedLinks);
   if (checkPublication && /^0*3$/.test(table.code) && table.empty) {
-    throw httpError('RWIS_NOT_PUBLISHED', 'RWIS FSM 대상 회차 발행 대기');
+    throw httpError('RWIS_NOT_PUBLISHED', pending);
   }
   if (table.empty || (table.code && !/^0+$/.test(table.code))) {
-    throw httpError('RWIS_SLOT_UNAVAILABLE', 'RWIS FSM 대상 회차 미수신');
+    throw httpError('RWIS_SLOT_UNAVAILABLE', unavailable);
   }
   return zoneDefs.map(({ id, zone, dir }) => ({
     suffix: zone.suffix,
     dir: dir.code,
-    fsm: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
+    [metric]: riskView(levelCounts(table.levels, conzones.get(id)?.links || []))
   }));
+}
+
+export function fetchFsmCollectionSlot(env, tm, options) {
+  return fetchRwisCollectionSlot(env, tm, 'FR', 'FSM', options);
+}
+
+export function fetchVirCollectionSlot(env, tm, options) {
+  return fetchRwisCollectionSlot(env, tm, 'VR', 'VIR', options);
 }
 
 async function buildRwisPayload(env) {

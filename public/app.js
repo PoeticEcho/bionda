@@ -1657,12 +1657,12 @@ function renderDetail() {
       const iceBadge = el('span', iceTxt, iceCls);
       iceBadge.title = '기상청 012선 도로살얼음 위험수준(5분주기): 0 안전 / 1 관심 / 2 주의(온도·노면 확인 후 예비살포) / 3 위험(예비살포 실시)';
       const fogTxt = fogLv === null
-        ? '🌫️ 가시거리 정보 없음'
+        ? '🌫️ 012 안개 정보 없음'
         : fogLv === 0
-          ? '🌫️ 안개없음 (0단계)'
-          : `🌫️ 안개 ${FOG_RISK_LABELS[fogLv]} (${fogLv}단계)`;
+          ? '🌫️ 012 안개없음 (0단계)'
+          : `🌫️ 012 안개 ${FOG_RISK_LABELS[fogLv]} (${fogLv}단계)`;
       const fogBadge = el('span', fogTxt, `badge-ice rank-${fogLv ?? 0}`);
-      fogBadge.title = '기상청 012선 도로 가시거리 위험수준: 0 안개없음 / 1 관심 / 2 주의 / 3 위험';
+      fogBadge.title = '기상청 012 FOG(1km) 안개 분석: 0 안개없음 / 1 관심 / 2 주의 / 3 위험';
       rightDiv.append(iceBadge, fogBadge);
       riskBar.replaceChildren(leftDiv, rightDiv);
       riskBar.hidden = false;

@@ -1983,3 +1983,17 @@ body.rwis-page:not(.dark-mode) .rwis-modal-sub { color: #46696d; }
   border-radius: 6px;
   font-size: .8rem;
 }
+.rwis-visibility-notice {
+  margin: 0 0 6px;
+  border: 1px solid #f97316;
+  border-radius: 8px;
+  padding: 5px 10px;
+  background: #431d0d;
+  color: #ffedd5;
+  font-size: .85rem;
+  font-weight: 750;
+}
+body.rwis-page:not(.dark-mode) .rwis-visibility-notice {
+  background: #fff7ed;
+  color: #9a3412;
+}

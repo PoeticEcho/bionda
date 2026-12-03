@@ -71,7 +71,7 @@ import {
   buildCctvPayload,
   isCctvConfigured
 } from '../lib/cctv-its.js';
-import { fetchFsmCollectionSlot, handleRwisFetch } from './rwis-worker.js';
+import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from './rwis-worker.js';
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
 import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';
 
@@ -1497,14 +1497,14 @@ async function fetchOfficialWarningNotices(env, from, until) {
 }
 
 function collectionSources(env) {
+  const rwisSlot = (fetchSlot, slot, late) => fetchSlot(env,
+    new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
+    { checkPublication: !late });
   return {
     warnings: (slot, late) => fetchWarningCollectionSnapshot(env, late ? slot : undefined),
     officialWarnings: (from, until) => fetchOfficialWarningNotices(env, from, until),
-    fsm: (slot, late) => fetchFsmCollectionSlot(
-      env,
-      new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
-      { checkPublication: !late }
-    ),
+    fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
+    vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)
   };
 }
