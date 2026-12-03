@@ -386,8 +386,11 @@ function zoneSourcesLabel(zone) {
   const frgSlot = collected ? collected.frgSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst;
   const label = (level, slot) => Number.isFinite(level)
     ? `${LEVEL_NAME[level]}(${level}) ${formatKstHm(slot).slice(6) || '시각 미상'}` : '자료 없음';
+  const frgLabel = ZONE_INTEGRATION_MAP[zone.suffix]?.stnIds.length
+    ? Number.isFinite(analysisLevel) ? label(analysisLevel, frgSlot) : '미수신'
+    : '비교 대상 없음';
   const source = Number.isFinite(liveLevel) ? 'FSM' : Number.isFinite(analysisLevel) ? 'FRG' : '';
-  return `FSM ${label(liveLevel, fsmSlot)} · FRG ${label(analysisLevel, frgSlot)}${source ? ' · ' + source + ' 적용' : ''}`;
+  return `FSM ${label(liveLevel, fsmSlot)} · FRG ${frgLabel}${source ? ' · ' + source + ' 적용' : ''}`;
 }
 
 function getZoneLevel(zone) {
