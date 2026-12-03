@@ -1,4 +1,5 @@
 import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
+import { ROAD_PUSH_POLICY } from './road-push-policy.js';
 
 export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
@@ -169,7 +170,14 @@ function alertDashboard(heads, now) {
     const analysis = select('frg', zone);
     const frg = east || south ? null : analysis;
     const state = describeZone(frg ? 'frg' : 'fsm', zone, east, south, frg);
-    return [zone, state.level === null ? state : { ...state, frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
+    if (state.level === null) return [zone, state];
+    const controlling = [east, south, frg].filter(row => row?.level === state.level && row.slot === state.slot);
+    const receivedAt = Math.max(...controlling.map(row => row.checkedAt));
+    const complete = frg ? Boolean(frg.current && frg.complete)
+      : Boolean(east?.current && south?.current && east.complete && south.complete);
+    return [zone, { ...state, complete, receivedAt,
+      snapshotId: `${state.source}:${zone}:${state.slot}`, policyVersion: ROAD_PUSH_POLICY,
+      frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
   }));
   const visibilityZones = Object.fromEntries(ZONES.map(([zone]) => {
     const east = select('vir', zone, 'E');
@@ -425,7 +433,17 @@ export class AlertCollection {
         if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt);
       }
       this.saveHead(source, head);
+      if (snapshot && currentAttempt && (source === 'fsm' || source === 'frg') &&
+          this.roadPush && this.roadPush.mode !== 'off') {
+        this.roadPush.observe(checkedAt, this.dashboardHeads(checkedAt).zones);
+      }
     });
+  }
+
+  dashboardHeads(now) {
+    const heads = Object.fromEntries(Object.keys(SCHEDULE).filter(source => source !== 'vir' || this.sources.vir)
+      .map(source => [source, this.head(source)]));
+    return alertDashboard(heads, now);
   }
 
   async collectWarningNotices(now) {
@@ -481,6 +499,7 @@ export class AlertCollection {
         this.collectWarningNotices(now)
       ]);
       this.auditStoredFsm(now);
+      await this.roadPush?.tick(Date.now());
       if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
       this.sql.exec("INSERT INTO alert_heads VALUES ('scheduler', ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data",
         JSON.stringify({ lastRunAt: Math.max(now, this.head('scheduler').lastRunAt || 0) }));
@@ -503,14 +522,12 @@ export class AlertCollection {
     }
     if (url.pathname === '/dashboard') {
       const now = Date.now();
-      const heads = Object.fromEntries(Object.keys(SCHEDULE).filter(source => source !== 'vir' || this.sources.vir)
-        .map(source => [source, this.head(source)]));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       const ended = [...this.sql.exec(`SELECT id, source, slot, recorded_at, data FROM alert_history
         WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
           OR (kind = 'reduced' AND json_extract(data, '$.previous.level') >= 2 AND json_extract(data, '$.value.level') <= 1))
         ORDER BY id DESC LIMIT 100`, now - 24 * 60 * MINUTE)].map(row => ({ ...row, data: JSON.parse(row.data) }));
-      const report = { ok: true, ...alertDashboard(heads, now), ended, cursor: latest.id ?? 0 };
+      const report = { ok: true, ...this.dashboardHeads(now), ended, cursor: latest.id ?? 0 };
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       const etag = `"${version}"`;

@@ -1,3 +1,5 @@
+import { webPushCoversIce } from './road-push-ui.js';
+import { ZONE_INTEGRATION_MAP } from './rwis-scope.js';
 import { renderSharedAlerts, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
@@ -466,7 +468,7 @@ function findNearestPlace(lat, lon) {
 
 function sendDesktopEscalationNotify(title, body, targetPlace) {
   try {
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (!settings.desktopNotify || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     const nObj = new Notification(title, { body, tag: 'bionda-road-risk' });
     nObj.onclick = () => {
       window.focus();
@@ -625,7 +627,11 @@ function checkRoadRiskEscalations(payload) {
           showAlertToast(item.linkedPlace, `[선행감시] ${badge}`, `${item.label} · ${prev.iceLevel}단계(${fromLbl}) → ${item.iceLevel}단계 [${toLbl}] 격상`, false);
           playAlertTone('warning');
         }
-        sendDesktopEscalationNotify(badge, `${item.label} 구간 살얼음 ${prev.iceLevel}→${item.iceLevel}단계 [${toLbl}]`, item.linkedPlace);
+        const stationId = String(item.id).replace(/^stn:/, '');
+        const sections = Object.keys(ZONE_INTEGRATION_MAP).filter(id => ZONE_INTEGRATION_MAP[id].stnIds.includes(stationId));
+        if (!item.inBranch || !webPushCoversIce(item.iceLevel, sections)) {
+          sendDesktopEscalationNotify(badge, `${item.label} 구간 살얼음 ${prev.iceLevel}→${item.iceLevel}단계 [${toLbl}]`, item.linkedPlace);
+        }
         notified = true;
       }
     }

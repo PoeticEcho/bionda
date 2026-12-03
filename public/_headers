@@ -8,3 +8,6 @@
 
 /share/*
   Cache-Control: public, max-age=300, s-maxage=900, stale-while-revalidate=60
+
+/road-push-sw.js
+  Cache-Control: no-cache
