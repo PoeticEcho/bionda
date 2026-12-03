@@ -1469,11 +1469,14 @@ function summarizeAwsHealth(result, now = Date.now()) {
     return Number.isFinite(row.obsTemp) && age >= 0 && age < 15 * 60000
       && row.obsTimeKst.slice(0, 10).replaceAll('-', '') === day;
   });
+  const preserved = new Set(payload?.preservedRegionIds || []);
+  const preservedRegions = rows.filter(row => preserved.has(row.id)).map(row => row.id);
   return {
-    status: rows.length === expected && !payload?.servedFromLastGood ? 'healthy' : 'degraded',
+    status: rows.length === expected && !payload?.servedFromLastGood && !preservedRegions.length ? 'healthy' : 'degraded',
     received: rows.length, expected, source: payload?.source || null,
     latest: rows.map(row => row.obsTimeKst).sort().at(-1) || null,
     servedFromLastGood: Boolean(payload?.servedFromLastGood),
+    ...(preservedRegions.length ? { preservedRegionIds: preservedRegions } : {}),
     error: payload?.sourceError?.error || payload?.error || result.reason?.message || null
   };
 }
@@ -5036,12 +5039,36 @@ export function freshAwsSnapshot(payload, now = Date.now()) {
     if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < AWS_OBSERVATION_MAX_AGE_MS) return row;
     return { ...row, obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
   });
-  return { ...payload, regions };
+  const fresh = { ...payload, regions };
+  if (fresh.preservedRegionIds) {
+    const observed = new Set(regions.filter(row => row.obsTimeKst).map(row => row.id));
+    fresh.preservedRegionIds = fresh.preservedRegionIds.filter(id => observed.has(id));
+  }
+  return fresh;
 }
 
 const hasAwsData = payload => payload?.regions.some(row => row.obsTimeKst);
-const latestAwsTime = payload => payload?.regions.reduce((latest, row) => Math.max(latest, Date.parse(row.obsTimeKst) || 0), 0) || 0;
 const noAwsData = { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' };
+
+function promoteAwsRegions(current, previous, now) {
+  if (!hasAwsData(current)) return null;
+  const previousByRegion = new Map((previous?.regions || []).filter(row => row.obsTimeKst).map(row => [row.id, row]));
+  const preservedRegionIds = [];
+  let received = 0;
+  const regions = current.regions.map(row => {
+    const prior = previousByRegion.get(row.id);
+    if (prior && prior.obsStnId === row.obsStnId && (!row.obsTimeKst || Date.parse(row.obsTimeKst) < Date.parse(prior.obsTimeKst))) {
+      preservedRegionIds.push(row.id);
+      return prior;
+    }
+    if (row.obsTimeKst) received++;
+    return row;
+  });
+  return received ? {
+    ...current, regions, refreshedAt: new Date(now).toISOString(),
+    ...(preservedRegionIds.length ? { preservedRegionIds } : {})
+  } : null;
+}
 
 function awsResponse(payload, status = 200, ttl = 0) {
   return Response.json(payload, { status, headers: {
@@ -5103,16 +5130,16 @@ export class AwsRefresh {
       if (head.token !== token) return;
       const current = freshAwsSnapshot(data, now);
       const previous = freshAwsSnapshot(head.snapshot, now);
-      const ready = hasAwsData(current) && latestAwsTime(current) >= latestAwsTime(previous);
-      const sourceError = ready ? null : error || (hasAwsData(current)
+      const promoted = promoteAwsRegions(current, previous, now);
+      const sourceError = promoted ? null : error || (hasAwsData(current)
         ? { code: 'AWS_OLDER_OBSERVATIONS', error: '기상청 AWS에서 직전보다 오래된 관측 수신' } : noAwsData);
       this.save({
         day: head.day,
-        snapshot: ready ? { ...current, refreshedAt: new Date(now).toISOString() } : previous,
+        snapshot: promoted || previous,
         empty: !error && !hasAwsData(current) ? current : null,
         sourceError,
         retryAt,
-        nextRefreshAt: ready ? startedAt + AWS_REFRESH_MS : now + AWS_RETRY_MS
+        nextRefreshAt: promoted ? startedAt + AWS_REFRESH_MS : now + AWS_RETRY_MS
       });
     });
   }

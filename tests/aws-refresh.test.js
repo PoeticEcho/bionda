@@ -231,3 +231,33 @@ test('AWS 429 이후 대체 조회가 실패하면 원천 Retry-After를 지킨�
   await refresh();
   assert.equal(calls, 4);
 });
+
+test('공유 AWS는 지역별로 이전 관측시각을 보존하고 15분이 지나면 제거한다', async t => {
+  const { AwsRefresh } = await import('../cloudflare/worker.js');
+  const { evaluateAwsHealth } = await import('../public/diagnostics.js');
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const batches = [
+    [['264', '202612031309', 8.3], ['284', '202612031308', 7.7]],
+    [['264', '202612031307', 7.4], ['284', '202612031311', 8.0]],
+    [['284', '202612031324', 9.1]]
+  ];
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => new Response([header, ...batches[calls++].map(([id, tm, temp]) =>
+    `${tm},${id},0,0,0,0,0,0,${temp},0,0.0,0.0,0.0,0.0,90,1000,1000,2,=`)].join('\n')));
+  const aws = new AwsRefresh(coordinatorStorage(t), keyEnv);
+  const load = async () => (await aws.fetch(new Request('https://aws.internal/snapshot'))).json();
+  await load();
+  now += 2 * minute;
+  const mixed = await load();
+  assert.deepEqual(mixed.preservedRegionIds, ['hamyang']);
+  assert.equal(mixed.regions.find(row => row.id === 'hamyang').obsTemp, 8.3);
+  assert.equal(mixed.regions.find(row => row.id === 'hamyang').obsTimeKst, '2026-12-03T13:09:00+09:00');
+  assert.equal(mixed.regions.find(row => row.id === 'geochang').obsTemp, 8.0);
+  assert.deepEqual(evaluateAwsHealth(mixed, now).preservedRegions, ['함양읍']);
+  now += 13 * minute;
+  const expired = await load();
+  assert.equal(expired.regions.find(row => row.id === 'hamyang').obsTemp, null);
+  assert.equal(expired.preservedRegionIds, undefined);
+  assert.equal(calls, 3);
+});
