@@ -11,7 +11,11 @@ const coreSrc = fs.readFileSync(path.join(ROOT, 'lib', 'bionda-core.js'), 'utf8'
 const cctvSrc = fs.readFileSync(path.join(ROOT, 'lib', 'cctv-its.js'), 'utf8');
 const rwisSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'rwis-worker.js'), 'utf8');
 const scopeSrc = fs.readFileSync(path.join(ROOT, 'public', 'rwis-scope.js'), 'utf8');
+const roadPushSrc = ['web-push.js', 'road-push-policy.js', 'road-push-store.js']
+  .map(file => fs.readFileSync(path.join(ROOT, 'cloudflare', file), 'utf8')).join('\n')
+  .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const collectionSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'weather-alert-collection.js'), 'utf8');
+const awsRefreshSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'aws-refresh.js'), 'utf8');
 const workerSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'worker.js'), 'utf8');
 
 const coreClean = coreSrc.replace("require('../public/forecast-freshness.js')", 'globalThis.biondaForecastFreshness').replace(/\nmodule\.exports\s*=\s*\{[\s\S]*?\};\s*$/, '\n');
@@ -21,8 +25,12 @@ const rwisClean = rwisSrc
   .replace(/^export\s+/gm, '')
   .replace(/^default\s+rwisWorker;\s*$/m, '');
 const rwisBlock = `// ─── 광주대구선 RWIS·CCTV (/rwis) ───\nconst { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } = (() => {\n${rwisClean}\nreturn { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch };\n})();\n`;
-const collectionBlock = scopeSrc.replace(/^export /gm, '') + '\n' + collectionSrc.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const collectionBlock = scopeSrc.replace(/^export /gm, '') + '\n' + roadPushSrc + '\n' + collectionSrc.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const awsRefreshBlock = awsRefreshSrc.replace(/^import .*;\n/gm, '');
 const workerClean = workerSrc
+  .replace("import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';", '')
+  .replace('export { AwsRefresh };', '')
+  .replace("import { RoadPushStore } from './road-push-store.js';", '')
   .replace("import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';", '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/bionda-core\.js['"];\s*/, '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/cctv-its\.js['"];\s*/, '')
@@ -33,5 +41,5 @@ const outDir = path.join(ROOT, 'dist');
 fs.mkdirSync(outDir, { recursive: true });
 const outFile = path.join(outDir, 'bionda-worker.standalone.js');
 const banner = `// Auto-generated standalone single-file Cloudflare Worker bundle\n// Build: npm run build:worker\n\n`;
-fs.writeFileSync(outFile, banner + freshnessSrc + '\n' + coreClean + '\n' + cctvClean + '\n' + rwisBlock + '\n' + collectionBlock + '\n' + workerClean, 'utf8');
+fs.writeFileSync(outFile, banner + freshnessSrc + '\n' + coreClean + '\n' + cctvClean + '\n' + rwisBlock + '\n' + collectionBlock + '\n' + awsRefreshBlock + '\n' + workerClean, 'utf8');
 console.log(`[생성 완료] ${path.relative(ROOT, outFile)} (${fs.statSync(outFile).size} bytes)`);

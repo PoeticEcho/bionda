@@ -12,7 +12,10 @@ enabled = true
 
 [vars]
 ROAD_LINE_CODE = "14"
-# 운영 병행 수집 검수 후 공통 화면을 사용할 때 ALERT_COLLECTION_READS = "1" 추가
+ALERT_COLLECTION_READS = "1"
+# VAPID 운영 키 설정 전에는 위험 전이만 기록한다.
+ROAD_WEB_PUSH = "shadow"
+ROAD_WEB_PUSH_ORIGIN = "https://bionda.pages.dev"
 
 # 비밀 키는 여기에 적지 말고 Cloudflare 대시보드(Settings > Variables and Secrets)
 # 또는 `npx wrangler secret put KMA_SERVICE_KEY`로 등록하세요:
@@ -35,6 +38,14 @@ class_name = "WeatherAlertCollection"
 tag = "alert-collection-v1"
 new_sqlite_classes = ["WeatherAlertCollection"]
 
+[[durable_objects.bindings]]
+name = "AWS_REFRESH"
+class_name = "AwsRefresh"
+
+[[migrations]]
+tag = "aws-refresh-v1"
+new_sqlite_classes = ["AwsRefresh"]
+
 # PR 미리보기의 SQLite 저장소는 미리보기별로 생성된다. 예약 수집은 운영 Cron에서 실행한다.
 [previews.vars]
 ROAD_LINE_CODE = "14"
@@ -45,3 +56,7 @@ mode = "smart"
 [[previews.durable_objects.bindings]]
 name = "WEATHER_ALERT_COLLECTION"
 class_name = "WeatherAlertCollection"
+
+[[previews.durable_objects.bindings]]
+name = "AWS_REFRESH"
+class_name = "AwsRefresh"

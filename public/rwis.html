@@ -11,6 +11,7 @@
   <meta property="og:image" content="https://bionda.pages.dev/og-image.jpg">
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 13개소 예보) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./rwis.css">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
@@ -35,6 +36,7 @@
         </a>
       </nav>
       <div class="header-actions">
+        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" aria-haspopup="dialog">위험 알림 OFF</button>
         <button id="rwisReloadBtn" type="button" class="rwis-stamp-pill" aria-live="polite" title="클릭 시 새로고침 · 5분 내 2회 이상 클릭 시 서버·엣지 캐시를 우회해 RWIS·노면·예보·CCTV 원천 자료를 즉시 강제 수신합니다">
           <span class="dot-live" aria-hidden="true"></span>
           <span id="rwisStampText">수신 중…</span>
@@ -92,7 +94,7 @@
             <ul data-alert-ended></ul>
           </div>
         </details>
-        <section class="rwis-panel" aria-label="광주대구선 도로살얼음·가시거리 노선 지도">
+        <section id="rwisMapPanel" class="rwis-panel" aria-label="광주대구선 도로살얼음·가시거리 노선 지도">
           <div class="rwis-map-toolbar">
             <div class="rwis-map-heading" title="고령지사 관할 95~176k (함양IC~옥포JC) · 서→동 기상 이동 선행지표(남원 50k~86k)는 도로관측 전구간 11개소 및 특이사항 속보에서 감시합니다">
               <h1>❄️ 고령지사 도로살얼음 상황판</h1>
@@ -246,7 +248,7 @@
       <h2 id="bulletinDetailsTitle">특이사항 속보 상세</h2>
       <form method="dialog"><button type="submit">닫기</button></form>
     </header>
-    <p id="bulletinHealthDetail"></p>
+    <p id="bulletinHealthDetail" class="rwis-detail-note"></p>
     <ul id="bulletinDetailList"></ul>
     <details id="officialWarningNotices" class="official-warning-notices">
       <summary>기상청 특보 통보 이력</summary>
@@ -287,5 +289,6 @@
 
   <script src="./vendor/hls.min.js"></script>
   <script type="module" src="./rwis.js"></script>
+  <script type="module" src="./road-push-ui.js"></script>
 </body>
 </html>

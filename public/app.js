@@ -1,7 +1,8 @@
+import { webPushCoversIce } from './road-push-ui.js';
 import { renderSharedAlerts, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
-import { matchWatchedWarningZone } from './rwis-scope.js';
+import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
 import { loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
 import { loadOverviewBundle, loadObservation, loadRoadStations, loadRoadRisk, seedOverviewCache, clearObservationsMemCache, getLastObsError, refreshObservationWithStations } from './observations.js';
@@ -466,7 +467,7 @@ function findNearestPlace(lat, lon) {
 
 function sendDesktopEscalationNotify(title, body, targetPlace) {
   try {
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (!settings.desktopNotify || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     const nObj = new Notification(title, { body, tag: 'bionda-road-risk' });
     nObj.onclick = () => {
       window.focus();
@@ -625,7 +626,11 @@ function checkRoadRiskEscalations(payload) {
           showAlertToast(item.linkedPlace, `[선행감시] ${badge}`, `${item.label} · ${prev.iceLevel}단계(${fromLbl}) → ${item.iceLevel}단계 [${toLbl}] 격상`, false);
           playAlertTone('warning');
         }
-        sendDesktopEscalationNotify(badge, `${item.label} 구간 살얼음 ${prev.iceLevel}→${item.iceLevel}단계 [${toLbl}]`, item.linkedPlace);
+        const stationId = String(item.id).replace(/^stn:/, '');
+        const sections = Object.keys(ZONE_INTEGRATION_MAP).filter(id => ZONE_INTEGRATION_MAP[id].stnIds.includes(stationId));
+        if (!item.inBranch || !webPushCoversIce(item.iceLevel, sections)) {
+          sendDesktopEscalationNotify(badge, `${item.label} 구간 살얼음 ${prev.iceLevel}→${item.iceLevel}단계 [${toLbl}]`, item.linkedPlace);
+        }
         notified = true;
       }
     }
@@ -667,9 +672,6 @@ function placeDangerScore(p) {
   return score;
 }
 
-function isExtra(p) {
-  return presets.slice(5).some(q => coord(q) === coord(p));
-}
 function isRiskPlace(p) {
   const rec = getEffectiveRecord(p);
   return (
@@ -1181,8 +1183,6 @@ export function board() {
     const allAct = getActiveActionCards(getEffectiveRecord(p));
     return allAct.length > 0 && getUnackedActionCards(p, getEffectiveRecord(p)).length === 0;
   }).length;
-  const extras = places.filter(isExtra);
-
   if ((!settings.showActionCards || !actionPlaces.length) && filter === 'action') {
     filter = 'all';
     actionStageFilter = null;
@@ -1230,7 +1230,6 @@ export function board() {
   groupBtns.push(
     mkFilterBtn(`⚠️ 위험·특보 ${riskPlaces.length}`, 'risk', 'grp-warn'),
     ...(modeledIcePlaces.length ? [mkFilterBtn(`❄ 자체 결빙 예측 ${modeledIcePlaces.length}`, 'ice-model')] : []),
-    mkFilterBtn(`남원·함양·거창 ${extras.length}`, 'extra'),
     mapJumpBtn
   );
   $('groups').replaceChildren(...groupBtns);
@@ -1289,8 +1288,6 @@ export function board() {
       ? riskPlaces
       : filter === 'ice-model'
       ? modeledIcePlaces
-      : filter === 'extra'
-      ? extras
       : [...places];
   if (settings.sortRisk) {
     visible = [...visible].sort((a, b) => placeDangerScore(b) - placeDangerScore(a));

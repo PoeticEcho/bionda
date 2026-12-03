@@ -612,7 +612,7 @@ body.rwis-page:not(.dark-mode) .rzc-source-tooltip { background: #f5faf9; color:
 .rwis-bulletin-meta {
   font-size: 11px;
   font-weight: 700;
-  color: #7ea3c7;
+  color: var(--muted);
   margin-inline-start: auto;
 }
 .rwis-bulletin-meta:empty { display: none; }
@@ -627,10 +627,31 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
   white-space: nowrap;
 }
 .rwis-bulletin-meta:not(:empty) + #bulletinDetailsBtn { margin-inline-start: 0; }
-.rwis-bulletin-dialog { padding: 16px; }
-.rwis-bulletin-dialog header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.rwis-bulletin-dialog h2 { font-size: 1.1rem; margin: 0; }
-.rwis-bulletin-dialog li { margin-block: 5px; }
+.rwis-bulletin-dialog {
+  padding: 0 14px 12px;
+  border-radius: var(--card-radius);
+  font: 400 .8125rem/1.5 var(--font-ui);
+  overscroll-behavior: contain;
+}
+.rwis-bulletin-dialog > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--card-bg);
+}
+.rwis-bulletin-dialog > header button { min-height: 44px; white-space: nowrap; }
+.rwis-bulletin-dialog h2 { font-size: 1rem; font-weight: 800; margin: 0; }
+.rwis-bulletin-dialog > p { margin: 10px 0; }
+.rwis-detail-note { color: var(--muted); font-variant-numeric: tabular-nums; }
+.rwis-bulletin-dialog > ul { margin: 0 0 10px; padding: 0; list-style: none; }
+.rwis-bulletin-dialog > ul > li { padding: 6px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.rwis-bulletin-dialog > ul > li:last-child { border-bottom: 0; }
 .rwis-bulletin-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1303,7 +1324,7 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
     filter: none !important;
     padding: 0 !important;
   }
-  body.rwis-map-big .rwis-main-col > .rwis-panel {
+  body.rwis-map-big #rwisMapPanel {
     position: fixed;
     inset: 0;
     z-index: 940;
@@ -1777,7 +1798,6 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-box {
   border-color: #c7d9d4;
 }
 body.rwis-page:not(.dark-mode) .rwis-bulletin-head h2 { color: #0b2427; }
-body.rwis-page:not(.dark-mode) .rwis-bulletin-meta { color: #45686b; }
 body.rwis-page:not(.dark-mode) .rwis-bulletin-empty {
   background: #ecfdf5;
   border-color: #6ee7b7;
@@ -1940,7 +1960,7 @@ body.rwis-page:not(.dark-mode) .rzb-btn {
 body.rwis-page:not(.dark-mode) .rzb-scale { color: #0284c7; border-color: #7dd3fc; }
 body.rwis-page:not(.dark-mode) .rzb-close { background: #ffe4e6; border-color: #f43f5e; color: #be123c; }
 @media (max-width: 1320px) {
-  body.rwis-page:not(.dark-mode).rwis-map-big .rwis-main-col > .rwis-panel,
+  body.rwis-page:not(.dark-mode).rwis-map-big #rwisMapPanel,
   body.rwis-page:not(.dark-mode).rwis-map-big .rwis-map-stage {
     background: #e4f0ee;
   }
@@ -2003,8 +2023,7 @@ body.rwis-page:not(.dark-mode) .rwis-visibility-notice {
 .rk-val, .s6-cell { font-variant-numeric: tabular-nums; }
 .rk-sub { white-space: normal; }
 .rwis-forecast-view { margin-inline-start: auto; display: flex; gap: 4px; align-items: center; font-size: 12px; }
-.rwis-forecast-view select { color: inherit; background: var(--card, #15304a); border: 1px solid currentColor; border-radius: 5px; }
-body.rwis-page:not(.dark-mode) .rwis-forecast-view select { background: #fff; }
+.rwis-forecast-view select { color: var(--ink); background: var(--card-bg); }
 .rwis-s6-matrix .s6-cell {
   background: rgb(33 91 160 / var(--pop-alpha, 0));
 }
@@ -2033,7 +2052,7 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   .rwis-s6-matrix { --s6-name-w: 96px; --s6-aws-w: 50px; --s6-sum-w: 85px; --s6-col-min: 42px; }
 }
 @media (max-width: 1320px) {
-  .rwis-wrap > .rwis-bulletin-box { margin-bottom: 8px; }
+  .rwis-wrap > :is(.rwis-bulletin-box, #rwisMapPanel) { margin-bottom: 8px; }
 }
 @media (max-width: 640px) {
   .rwis-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2055,8 +2074,7 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   .rwis-s6-matrix .s6-cell { padding-block: 1.5px; }
   .rwis-s6-matrix .s6-c1 svg { width: 17px; height: 17px; }
 }
-#rwisSourceStatusBtn { background: none; border: 0; padding: 0; line-height: inherit; cursor: pointer; }
-body.rwis-page:not(.dark-mode) #rwisSourceStatusBtn { color: #005d93; }
+#rwisSourceStatusBtn { background: none; border: 0; padding: 0; color: var(--action-text); font: inherit; font-weight: 700; }
 @media (min-width: 1321px) and (min-height: 1020px) {
   .rwis-zone-card { gap: 3px; padding-block: 6px; }
   .rzc-spark-svg { height: 24px; }

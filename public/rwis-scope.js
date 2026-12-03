@@ -1,3 +1,14 @@
+export const RWIS_SECTIONS = [
+  {"suffix": "160", "startKm": 95.0, "endKm": 97.3, "name": "함양IC–함양JC", "nearIds": [], "nearNames": []},
+  {"suffix": "170", "startKm": 97.3, "endKm": 121.1, "name": "함양JC–거창IC", "nearIds": [], "nearNames": []},
+  {"suffix": "180", "startKm": 121.1, "endKm": 131.1, "name": "거창IC–가조IC", "nearIds": [], "nearNames": []},
+  {"suffix": "190", "startKm": 131.1, "endKm": 146.4, "name": "가조IC–해인사IC", "nearIds": [], "nearNames": []},
+  {"suffix": "200", "startKm": 146.4, "endKm": 152.9, "name": "해인사IC–고령IC", "nearIds": [], "nearNames": []},
+  {"suffix": "210", "startKm": 152.9, "endKm": 165.52, "name": "고령IC–동고령IC", "nearIds": [], "nearNames": []},
+  {"suffix": "220", "startKm": 165.52, "endKm": 166.99, "name": "동고령IC–고령JC", "nearIds": ["p50", "p51", "p52"], "nearNames": ["기산2교", "기족교", "고령분기점_광주대구"]},
+  {"suffix": "230", "startKm": 166.99, "endKm": 176.0, "name": "고령JC–옥포JC", "nearIds": [], "nearNames": []}
+];
+
 // 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 13개 단기예보(/api/short-term-12) 연계 매핑
 // - stnIds: 구간 내부 실설치 관측소 (012 도로위험 FRG 폴백 및 격상 알림 스코프 엄격 유지)
 // - nearStnIds: 내부 관측소가 없는 구간(180·200·220)의 최단거리 인접 관측소 참고 시계열(노면·기온·스파크라인 표시 전용, 경보 격상 미사용)

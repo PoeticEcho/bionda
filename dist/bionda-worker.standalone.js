@@ -1347,9 +1347,14 @@ async function fetchApiHubAwsRows(key, fetchImpl) {
     throw Object.assign(new Error('기상청 AWS 연결 실패'), { code: 'UPSTREAM_UNREACHABLE' });
   }
   if (!response.ok) {
-    throw Object.assign(new Error(`기상청 AWS HTTP ${response.status}`), {
+    const error = Object.assign(new Error(`기상청 AWS HTTP ${response.status}`), {
       code: 'UPSTREAM_HTTP_ERROR', upstreamStatus: response.status
     });
+    if (response.status === 429) {
+      const retryAfter = response.headers?.get('Retry-After') || '';
+      error.retryAt = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+    }
+    throw error;
   }
   let table;
   try { table = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
@@ -1465,11 +1470,14 @@ function summarizeAwsHealth(result, now = Date.now()) {
     return Number.isFinite(row.obsTemp) && age >= 0 && age < 15 * 60000
       && row.obsTimeKst.slice(0, 10).replaceAll('-', '') === day;
   });
+  const preserved = new Set(payload?.preservedRegionIds || []);
+  const preservedRegions = rows.filter(row => preserved.has(row.id)).map(row => row.id);
   return {
-    status: rows.length === expected && !payload?.servedFromLastGood ? 'healthy' : 'degraded',
+    status: rows.length === expected && !payload?.servedFromLastGood && !preservedRegions.length ? 'healthy' : 'degraded',
     received: rows.length, expected, source: payload?.source || null,
     latest: rows.map(row => row.obsTimeKst).sort().at(-1) || null,
     servedFromLastGood: Boolean(payload?.servedFromLastGood),
+    ...(preservedRegions.length ? { preservedRegionIds: preservedRegions } : {}),
     error: payload?.sourceError?.error || payload?.error || result.reason?.message || null
   };
 }
@@ -4370,6 +4378,17 @@ async function handleRwisFetch(request, env = {}, ctx = null) {
 return { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch };
 })();
 
+const RWIS_SECTIONS = [
+  {"suffix": "160", "startKm": 95.0, "endKm": 97.3, "name": "함양IC–함양JC", "nearIds": [], "nearNames": []},
+  {"suffix": "170", "startKm": 97.3, "endKm": 121.1, "name": "함양JC–거창IC", "nearIds": [], "nearNames": []},
+  {"suffix": "180", "startKm": 121.1, "endKm": 131.1, "name": "거창IC–가조IC", "nearIds": [], "nearNames": []},
+  {"suffix": "190", "startKm": 131.1, "endKm": 146.4, "name": "가조IC–해인사IC", "nearIds": [], "nearNames": []},
+  {"suffix": "200", "startKm": 146.4, "endKm": 152.9, "name": "해인사IC–고령IC", "nearIds": [], "nearNames": []},
+  {"suffix": "210", "startKm": 152.9, "endKm": 165.52, "name": "고령IC–동고령IC", "nearIds": [], "nearNames": []},
+  {"suffix": "220", "startKm": 165.52, "endKm": 166.99, "name": "동고령IC–고령JC", "nearIds": ["p50", "p51", "p52"], "nearNames": ["기산2교", "기족교", "고령분기점_광주대구"]},
+  {"suffix": "230", "startKm": 166.99, "endKm": 176.0, "name": "고령JC–옥포JC", "nearIds": [], "nearNames": []}
+];
+
 // 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 13개 단기예보(/api/short-term-12) 연계 매핑
 // - stnIds: 구간 내부 실설치 관측소 (012 도로위험 FRG 폴백 및 격상 알림 스코프 엄격 유지)
 // - nearStnIds: 내부 관측소가 없는 구간(180·200·220)의 최단거리 인접 관측소 참고 시계열(노면·기온·스파크라인 표시 전용, 경보 격상 미사용)
@@ -4458,6 +4477,620 @@ function summarizeAlertCollector(report, nowMs = Date.now()) {
   const warningBacklogOnly = !currentIssue && report.warningHealth?.delayed === false && report.warningHealth.unresolved > 0;
   const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
   return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
+}
+
+const pushEncoder = new TextEncoder();
+
+function pushBytes(...parts) {
+  const joined = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    joined.set(part, offset);
+    offset += part.length;
+  }
+  return joined;
+}
+
+function pushDecode(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new TypeError('base64url');
+  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
+}
+
+function pushEncode(value) {
+  return btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function pushEndpoint(endpoint) {
+  if (typeof endpoint !== 'string' || endpoint.length > 2048) return null;
+  try {
+    const url = new URL(endpoint);
+    const host = url.hostname;
+    const official = host === 'fcm.googleapis.com' || host === 'updates.push.services.mozilla.com'
+      || host === 'web.push.apple.com' || /^(?:[a-z0-9-]+\.)+notify\.windows\.com$/.test(host);
+    return official && url.protocol === 'https:' && !url.port && !url.username && !url.password
+      && !url.hash && url.pathname.length > 1 ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+async function validatePushSubscription(value) {
+  const endpoint = pushEndpoint(value?.endpoint);
+  if (!endpoint) return null;
+  try {
+    const receiver = pushDecode(value.keys.p256dh);
+    const auth = pushDecode(value.keys.auth);
+    if (receiver.length !== 65 || receiver[0] !== 4 || auth.length !== 16) return null;
+    await crypto.subtle.importKey('raw', receiver, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    return { endpoint: endpoint.href, keys: { p256dh: pushEncode(receiver), auth: pushEncode(auth) } };
+  } catch {
+    return null;
+  }
+}
+
+async function pushHKDF(ikm, salt, info, bytes) {
+  const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, key, bytes * 8));
+}
+
+// RFC 8291 single-record aes128gcm with RFC 8188 framing.
+async function encryptWebPush(subscription, payload) {
+  const receiver = pushDecode(subscription.keys.p256dh);
+  const auth = pushDecode(subscription.keys.auth);
+  const data = pushEncoder.encode(JSON.stringify(payload));
+  if (data.length > 3993) throw new RangeError('push payload');
+  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const sender = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  const publicKey = await crypto.subtle.importKey('raw', receiver, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const secret = await crypto.subtle.deriveBits({ name: 'ECDH', public: publicKey }, pair.privateKey, 256);
+  const ikm = await pushHKDF(secret, auth, pushBytes(pushEncoder.encode('WebPush: info\0'), receiver, sender), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const aes = await pushHKDF(ikm, salt, pushEncoder.encode('Content-Encoding: aes128gcm\0'), 16);
+  const iv = await pushHKDF(ikm, salt, pushEncoder.encode('Content-Encoding: nonce\0'), 12);
+  const key = await crypto.subtle.importKey('raw', aes, 'AES-GCM', false, ['encrypt']);
+  const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pushBytes(data, Uint8Array.of(2))));
+  return pushBytes(salt, Uint8Array.of(0, 0, 16, 0, sender.length), sender, encrypted);
+}
+
+async function loadVapid(env) {
+  if (!env.WEB_PUSH_VAPID_PUBLIC || !env.WEB_PUSH_VAPID_PRIVATE_JWK ||
+      !/^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s]+)$/.test(env.WEB_PUSH_VAPID_SUBJECT || '')) return null;
+  try {
+    const jwk = JSON.parse(env.WEB_PUSH_VAPID_PRIVATE_JWK);
+    const publicKey = pushEncode(pushBytes(Uint8Array.of(4), pushDecode(jwk.x), pushDecode(jwk.y)));
+    if (publicKey !== env.WEB_PUSH_VAPID_PUBLIC || pushDecode(publicKey).length !== 65) return null;
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    return { key, publicKey, subject: env.WEB_PUSH_VAPID_SUBJECT };
+  } catch {
+    return null;
+  }
+}
+
+async function pushAuthorization(vapid, audience, now) {
+  const header = pushEncode(pushEncoder.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const claim = pushEncode(pushEncoder.encode(JSON.stringify({
+    aud: audience, exp: Math.floor(now / 1000) + 3600, sub: vapid.subject
+  })));
+  const unsigned = `${header}.${claim}`;
+  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, vapid.key, pushEncoder.encode(unsigned));
+  return `vapid t=${unsigned}.${pushEncode(signature)}, k=${vapid.publicKey}`;
+}
+
+async function sendWebPush(vapid, subscription, payload, now, expiresAt, topic, canTransmit = () => true) {
+  const endpoint = pushEndpoint(subscription.endpoint);
+  if (!endpoint) return { state: 'permanent_failure', code: 'invalid_endpoint' };
+  const [body, authorization] = await Promise.all([
+    encryptWebPush(subscription, payload), pushAuthorization(vapid, endpoint.origin, now)
+  ]);
+  const ttl = Math.floor((expiresAt - Date.now()) / 1000);
+  if (ttl < 1) return { state: 'expired', code: 'ttl' };
+  if (!canTransmit()) return { state: 'cancelled', code: 'state_changed' };
+  let status;
+  let retryAfter;
+  try {
+    const response = await fetch(endpoint.href, {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(5000), body,
+      headers: { Authorization: authorization, 'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream', TTL: String(ttl), Topic: topic,
+        Urgency: payload.level === 3 ? 'high' : 'normal' }
+    });
+    status = response.status;
+    retryAfter = response.headers.get('Retry-After');
+    await response.body?.cancel().catch(() => {});
+  } catch {
+    return { state: 'result_unknown', code: 'transport_unknown' };
+  }
+  if (status >= 200 && status < 300) return { state: 'accepted' };
+  if (status === 404 || status === 410) return { state: 'permanent_failure', code: 'endpoint_gone' };
+  if (status === 401 || status === 403) return { state: 'permanent_failure', code: 'push_auth' };
+  if (status === 429 || status >= 500) {
+    const retryAt = retryAfter && /^\d+$/.test(retryAfter) ? now + Number(retryAfter) * 1000 : Date.parse(retryAfter || '');
+    return { state: 'retry_wait', code: `http_${status}`, retryAt: Number.isFinite(retryAt) ? retryAt : null };
+  }
+  return { state: 'permanent_failure', code: `http_${status}` };
+}
+
+
+const ROAD_PUSH_POLICY = '012-ice-both-v1';
+const PUSH_SECTIONS = new Map(RWIS_SECTIONS.map(section => [section.suffix, section]));
+const pushMinute = 60000;
+
+// Match the shared dashboard's published-slot windows, including FSM's normal +9 min publication wait.
+const sourceWindow = { FSM: 14 * pushMinute, FRG: 12 * pushMinute };
+const PUSH_FAILURE_GAP = 15 * pushMinute;
+
+function roadPushObservation(zone, section, now) {
+  if (!Number.isInteger(zone?.level) || zone.level < 0 || zone.level > 3 ||
+      !Object.hasOwn(sourceWindow, zone.source) || !Number.isFinite(zone.slot) ||
+      !Number.isFinite(zone.receivedAt) || zone.slot > now || zone.receivedAt > now ||
+      zone.held || now - zone.slot >= sourceWindow[zone.source] ||
+      (zone.level < 2 && !zone.complete)) return null;
+  return {
+    section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,
+    expiresAt: Math.min(zone.slot + sourceWindow[zone.source], zone.receivedAt + 10 * pushMinute),
+    snapshotId: zone.snapshotId, complete: zone.complete, routeId: zone.routeId ?? '012', directionScope: 'both',
+    sourceRevision: zone.sourceRevision ?? null, quality: zone.quality ?? (zone.complete ? 'complete' : 'partial'),
+    reason: zone.reason ?? (zone.source === 'FSM' ? 'fsm_preferred' : 'fsm_both_unavailable')
+  };
+}
+
+function roadPushTransition(previous, observation, now) {
+  if (!observation || (previous && observation.slot < previous.slot)) return null;
+  if (previous && observation.slot === previous.slot) {
+    if (previous.uncertain || (previous.source === observation.source && previous.level === observation.level)) return null;
+    // No authoritative revision is published for this completed slot.
+    return { state: { ...previous, uncertain: true, lastEventId: null }, event: null };
+  }
+  const trusted = previous && !previous.uncertain && previous.source === observation.source &&
+    observation.slot - previous.slot <= PUSH_FAILURE_GAP && now - previous.receivedAt <= PUSH_FAILURE_GAP;
+  const from = previous?.level;
+  const to = observation.level;
+  const raised = to >= 2 && to > from;
+  const cleared = from >= 2 && to < 2 && observation.complete;
+  const event = trusted && (raised || cleared) && observation.expiresAt > now;
+  const episodeId = trusted && previous.episodeId && (from >= 2 || to < 2) ? previous.episodeId
+    : to >= 2 ? `${ROAD_PUSH_POLICY}-${observation.section}-${observation.slot}` : null;
+  const detail = event ? {
+    id: `${ROAD_PUSH_POLICY}-${observation.section}-${from}-${to}-${observation.source}-${observation.slot}`,
+    ...observation, from, kind: raised ? 'raised' : 'cleared', episodeId, detectedAt: now
+  } : null;
+  return {
+    state: { ...observation, episodeId: to >= 2 ? episodeId : null,
+      lastEventId: detail?.id ?? (trusted && from === to ? previous.lastEventId : null) },
+    event: detail
+  };
+}
+
+function roadPushPayload(event) {
+  if (event.kind === 'test') return {
+    v: 1, id: event.id, kind: 'test', title: '[비온다] 시험 알림',
+    body: '현재 기기의 Web Push 수신 시험입니다.'
+  };
+  const section = PUSH_SECTIONS.get(event.section);
+  const label = ['안전', '관심', '주의', '위험'];
+  const localTime = new Date(event.slot + 9 * 3600000).toISOString().slice(11, 16);
+  return {
+    v: 1, id: event.id, kind: event.kind, section: event.section, direction: 'both',
+    from: event.from, level: event.level, at: event.slot, expiresAt: event.expiresAt,
+    title: `[비온다] 도로살얼음 ${event.kind === 'cleared' ? '해제' : label[event.level] + ' 격상'}`,
+    body: `${section.name} · 양방향 | ${label[event.from]}(${event.from}) → ${label[event.level]}(${event.level}) | ${localTime} KST`
+  };
+}
+
+
+const pushDay = 86400000;
+const pushMaxInstallations = 500;
+const pushAttempts = 3;
+const pushRetention = 30 * pushDay;
+const pushDurationOptions = [8, 24, 72, null];
+const pushApiHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+const pushJson = (data, status = 200) => Response.json(data, { status, headers: pushApiHeaders });
+const pushError = (code, status) => pushJson({ ok: false, code }, status);
+const pushHash = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+
+function pushMode(env) {
+  if (env.ROAD_WEB_PUSH === 'live' && env.ALERT_COLLECTION_READS === '1' && env.ROAD_WEB_PUSH_ORIGIN) return 'live';
+  return ['shadow', 'live'].includes(env.ROAD_WEB_PUSH) ? 'shadow' : 'off';
+}
+
+async function readPushJson(request) {
+  if (request.headers.get('Content-Type')?.split(';')[0] !== 'application/json' || !request.body) throw new TypeError('JSON');
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let size = 0;
+  let text = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) return JSON.parse(text + decoder.decode());
+    size += value.length;
+    if (size > 4096) {
+      await reader.cancel();
+      throw new RangeError('JSON');
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+class RoadPushStore {
+  constructor(storage, env, getZones, transmit = sendWebPush) {
+    this.storage = storage;
+    this.sql = storage.sql;
+    this.mode = pushMode(env);
+    this.recovery = env.ROAD_WEB_PUSH_RECOVERY === '1';
+    this.env = env;
+    this.getZones = getZones;
+    this.transmit = transmit;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS road_push_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS road_push_installations (
+        credential TEXT PRIMARY KEY, endpoint_hash TEXT UNIQUE, subscription TEXT, key_id TEXT,
+        scopes TEXT, levels TEXT, recovery INTEGER NOT NULL DEFAULT 0, duration INTEGER,
+        started_at INTEGER, ends_at INTEGER, enabled INTEGER NOT NULL DEFAULT 0,
+        changed_at INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, last_test INTEGER, last_write INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS road_push_active ON road_push_installations(enabled, ends_at);
+      CREATE TABLE IF NOT EXISTS road_push_baseline (section TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS road_push_events (
+        id TEXT PRIMARY KEY, section TEXT, episode TEXT, kind TEXT NOT NULL, source_at INTEGER,
+        detected_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS road_push_event_time ON road_push_events(detected_at);
+      CREATE INDEX IF NOT EXISTS road_push_event_episode ON road_push_events(episode, kind);
+      CREATE TABLE IF NOT EXISTS road_push_deliveries (
+        credential TEXT NOT NULL, event TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, checked_at INTEGER, requested_at INTEGER,
+        lease TEXT, lease_until INTEGER, code TEXT, PRIMARY KEY(credential, event)
+      );
+      CREATE INDEX IF NOT EXISTS road_push_due ON road_push_deliveries(next_at) WHERE state IN ('pending','retry_wait');
+      CREATE INDEX IF NOT EXISTS road_push_delivery_event ON road_push_deliveries(event);
+      CREATE TABLE IF NOT EXISTS road_push_limits (bucket TEXT PRIMARY KEY, resets_at INTEGER NOT NULL, count INTEGER NOT NULL);
+    `);
+  }
+
+  row(query, ...params) {
+    return [...this.sql.exec(query, ...params)][0];
+  }
+
+  syncMode(now) {
+    const values = [this.mode, this.env.WEB_PUSH_VAPID_PUBLIC || '', this.recovery];
+    const mark = JSON.stringify(values);
+    if (this.row("SELECT value FROM road_push_meta WHERE key = 'mode'")?.value === mark) return;
+    this.sql.exec("INSERT INTO road_push_meta VALUES ('mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", mark);
+    this.sql.exec('DELETE FROM road_push_baseline');
+    this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'mode_change'
+      WHERE state IN ('pending','retry_wait')`, now);
+  }
+
+  observe(now, zones) {
+    this.syncMode(now);
+    if (this.mode === 'off') return;
+    for (const [section, zone] of Object.entries(zones)) {
+      if (!PUSH_SECTIONS.has(section)) continue;
+      const observation = roadPushObservation(zone, section, now);
+      if (!observation) continue;
+      const previous = this.row('SELECT data FROM road_push_baseline WHERE section = ?', section);
+      const result = roadPushTransition(previous ? JSON.parse(previous.data) : null, observation, now);
+      if (!result) continue;
+      this.sql.exec(`INSERT INTO road_push_baseline VALUES (?, ?) ON CONFLICT(section) DO UPDATE SET data = excluded.data`,
+        section, JSON.stringify(result.state));
+      const event = result.event;
+      if (!event || (event.kind === 'cleared' && !this.recovery)) continue;
+      this.recordEvent(event);
+      if (this.mode !== 'live') continue;
+      const audience = event.kind === 'raised'
+        ? 'EXISTS (SELECT 1 FROM json_each(i.levels) WHERE value = ?)'
+        : `i.recovery = 1 AND EXISTS (SELECT 1 FROM road_push_deliveries d JOIN road_push_events e ON e.id = d.event
+            WHERE d.credential = i.credential AND d.revision = i.revision AND d.state = 'accepted'
+            AND e.episode = ? AND e.kind = 'raised')`;
+      this.sql.exec(`INSERT OR IGNORE INTO road_push_deliveries(credential,event,revision,state,next_at)
+        SELECT i.credential, ?, i.revision, 'pending', ? FROM road_push_installations i
+        WHERE i.enabled = 1 AND i.subscription IS NOT NULL AND i.key_id = ?
+          AND i.started_at <= ? AND (i.ends_at IS NULL OR i.ends_at > ?)
+          AND EXISTS (SELECT 1 FROM json_each(i.scopes) WHERE value = ?) AND ${audience}`,
+      event.id, now, this.env.WEB_PUSH_VAPID_PUBLIC || '', event.slot, now, section,
+      event.kind === 'raised' ? event.level : event.episodeId);
+    }
+  }
+
+  attachEventIds(zones) {
+    if (this.mode !== 'live') return;
+    for (const row of this.sql.exec('SELECT section, data FROM road_push_baseline')) {
+      const zone = zones[row.section];
+      const state = JSON.parse(row.data);
+      if (zone?.level >= 2 && zone.level === state.level && zone.source === state.source && state.lastEventId) {
+        zone.eventId = state.lastEventId;
+      }
+    }
+  }
+
+  currentEvent(section, id) {
+    const row = this.row('SELECT data FROM road_push_baseline WHERE section = ?', section);
+    return row ? JSON.parse(row.data).lastEventId === id : false;
+  }
+
+  recordEvent(event) {
+    this.sql.exec('INSERT OR IGNORE INTO road_push_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      event.id, event.section ?? null, event.episodeId ?? null, event.kind,
+      event.slot ?? null, event.detectedAt, event.expiresAt, JSON.stringify(event));
+  }
+
+  installation(credential) {
+    return this.row('SELECT * FROM road_push_installations WHERE credential = ?', credential);
+  }
+
+  preferences(row, now, vapid) {
+    const connected = Boolean(row.subscription && vapid && row.key_id === vapid.publicKey);
+    const expired = row.ends_at !== null && row.ends_at <= now;
+    return {
+      enabled: Boolean(row.enabled && connected && this.mode === 'live' && !expired),
+      stored: Boolean(row.subscription), connected, expired, endpointProof: connected ? row.endpoint_hash : null,
+      scopes: row.scopes ? JSON.parse(row.scopes) : [...PUSH_SECTIONS.keys()],
+      levels: row.levels ? JSON.parse(row.levels) : [2, 3],
+      recovery: this.recovery && Boolean(row.recovery), duration: row.scopes ? row.duration : 8,
+      startedAt: row.started_at, endsAt: row.ends_at, revision: row.revision
+    };
+  }
+
+  rate(bucket, now, limit, interval) {
+    const row = this.row('SELECT count, resets_at FROM road_push_limits WHERE bucket = ?', bucket);
+    if (row?.resets_at > now && row.count >= limit) return false;
+    this.sql.exec(`INSERT INTO road_push_limits VALUES (?, ?, 1) ON CONFLICT(bucket) DO UPDATE SET
+      count = CASE WHEN resets_at <= ? THEN 1 ELSE count + 1 END,
+      resets_at = CASE WHEN resets_at <= ? THEN excluded.resets_at ELSE resets_at END`, bucket, now + interval, now, now);
+    return true;
+  }
+
+  async route(request, clientIp) {
+    const { pathname } = new URL(request.url);
+    const method = request.method;
+    const now = Date.now();
+    const vapid = await loadVapid(this.env);
+    const live = this.mode === 'live' && Boolean(vapid);
+    if (pathname === '/push/config' && method === 'GET') return pushJson({
+      ok: true, available: live, vapidPublicKey: live ? vapid.publicKey : null, recovery: this.recovery,
+      sections: [...PUSH_SECTIONS.values()].map(({ suffix, name }) => ({ id: suffix, name }))
+    });
+    if (pathname === '/push/installations' && method === 'POST') {
+      if (!live) return pushError('PUSH_UNAVAILABLE', 503);
+      const token = crypto.randomUUID() + '.' + crypto.randomUUID();
+      const [credential, bucket] = await Promise.all([pushHash(token), pushHash('register:' + clientIp)]);
+      return this.storage.transactionSync(() => {
+        if (!this.rate(bucket, now, 10, 3600000)) return pushError('RATE_LIMITED', 429);
+        if (this.row('SELECT COUNT(*) AS count FROM road_push_installations').count >= pushMaxInstallations) {
+          return pushError('CAPACITY', 503);
+        }
+        this.sql.exec('INSERT INTO road_push_installations(credential, changed_at) VALUES (?, ?)', credential, now);
+        return pushJson({ ok: true, token }, 201);
+      });
+    }
+
+    const token = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9-]{36}\.[a-f0-9-]{36})$/)?.[1];
+    if (!token) return pushError('INSTALLATION_REQUIRED', 401);
+    const credential = await pushHash(token);
+    const row = this.installation(credential);
+    if (!row) return pushError('INSTALLATION_REQUIRED', 401);
+    if (pathname === '/push/preferences' && method === 'GET') {
+      const active = Object.entries(this.getZones(now)).filter(([section, zone]) =>
+        (JSON.parse(row.scopes || 'null') || [...PUSH_SECTIONS.keys()]).includes(section) && zone.level >= 2);
+      return pushJson({ ok: true, preferences: this.preferences(row, now, vapid),
+        current: active.map(([section, zone]) => ({ section, level: zone.level, slot: zone.slot, held: zone.held })) });
+    }
+    if (pathname === '/push/history' && method === 'GET') {
+      const events = [...this.sql.exec(`SELECT e.data, d.state, d.code, d.attempts, d.checked_at
+        FROM road_push_deliveries d JOIN road_push_events e ON e.id = d.event
+        WHERE d.credential = ? ORDER BY e.detected_at DESC LIMIT 25`, credential)];
+      return pushJson({ ok: true, events: events.map(({ data, ...delivery }) => ({ ...JSON.parse(data), ...delivery })) });
+    }
+    if (pathname === '/push/preferences' && method === 'PUT') {
+      if (!live) return pushError('PUSH_UNAVAILABLE', 503);
+      return this.savePreferences(request, credential, now, vapid);
+    }
+    if (pathname === '/push/subscription' && method === 'DELETE') {
+      const remove = new URL(request.url).searchParams.get('remove') === '1';
+      return this.storage.transactionSync(() => {
+        if (remove) {
+          this.sql.exec('DELETE FROM road_push_deliveries WHERE credential = ?', credential);
+          this.sql.exec('DELETE FROM road_push_installations WHERE credential = ?', credential);
+        } else {
+          this.sql.exec(`UPDATE road_push_installations SET enabled = 0, revision = revision + 1,
+            changed_at = ? WHERE credential = ? AND enabled = 1`, now, credential);
+          this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'paused'
+            WHERE credential = ? AND state IN ('pending','retry_wait')`, now, credential);
+        }
+        return pushJson({ ok: true });
+      });
+    }
+    if (pathname === '/push/test' && method === 'POST') {
+      if (!live) return pushError('PUSH_UNAVAILABLE', 503);
+      return this.testDelivery(credential, now, vapid);
+    }
+    return pushError('NOT_FOUND', 404);
+  }
+
+  async savePreferences(request, credential, now, vapid) {
+    let input;
+    try { input = await readPushJson(request); } catch { return pushError('INVALID_SETTINGS', 400); }
+    const scopes = Array.isArray(input?.scopes) ? [...new Set(input.scopes)].sort() : [];
+    const levels = Array.isArray(input?.levels) ? [...new Set(input.levels)].sort() : [];
+    const duration = input?.duration;
+    if (!scopes.length || !scopes.every(scope => PUSH_SECTIONS.has(scope)) ||
+        !levels.length || !levels.every(level => level === 2 || level === 3) ||
+        !pushDurationOptions.includes(duration) || typeof input.recovery !== 'boolean' ||
+        (input.recovery && !this.recovery) || !Number.isSafeInteger(input.revision)) return pushError('INVALID_SETTINGS', 400);
+    const subscription = await validatePushSubscription(input.subscription);
+    if (!subscription) return pushError('INVALID_SUBSCRIPTION', 400);
+    const endpointHash = await pushHash(subscription.endpoint);
+    return this.storage.transactionSync(() => {
+      const old = this.installation(credential);
+      if (!old || old.revision !== input.revision) return pushError('SETTINGS_CHANGED', 409);
+      if (old.last_write && now - old.last_write < 3000) return pushError('RATE_LIMITED', 429);
+      const owner = this.row('SELECT credential FROM road_push_installations WHERE endpoint_hash = ?', endpointHash);
+      if (owner && owner.credential !== credential) return pushError('SUBSCRIPTION_ALREADY_REGISTERED', 409);
+      const endsAt = duration === null ? null : now + duration * 3600000;
+      this.sql.exec(`UPDATE road_push_installations SET endpoint_hash = ?, subscription = ?, key_id = ?, scopes = ?, levels = ?,
+        recovery = ?, duration = ?, started_at = ?, ends_at = ?, enabled = 1, changed_at = ?,
+        revision = revision + 1, last_write = ? WHERE credential = ?`,
+      endpointHash, JSON.stringify(subscription), vapid.publicKey, JSON.stringify(scopes), JSON.stringify(levels),
+      Number(input.recovery), duration, now, endsAt, now, now, credential);
+      this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'settings_changed'
+        WHERE credential = ? AND state IN ('pending','retry_wait')`, now, credential);
+      return pushJson({ ok: true, preferences: this.preferences(this.installation(credential), now, vapid) });
+    });
+  }
+
+  async testDelivery(credential, now, vapid) {
+    const event = this.storage.transactionSync(() => {
+      this.syncMode(now);
+      const row = this.installation(credential);
+      if (!row || !this.preferences(row, now, vapid).enabled) return null;
+      if (row.last_test && now - row.last_test < 60000) return false;
+      this.sql.exec('UPDATE road_push_installations SET last_test = ? WHERE credential = ?', now, credential);
+      const record = { id: crypto.randomUUID(), kind: 'test', detectedAt: now, expiresAt: now + 60000 };
+      this.recordEvent(record);
+      this.sql.exec("INSERT INTO road_push_deliveries(credential,event,revision,state,next_at) VALUES (?, ?, ?, 'pending', ?)",
+        credential, record.id, row.revision, now);
+      return record;
+    });
+    if (event === null) return pushError('SUBSCRIPTION_INACTIVE', 409);
+    if (!event) return pushError('RATE_LIMITED', 429);
+    await this.deliver(credential, event.id, vapid);
+    const result = this.row('SELECT state, code FROM road_push_deliveries WHERE credential = ? AND event = ?', credential, event.id);
+    return pushJson({ ok: true, state: result?.state || 'cancelled', code: result?.code || null }, 202);
+  }
+
+  claimDelivery(credential, id, now, vapid) {
+    return this.storage.transactionSync(() => {
+      const row = this.row(`SELECT d.state, d.next_at, d.revision AS delivery_revision, d.attempts, e.data, i.*
+        FROM road_push_deliveries d JOIN road_push_installations i USING(credential)
+        JOIN road_push_events e ON e.id = d.event WHERE d.credential = ? AND e.id = ?`, credential, id);
+      if (!row || !['pending', 'retry_wait'].includes(row.state) || row.next_at > now) return null;
+      const event = JSON.parse(row.data);
+      const disabled = !this.preferences(row, now, vapid).enabled || row.revision !== row.delivery_revision;
+      const observation = event.kind === 'test' ? null : roadPushObservation(this.getZones(now)[event.section], event.section, now);
+      const obsolete = event.kind !== 'test' && (!this.currentEvent(event.section, id) ||
+        (observation && (observation.level !== event.level || observation.source !== event.source || observation.slot < event.slot)));
+      if (disabled || obsolete || event.expiresAt <= now) {
+        this.sql.exec('UPDATE road_push_deliveries SET state = ?, checked_at = ?, code = ? WHERE credential = ? AND event = ?',
+          disabled || obsolete ? 'cancelled' : 'expired', now, disabled ? 'subscription_changed' : obsolete ? 'superseded' : 'ttl', credential, id);
+        return null;
+      }
+      if (event.kind !== 'test' && !observation) return null;
+      const lease = crypto.randomUUID();
+      this.sql.exec(`UPDATE road_push_deliveries SET state = 'sending', attempts = attempts + 1, lease = ?, lease_until = ?
+        WHERE credential = ? AND event = ?`, lease, now + 20000, credential, id);
+      return { lease, event, row, expiresAt: Math.min(event.expiresAt, observation?.expiresAt ?? Infinity) };
+    });
+  }
+
+  async deliver(credential, id, vapid) {
+    const now = Date.now();
+    const claim = this.claimDelivery(credential, id, now, vapid);
+    if (!claim) return;
+    const { lease, event, row, expiresAt } = claim;
+    let result;
+    try {
+      const canTransmit = () => {
+        const current = this.installation(credential);
+        const time = Date.now();
+        if (!current || current.revision !== row.revision || !this.preferences(current, time, vapid).enabled) return false;
+        if (event.kind !== 'test') {
+          const obs = roadPushObservation(this.getZones(time)[event.section], event.section, time);
+          if (!this.currentEvent(event.section, id) || obs?.level !== event.level ||
+              obs.source !== event.source || obs.slot < event.slot) return false;
+        }
+        this.sql.exec('UPDATE road_push_deliveries SET requested_at = COALESCE(requested_at, ?) WHERE credential = ? AND event = ? AND lease = ?',
+          time, credential, id, lease);
+        return true;
+      };
+      result = await this.transmit(vapid, JSON.parse(row.subscription), roadPushPayload(event), now, expiresAt,
+        (await pushHash(id)).slice(0, 32), canTransmit);
+    } catch {
+      result = { state: 'permanent_failure', code: 'push_configuration' };
+    }
+    const checkedAt = Date.now();
+    this.storage.transactionSync(() => {
+      const existing = this.row('SELECT lease FROM road_push_deliveries WHERE credential = ? AND event = ?', credential, id);
+      if (existing?.lease !== lease) return;
+      const { code = null } = result;
+      let state = result.state;
+      const nextAt = Math.max(result.retryAt || 0, checkedAt + 15000 * 2 ** row.attempts + Math.floor(Math.random() * 5000));
+      if (state === 'retry_wait' && (row.attempts + 1 >= pushAttempts || event.kind === 'test')) state = 'permanent_failure';
+      if (state === 'retry_wait' && nextAt >= expiresAt) state = 'expired';
+      this.sql.exec(`UPDATE road_push_deliveries SET state = ?, code = ?, next_at = ?, checked_at = ?,
+        lease = NULL, lease_until = NULL WHERE credential = ? AND event = ?`, state, code, nextAt, checkedAt, credential, id);
+      if (code === 'endpoint_gone') {
+        this.sql.exec(`UPDATE road_push_installations SET enabled = 0, subscription = NULL, endpoint_hash = NULL,
+          changed_at = ?, revision = revision + 1 WHERE credential = ? AND revision = ?`,
+        checkedAt, credential, row.revision);
+      }
+    });
+  }
+
+  async tick(now) {
+    this.storage.transactionSync(() => {
+      this.observe(now, this.mode === 'off' ? {} : this.getZones(now));
+      this.sql.exec(`UPDATE road_push_deliveries SET state = 'result_unknown', code = 'interrupted',
+        checked_at = ?, lease = NULL, lease_until = NULL WHERE state = 'sending' AND lease_until <= ?`, now, now);
+      this.sql.exec(`UPDATE road_push_deliveries SET state = 'expired', code = 'ttl', checked_at = ?
+        WHERE state IN ('pending','retry_wait') AND EXISTS
+        (SELECT 1 FROM road_push_events e WHERE e.id = event AND e.expires_at <= ?)`, now, now);
+      if (!this.rate('daily-maintenance', now, 1, pushDay)) return;
+      this.sql.exec('DELETE FROM road_push_limits WHERE resets_at <= ?', now);
+      this.sql.exec('DELETE FROM road_push_deliveries WHERE event IN (SELECT id FROM road_push_events WHERE detected_at < ?)', now - pushRetention);
+      this.sql.exec('DELETE FROM road_push_events WHERE detected_at < ?', now - pushRetention);
+      this.sql.exec(`DELETE FROM road_push_installations WHERE (subscription IS NULL AND changed_at < ?)
+        OR (enabled = 0 AND changed_at < ?) OR ends_at < ?`, now - pushDay, now - pushRetention, now - pushRetention);
+    });
+    if (this.mode !== 'live') return;
+    const vapid = await loadVapid(this.env);
+    if (!vapid) return;
+    const requested = Number(this.env.ROAD_WEB_PUSH_BATCH || 30);
+    const batchSize = Number.isInteger(requested) ? Math.max(1, Math.min(requested, 100)) : 30;
+    const due = [...this.sql.exec(`SELECT d.credential, d.event FROM road_push_deliveries d JOIN road_push_events e ON e.id = d.event
+      WHERE d.state IN ('pending','retry_wait') AND d.next_at <= ? AND e.expires_at > ?
+      ORDER BY json_extract(e.data,'$.level') DESC, e.detected_at, d.event LIMIT ?`, now, now, batchSize)];
+    for (let start = 0; start < due.length; start += 10) {
+      await Promise.all(due.slice(start, start + 10).map(row => this.deliver(row.credential, row.event, vapid)));
+    }
+  }
+
+  status(now) {
+    const p95 = (query) => {
+      const delay = [...this.sql.exec(query, now - pushDay)];
+      return delay[0]?.ms ?? null;
+    };
+    const latencies = {
+      publicationToReceiptMs: p95(`WITH delays AS (
+          SELECT json_extract(data,'$.receivedAt') - source_at AS ms FROM road_push_events
+          WHERE source_at IS NOT NULL AND detected_at >= ?
+        ) SELECT ms FROM delays ORDER BY ms LIMIT 1 OFFSET (SELECT MAX(0, CAST((COUNT(*) * 95 + 99) / 100 AS INT) - 1) FROM delays)`),
+      receiptToDetectionMs: p95(`WITH delays AS (
+          SELECT detected_at - json_extract(data,'$.receivedAt') AS ms FROM road_push_events
+          WHERE source_at IS NOT NULL AND detected_at >= ?
+        ) SELECT ms FROM delays ORDER BY ms LIMIT 1 OFFSET (SELECT MAX(0, CAST((COUNT(*) * 95 + 99) / 100 AS INT) - 1) FROM delays)`),
+      detectionToRequestMs: p95(`WITH delays AS (
+          SELECT requested_at - detected_at AS ms FROM road_push_deliveries d
+          JOIN road_push_events e ON e.id = d.event WHERE e.source_at IS NOT NULL AND e.detected_at >= ? AND requested_at IS NOT NULL
+        ) SELECT ms FROM delays ORDER BY ms LIMIT 1 OFFSET (SELECT MAX(0, CAST((COUNT(*) * 95 + 99) / 100 AS INT) - 1) FROM delays)`),
+      requestToAcceptanceMs: p95(`WITH delays AS (
+          SELECT checked_at - requested_at AS ms FROM road_push_deliveries
+          WHERE checked_at >= ? AND requested_at IS NOT NULL AND state = 'accepted'
+        ) SELECT ms FROM delays ORDER BY ms LIMIT 1 OFFSET (SELECT MAX(0, CAST((COUNT(*) * 95 + 99) / 100 AS INT) - 1) FROM delays)`)
+    };
+    return {
+      latencies,
+      mode: this.mode, policyVersion: ROAD_PUSH_POLICY, retentionDays: pushRetention / pushDay,
+      active: this.row(`SELECT COUNT(*) AS count FROM road_push_installations
+        WHERE enabled = 1 AND key_id = ? AND (ends_at IS NULL OR ends_at > ?)`, this.env.WEB_PUSH_VAPID_PUBLIC || '', now).count,
+      events: [...this.sql.exec(`SELECT kind, json_extract(data,'$.level') AS level, COUNT(*) AS count
+        FROM road_push_events WHERE detected_at >= ? GROUP BY kind, level`, now - pushDay)],
+      deliveries: [...this.sql.exec(`SELECT state, code, COUNT(*) AS count FROM road_push_deliveries
+        JOIN road_push_events ON road_push_events.id = road_push_deliveries.event
+        WHERE detected_at >= ? OR state IN ('pending','retry_wait','sending') GROUP BY state, code`, now - pushDay)],
+      overdueSending: this.row("SELECT COUNT(*) AS count FROM road_push_deliveries WHERE state = 'sending' AND lease_until <= ?", now).count
+    };
+  }
 }
 
 
@@ -4630,7 +5263,16 @@ function alertDashboard(heads, now) {
     const analysis = select('frg', zone);
     const frg = east || south ? null : analysis;
     const state = describeZone(frg ? 'frg' : 'fsm', zone, east, south, frg);
-    return [zone, state.level === null ? state : { ...state, frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
+    if (state.level === null) return [zone, state];
+    const controlling = [east, south, frg].filter(row => row?.level === state.level && row.slot === state.slot);
+    const receivedAt = Math.max(...controlling.map(row => row.checkedAt));
+    const complete = frg ? Boolean(frg.current && frg.complete)
+      : Boolean(east?.current && south?.current && east.complete && south.complete);
+    const reason = frg ? 'fsm_both_unavailable' : 'fsm_preferred';
+    return [zone, { ...state, complete, receivedAt, routeId: '012', directionScope: 'both',
+      quality: state.held ? 'held' : complete ? 'complete' : 'partial', reason, sourceRevision: null,
+      snapshotId: `${state.source}:${zone}:${state.slot}`, policyVersion: ROAD_PUSH_POLICY,
+      frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
   }));
   const visibilityZones = Object.fromEntries(ZONES.map(([zone]) => {
     const east = select('vir', zone, 'E');
@@ -4886,7 +5528,17 @@ class AlertCollection {
         if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt);
       }
       this.saveHead(source, head);
+      if (snapshot && currentAttempt && (source === 'fsm' || source === 'frg') &&
+          this.roadPush && this.roadPush.mode !== 'off') {
+        this.roadPush.observe(checkedAt, this.dashboardHeads(checkedAt).zones);
+      }
     });
+  }
+
+  dashboardHeads(now) {
+    const heads = Object.fromEntries(Object.keys(SCHEDULE).filter(source => source !== 'vir' || this.sources.vir)
+      .map(source => [source, this.head(source)]));
+    return alertDashboard(heads, now);
   }
 
   async collectWarningNotices(now) {
@@ -4942,6 +5594,7 @@ class AlertCollection {
         this.collectWarningNotices(now)
       ]);
       this.auditStoredFsm(now);
+      await this.roadPush?.tick(Date.now());
       if (results.some(result => result.status === 'rejected')) throw new Error('재난경보 수집 저장 실패');
       this.sql.exec("INSERT INTO alert_heads VALUES ('scheduler', ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data",
         JSON.stringify({ lastRunAt: Math.max(now, this.head('scheduler').lastRunAt || 0) }));
@@ -4964,14 +5617,14 @@ class AlertCollection {
     }
     if (url.pathname === '/dashboard') {
       const now = Date.now();
-      const heads = Object.fromEntries(Object.keys(SCHEDULE).filter(source => source !== 'vir' || this.sources.vir)
-        .map(source => [source, this.head(source)]));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       const ended = [...this.sql.exec(`SELECT id, source, slot, recorded_at, data FROM alert_history
         WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
           OR (kind = 'reduced' AND json_extract(data, '$.previous.level') >= 2 AND json_extract(data, '$.value.level') <= 1))
         ORDER BY id DESC LIMIT 100`, now - 24 * 60 * MINUTE)].map(row => ({ ...row, data: JSON.parse(row.data) }));
-      const report = { ok: true, ...alertDashboard(heads, now), ended, cursor: latest.id ?? 0 };
+      const dashboard = this.dashboardHeads(now);
+      this.roadPush?.attachEventIds(dashboard.zones);
+      const report = { ok: true, ...dashboard, ended, cursor: latest.id ?? 0 };
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       const etag = `"${version}"`;
@@ -5018,6 +5671,171 @@ class AlertCollection {
       return Response.json({ ok: true, items, cursor: items.at(-1)?.id ?? after, hasMore: records.length > limit });
     }
     return new Response(null, { status: 404 });
+  }
+}
+
+
+export const AWS_REFRESH_NAME = 'kma-aws-r13';
+const AWS_REFRESH_MS = 120000;
+const AWS_RETRY_MS = 30000;
+const AWS_OBSERVATION_MAX_AGE_MS = 15 * 60000;
+const AWS_LEASE_MS = 16000;
+const AWS_WAIT_MS = 14000;
+const dayInKst = now => new Date(now + 9 * 3600000).toISOString().slice(0, 10);
+
+export function freshAwsSnapshot(payload, now = Date.now()) {
+  if (!Array.isArray(payload?.regions)) return null;
+  const day = dayInKst(now);
+  const regions = payload.regions.map(row => {
+    const age = now - Date.parse(row.obsTimeKst);
+    if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < AWS_OBSERVATION_MAX_AGE_MS) return row;
+    return { ...row, obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
+  });
+  const fresh = { ...payload, regions };
+  if (fresh.preservedRegionIds) {
+    const observed = new Set(regions.filter(row => row.obsTimeKst).map(row => row.id));
+    fresh.preservedRegionIds = fresh.preservedRegionIds.filter(id => observed.has(id));
+  }
+  return fresh;
+}
+
+const hasAwsData = payload => payload?.regions.some(row => row.obsTimeKst);
+const noAwsData = { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' };
+
+function promoteAwsRegions(current, previous, now) {
+  if (!hasAwsData(current)) return null;
+  const previousByRegion = new Map((previous?.regions || []).filter(row => row.obsTimeKst).map(row => [row.id, row]));
+  const preservedRegionIds = [];
+  let received = 0;
+  const regions = current.regions.map(row => {
+    const prior = previousByRegion.get(row.id);
+    if (prior && prior.obsStnId === row.obsStnId && (!row.obsTimeKst || Date.parse(row.obsTimeKst) < Date.parse(prior.obsTimeKst))) {
+      preservedRegionIds.push(row.id);
+      return prior;
+    }
+    if (row.obsTimeKst) received++;
+    return row;
+  });
+  return received ? {
+    ...current, regions, refreshedAt: new Date(now).toISOString(),
+    ...(preservedRegionIds.length ? { preservedRegionIds } : {})
+  } : null;
+}
+
+function awsResponse(payload, status = 200, ttl = 0) {
+  return Response.json(payload, { status, headers: {
+    'Cache-Control': ttl > 0 ? `public, max-age=0, s-maxage=${ttl}` : 'no-store'
+  } });
+}
+
+export class AwsRefresh {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.storage = ctx.storage;
+    this.sql = ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS aws_refresh (id INTEGER PRIMARY KEY, state TEXT NOT NULL)');
+  }
+
+  read() {
+    const [row] = this.sql.exec('SELECT state FROM aws_refresh WHERE id = 1');
+    return row ? JSON.parse(row.state) : {};
+  }
+
+  save(state) {
+    this.sql.exec('INSERT INTO aws_refresh VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET state = excluded.state',
+      JSON.stringify(state));
+  }
+
+  claim(now) {
+    return this.storage.transactionSync(() => {
+      const head = this.read();
+      const day = dayInKst(now);
+      if (head.leaseUntil > now || head.retryAt > now || (head.day === day && head.nextRefreshAt > now)) return { head };
+      const token = crypto.randomUUID();
+      this.save({ ...head, token, day, leaseUntil: now + AWS_LEASE_MS });
+      return { token };
+    });
+  }
+
+  async refresh(token, startedAt) {
+    let data;
+    let error;
+    let retryAt = null;
+    try {
+      data = await fetchAwsRegions(getServiceKey(this.env), {
+        force: true, now: startedAt, getCached: () => null, setCached: () => {}
+      });
+    } catch (failure) {
+      error = {
+        code: failure.code || 'AWS_UNAVAILABLE',
+        error: failure.code ? failure.message : 'AWS 관측을 수신할 수 없습니다.',
+        upstreamStatus: failure.upstreamStatus ?? null
+      };
+      if (failure.upstreamStatus === 429) {
+        retryAt = Math.max(startedAt + AWS_REFRESH_MS, Number.isFinite(failure.retryAt) ? failure.retryAt : 0);
+      }
+    }
+    const now = Date.now();
+    this.storage.transactionSync(() => {
+      const head = this.read();
+      if (head.token !== token) return;
+      const current = freshAwsSnapshot(data, now);
+      const previous = freshAwsSnapshot(head.snapshot, now);
+      const promoted = promoteAwsRegions(current, previous, now);
+      const sourceError = promoted ? null : error || (hasAwsData(current)
+        ? { code: 'AWS_OLDER_OBSERVATIONS', error: '기상청 AWS에서 직전보다 오래된 관측 수신' } : noAwsData);
+      this.save({
+        day: head.day,
+        snapshot: promoted || previous,
+        empty: !error && !hasAwsData(current) ? current : null,
+        sourceError,
+        retryAt,
+        nextRefreshAt: promoted ? startedAt + AWS_REFRESH_MS : now + AWS_RETRY_MS
+      });
+    });
+  }
+
+  respond(head, now, refreshing = false) {
+    const snapshot = freshAwsSnapshot(head.snapshot, now);
+    if (hasAwsData(snapshot)) {
+      if (refreshing || head.sourceError) {
+        return awsResponse({ ...snapshot, servedFromLastGood: true,
+          ...(refreshing ? { refreshing } : { sourceError: head.sourceError }) });
+      }
+      const midnight = Date.parse(`${dayInKst(now)}T00:00:00+09:00`) + 24 * 3600000;
+      const expires = Math.min(head.nextRefreshAt, midnight, ...snapshot.regions.filter(row => row.obsTimeKst)
+        .map(row => Date.parse(row.obsTimeKst) + AWS_OBSERVATION_MAX_AGE_MS));
+      const ttl = Math.min(90, Math.floor((expires - now) / 1000));
+      return awsResponse(snapshot, 200, ttl);
+    }
+    if (head.empty?.regions) return awsResponse(head.empty);
+    return awsResponse({ ok: false, ...(head.sourceError || noAwsData) }, 502);
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || url.pathname !== '/snapshot') return new Response(null, { status: 404 });
+    if (!getServiceKey(this.env)) return awsResponse({ ok: false, code: 'KEY_MISSING' }, 503);
+    const waitForRefresh = url.searchParams.get('wait') === '1';
+    const deadline = Date.now() + AWS_WAIT_MS;
+    let interval = 100;
+    while (true) {
+      const now = Date.now();
+      const { token, head } = this.claim(now);
+      if (token) {
+        const task = this.refresh(token, now);
+        this.ctx.waitUntil(task);
+        await task;
+        return this.respond(this.read(), Date.now());
+      }
+      if (!(head.leaseUntil > now)) return this.respond(head, now);
+      if (!waitForRefresh && hasAwsData(freshAwsSnapshot(head.snapshot, now))) return this.respond(head, now, true);
+      if (now >= deadline) return awsResponse({ ok: false, code: 'AWS_REFRESH_PENDING', error: 'AWS 공통 갱신 중' }, 503);
+      // Each waiting request owns its timer. A different request can finish or take over the durable lease.
+      await new Promise(resolve => setTimeout(resolve, Math.min(interval, deadline - now)));
+      interval = Math.min(750, interval * 2);
+    }
   }
 }
 
@@ -5842,10 +6660,14 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
     || requestUrl.searchParams.get('refresh') === '1'
     || requestUrl.searchParams.get('hard') === '1';
-  const awsCacheReq = new Request('https://bionda-edge-cache.internal/api/short-term-12?view=aws', { method: 'GET' });
+  const awsCachePath = '/api/short-term-12?view=aws';
+  const awsCacheReq = new Request(`https://bionda-edge-cache.internal${awsCachePath}${env.AWS_REFRESH ? '&shared=1' : ''}`);
   if (!bypassAwsEdge) {
     const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
     if (awsEdgeHit) return awsEdgeHit;
+  }
+  if (env.AWS_REFRESH) {
+    return serveSharedAwsObservations(request, env, ctx, awsCacheReq, bypassAwsEdge);
   }
   let data;
   let sourceError;
@@ -5862,25 +6684,17 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   }
   if (data?.regions.some(row => row.obsTimeKst)) {
     const res = jsonResponse(request, env, 200, data, { 'Cache-Control': 'public, max-age=0, s-maxage=90' });
-    putEdgeCache(ctx, awsCacheReq, res);
+    if (request.method !== 'HEAD') putEdgeCache(ctx, awsCacheReq, res);
     const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
     putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
     return res;
   }
   const noStore = { 'Cache-Control': 'no-store' };
   if (!bypassAwsEdge) {
-    const previous = await readEdgeCachedJson(AWS_LAST_GOOD_PATH);
-    const now = Date.now();
-    const day = isoKst(kst(now)).slice(0, 10);
-    const regions = previous?.regions.map(row => {
-      const age = now - Date.parse(row.obsTimeKst);
-      if (row.obsTimeKst?.startsWith(day) && age >= 0 && age < 15 * 60000) return row;
-      return { id: row.id, obsStnId: row.obsStnId, obsStnName: row.obsStnName,
-        obsTimeKst: null, obsTemp: null, obsDayRainMm: null, obsRainDetected: null, obsRain15mMm: null };
-    });
-    if (regions?.some(row => row.obsTimeKst)) {
+    const previous = freshAwsSnapshot(await readEdgeCachedJson(AWS_LAST_GOOD_PATH));
+    if (previous?.regions.some(row => row.obsTimeKst)) {
       return jsonResponse(request, env, 200, {
-        ...previous, regions, servedFromLastGood: true,
+        ...previous, servedFromLastGood: true,
         sourceError: sourceError || { code: 'AWS_NO_RECENT_OBSERVATIONS', error: '기상청 AWS 최신 관측 없음' }
       }, noStore);
     }
@@ -5888,6 +6702,40 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   return sourceError
     ? jsonResponse(request, env, 502, { ok: false, ...sourceError }, noStore)
     : jsonResponse(request, env, 200, data, noStore);
+}
+
+async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitForRefresh) {
+  let status = 503;
+  let payload = { ok: false, code: 'AWS_REFRESH_UNAVAILABLE', error: 'AWS 공통 갱신 상태 확인 지연' };
+  try {
+    const coordinator = env.AWS_REFRESH.getByName(AWS_REFRESH_NAME);
+    const upstream = await coordinator.fetch(`https://aws.internal/snapshot${waitForRefresh ? '?wait=1' : ''}`);
+    const data = await upstream.json();
+    if (upstream.ok && data?.kind === 'aws-observations' && Array.isArray(data.regions)) {
+      const cacheControl = upstream.headers.get('Cache-Control') || 'no-store';
+      const response = jsonResponse(request, env, 200, data, { 'Cache-Control': cacheControl });
+      if (!data.servedFromLastGood && /s-maxage=[1-9]/.test(cacheControl)) {
+        if (request.method !== 'HEAD') putEdgeCache(ctx, awsCacheReq, response);
+        const previousKey = new Request('https://bionda-edge-cache.internal' + AWS_LAST_GOOD_PATH);
+        putEdgeCache(ctx, previousKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=900' } }));
+      }
+      return response;
+    }
+    if (!upstream.ok && data?.code) {
+      status = upstream.status;
+      payload = data;
+    }
+  } catch {
+    // A coordinator failure must not send every client back to KMA.
+  }
+  const previous = freshAwsSnapshot(await readEdgeCachedJson(AWS_LAST_GOOD_PATH));
+  if (previous?.regions.some(row => row.obsTimeKst)) {
+    const { code, error, upstreamStatus } = payload;
+    return jsonResponse(request, env, 200, {
+      ...previous, servedFromLastGood: true, sourceError: { code, error, upstreamStatus }
+    });
+  }
+  return jsonResponse(request, env, status, payload);
 }
 
 async function buildDataHealthPayload(env, request, { force = false } = {}, ctx = null) {
@@ -6467,6 +7315,24 @@ function collectionSources(env) {
 export class WeatherAlertCollection extends AlertCollection {
   constructor(ctx, env) {
     super(ctx, collectionSources(env));
+    this.pushEnvironment = env;
+  }
+
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    if (pathname === '/tick' || pathname.startsWith('/push/') ||
+        (pathname === '/dashboard' && this.pushEnvironment.ROAD_WEB_PUSH === 'live')) {
+      this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones);
+    }
+    if (pathname === '/push/ops') {
+      const token = this.pushEnvironment.ROAD_WEB_PUSH_ADMIN_TOKEN;
+      if (request.method !== 'GET' || !token || request.headers.get('Authorization') !== `Bearer ${token}`) {
+        return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return Response.json(this.roadPush.status(Date.now()), { headers: { 'Cache-Control': 'no-store' } });
+    }
+    if (pathname.startsWith('/push/')) return this.roadPush.route(request, request.headers.get('CF-Connecting-IP') || 'unknown');
+    return super.fetch(request);
   }
 }
 
@@ -6487,6 +7353,27 @@ export default {
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
+    if (pathname.startsWith('/api/push/')) {
+      const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      const origin = request.headers.get('Origin');
+      if (env.ROAD_WEB_PUSH_ORIGIN && requestUrl.origin !== env.ROAD_WEB_PUSH_ORIGIN) {
+        return Response.json({ ok: false, code: 'ORIGIN_MISMATCH' }, { status: 403, headers });
+      }
+      if ((origin && origin !== requestUrl.origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site'
+          || (request.method !== 'GET' && origin !== requestUrl.origin)) {
+        return Response.json({ ok: false, code: 'ORIGIN_MISMATCH' }, { status: 403, headers });
+      }
+      const collector = alertCollectionStub(env);
+      if (!collector) return Response.json({ ok: false, code: 'PUSH_UNAVAILABLE' }, { status: 503, headers });
+      try {
+        const internal = new URL('https://collector.internal');
+        internal.pathname = pathname.slice(4);
+        internal.search = requestUrl.search;
+        return await collector.fetch(new Request(internal, request));
+      } catch {
+        return Response.json({ ok: false, code: 'PUSH_UNAVAILABLE' }, { status: 503, headers });
+      }
+    }
     const alertDashboard = pathname === '/api/alert-collection/dashboard';
     if ((alertDashboard || ['/api/alert-collection', '/api/alert-collection/history', '/api/alert-collection/warning-notices'].includes(pathname)) && request.method !== 'OPTIONS') {
       if (request.method !== 'GET') return jsonResponse(request, env, 405, { ok: false }, { Allow: 'GET' });

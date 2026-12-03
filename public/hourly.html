@@ -17,6 +17,7 @@
   <meta name="twitter:image" content="https://bionda.pages.dev/og-image.jpg">
   <title>1시간 단기예보 (13개 지역) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./hourly.css?view=route">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
@@ -42,6 +43,7 @@
         </a>
       </nav>
       <div class="header-actions">
+        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" aria-haspopup="dialog">위험 알림 OFF</button>
         <button id="reloadHourlyBtn" type="button" class="hdr-stamp-pill" aria-live="polite" title="클릭 시 새로고침 · 5분 내 2회 이상 클릭 시 강제 업데이트(10분 쿨타임 적용)를 수행합니다">
           <span class="dot-live" aria-hidden="true"></span>
           <span id="hourlyHeaderStampText" class="hdr-stamp-txt">수신 중…</span>
@@ -213,5 +215,6 @@
   </dialog>
 
   <script type="module" src="./hourly.js?view=route"></script>
+  <script type="module" src="./road-push-ui.js"></script>
 </body>
 </html>
