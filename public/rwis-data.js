@@ -893,7 +893,7 @@ function summarizeRegionNames(names, maxShow = 4) {
 /**
  * 13개소 6시간 단기예보 표 + 24시간 요약 데이터 정렬
  */
-export function alignShortTerm6hMatrix(shortTerm13, { startAt } = {}) {
+export function alignShortTerm6hMatrix(shortTerm13, { startAt, fillMissingHours = false } = {}) {
   const rawRegions = Array.isArray(shortTerm13?.regions) ? shortTerm13.regions : [];
   if (!rawRegions.length) return { headerHours: [], rows: [] };
 
@@ -912,12 +912,25 @@ export function alignShortTerm6hMatrix(shortTerm13, { startAt } = {}) {
   }
   const allCols = [...colMap.values()].sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const startMs = startAt ?? Date.parse(ordered.find(r => r.windowStart)?.windowStart || allCols[0]?.time || '');
-  const headerHours = Number.isFinite(startMs)
+  let headerHours = Number.isFinite(startMs)
     ? allCols.filter(h => {
       const time = Date.parse(h.time);
       return (startAt === undefined || time >= startAt) && time < startMs + 6 * 3600000;
     }).slice(0, 6)
     : allCols.slice(0, 6);
+  if (fillMissingHours && Number.isFinite(startMs)) {
+    const hourMs = 3600000;
+    const first = Math.floor(startMs / hourMs) * hourMs;
+    const dateKey = ms => new Date(ms + 9 * hourMs).toISOString().slice(0, 10);
+    const kst = new Date(first + 9 * hourMs);
+    headerHours = Array.from({ length: 6 }, (_, index) => {
+      const ms = first + index * hourMs;
+      const time = new Date(ms + 9 * hourMs).toISOString().slice(0, 19) + '+09:00';
+      return colMap.get(time.slice(0, 13)) || {
+        time, hourKst: (kst.getUTCHours() + index) % 24, isTomorrow: dateKey(ms) !== dateKey(first)
+      };
+    });
+  }
 
   const summarizeSlice = (slice) => {
     let minTemp = null, maxTemp = null, maxPop = 0;
@@ -1959,4 +1972,17 @@ export function computeMobileBigMapLayout({
     padX,
     padY
   };
+}
+
+// Preserve official trace/range text when available. Numeric fallbacks are for legacy rows.
+export function forecastPrecipitationText(hour) {
+  const rawAmount = (value, unit) => {
+    const text = String(value ?? '').trim();
+    if (!text || /없음|^[-—]$/.test(text) || /^0(?:\.0+)?(?:mm|cm)?$/.test(text)) return '';
+    return /^(?:\d+(?:\.\d+)?)(?:\s*~\s*\d+(?:\.\d+)?)?$/.test(text) ? text + unit : text;
+  };
+  return [
+    rawAmount(hour.amount, 'mm') || (hour.rainMm > 0 ? `${hour.rainMm.toFixed(1)}mm` : ''),
+    rawAmount(hour.snow, 'cm') || (hour.snowCm > 0 ? `${hour.snowCm}cm` : '')
+  ].filter(Boolean).join(' · ');
 }

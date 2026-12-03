@@ -1997,3 +1997,69 @@ body.rwis-page:not(.dark-mode) .rwis-visibility-notice {
   background: #fff7ed;
   color: #9a3412;
 }
+
+/* Forecast probability is independent of warning colors and temperature. */
+.rwis-kpi-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 8px; }
+.rk-val, .s6-cell { font-variant-numeric: tabular-nums; }
+.rk-sub { white-space: normal; }
+.rwis-forecast-view { margin-inline-start: auto; display: flex; gap: 4px; align-items: center; font-size: 12px; }
+.rwis-forecast-view select { color: inherit; background: var(--card, #15304a); border: 1px solid currentColor; border-radius: 5px; }
+body.rwis-page:not(.dark-mode) .rwis-forecast-view select { background: #fff; }
+.rwis-s6-matrix .s6-cell {
+  background: rgb(33 91 160 / var(--pop-alpha, 0));
+}
+.rwis-s6-matrix .s6-cell.is-pop-missing {
+  background: repeating-linear-gradient(135deg, transparent 0 5px, rgb(145 159 175 / .14) 5px 7px);
+}
+.rwis-s6-matrix .s6-c2 { display: flex; justify-content: center; gap: 2px; flex-wrap: wrap; color: #e4effd; }
+.rwis-s6-matrix .s6-amount { font-weight: 750; }
+body.rwis-page:not(.dark-mode) .rwis-s6-matrix .s6-cell { background: rgb(118 176 235 / var(--pop-alpha, 0)); }
+body.rwis-page:not(.dark-mode) .rwis-s6-matrix .s6-cell.is-pop-missing {
+  background: repeating-linear-gradient(135deg, transparent 0 5px, rgb(102 123 146 / .2) 5px 7px);
+}
+body.rwis-page:not(.dark-mode) .rwis-s6-matrix .s6-c2 { color: #163452; }
+.s6-pop-main, .rwis-s6-matrix[data-view="pop"] :is(.s6-temp, .s6-c1 svg, .s6-c2),
+.rwis-s6-matrix[data-view="temperature"] .s6-c2 { display: none; }
+.rwis-s6-matrix[data-view="pop"] .s6-pop-main { display: inline; }
+body.rwis-page .rwis-s6-matrix[data-view="temperature"] .s6-cell:not(.is-pop-missing) { background: transparent; }
+.rzc-open-detail { background: none; color: inherit; border: 0; padding: 0; text-align: start; font: inherit; font-weight: 800; cursor: pointer; }
+.rwis-zone-card.is-missing { border-style: dashed; }
+.rwis-page :is(button, select, a, [tabindex="0"]):focus-visible { outline: 2px solid #53baf2; outline-offset: 2px; }
+.rwis-page .zone-hit:focus-visible { stroke: #53baf2; stroke-opacity: .38; }
+.rwis-grid .rwis-side-col > .rwis-bulletin-box { flex: none; }
+body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { display: none; }
+@media (min-width: 1321px) and (max-width: 1599px) {
+  .rwis-grid { grid-template-columns: minmax(0, 1.59fr) minmax(510px, 1fr); }
+  .rwis-s6-matrix { --s6-name-w: 96px; --s6-aws-w: 50px; --s6-sum-w: 85px; --s6-col-min: 42px; }
+}
+@media (max-width: 1320px) {
+  .rwis-wrap > .rwis-bulletin-box { margin-bottom: 8px; }
+}
+@media (max-width: 640px) {
+  .rwis-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rwis-kpi { padding: 7px 8px; }
+  .rk-val { font-size: 17px; }
+  .rwis-forecast-view select, #rwisSectionDetail button, .rzc-cctv-btn, .rzc-source-btn { min-height: 44px; }
+  .rzc-source-btn { min-width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rwis-page *, .rwis-page *::before, .rwis-page *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
+  }
+}
+.rwis-s6-matrix .s6-c2 { flex-wrap: nowrap; white-space: nowrap; max-width: 100%; }
+.s6-amount { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+@media (min-width: 1321px) and (min-height: 720px) {
+  .rwis-s6-matrix .s6-cell { padding-block: 1.5px; }
+  .rwis-s6-matrix .s6-c1 svg { width: 17px; height: 17px; }
+}
+#rwisSourceStatusBtn { background: none; border: 0; padding: 0; line-height: inherit; cursor: pointer; }
+body.rwis-page:not(.dark-mode) #rwisSourceStatusBtn { color: #005d93; }
+@media (min-width: 1321px) and (min-height: 1020px) {
+  .rwis-zone-card { gap: 3px; padding-block: 6px; }
+  .rzc-spark-svg { height: 24px; }
+  .rzc-telemetry.rzc-telemetry-dual { padding-block: 3px; }
+  .rwis-s6-matrix .s6-c2 { font-size: 10px; }
+}

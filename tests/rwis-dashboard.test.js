@@ -1531,3 +1531,24 @@ test('VIR 격상은 회차가 전진한 공식 실측에서만 중복 없이 표
   const final = mergeRwisMetrics(held, complete, now);
   assert.equal(enrichZonesWithBionda({ rwisZones: final.zones }).zones.find(row => row.suffix === '170').vir.liveLevel, 0);
 });
+
+test('6시간 표는 자정과 전체 지역의 공백 회차를 보존하고 강수·적설 범위를 그대로 표시한다', async () => {
+  const { alignShortTerm6hMatrix, forecastPrecipitationText } = await import('../public/rwis-data.js');
+  const lastHour = '2026-12-03T23:00:00+09:00';
+  const firstHour = '2026-12-04T00:00:00+09:00';
+  const payload = { regions: [{
+    id: 'hamyang', windowStart: lastHour, hours: [
+      { time: lastHour, hourKst: 23, pop: 0, temp: 2 },
+      { time: firstHour, hourKst: 0, pop: 100, temp: -2, snow: '1~3cm', source: '초단기예보' },
+      { time: '2026-12-04T02:00:00+09:00', hourKst: 2, pop: null, temp: 0, amount: '1mm 미만', source: '단기예보' }
+    ]
+  }] };
+  const { headerHours, rows } = alignShortTerm6hMatrix(payload, { fillMissingHours: true });
+  assert.deepEqual(headerHours.map(hour => hour.hourKst), [23, 0, 1, 2, 3, 4]);
+  assert.equal(headerHours[2].isTomorrow, true);
+  assert.equal(rows[0].cells6[0].pop, 0);
+  assert.equal(rows[0].cells6[2], null);
+  assert.equal(rows[0].cells6[3].pop, null);
+  assert.equal(forecastPrecipitationText(rows[0].cells6[1]), '1~3cm');
+  assert.equal(forecastPrecipitationText(rows[0].cells6[3]), '1mm 미만');
+});

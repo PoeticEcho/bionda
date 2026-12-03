@@ -58,6 +58,28 @@
 
   <main class="rwis-wrap">
     <p id="rwisVisibilityNotice" class="rwis-visibility-notice" role="alert" hidden></p>
+    <div class="rwis-kpi-strip">
+      <article id="kpiMaxRisk" class="rwis-kpi">
+        <span class="rk-label">도로살얼음 최고등급</span>
+        <strong id="kpiMaxRiskVal" class="rk-val">—</strong>
+        <span id="kpiMaxRiskSub" class="rk-sub">8개 구간 확인 중</span>
+      </article>
+      <article id="kpiMinRoad" class="rwis-kpi">
+        <span class="rk-label">최저 노면온도 (TR1)</span>
+        <strong id="kpiMinRoadVal" class="rk-val">—</strong>
+        <span id="kpiMinRoadSub" class="rk-sub">기상청 도로관측</span>
+      </article>
+      <article id="kpiShort13" class="rwis-kpi">
+        <span class="rk-label">13개소 단기예보(12h)</span>
+        <strong id="kpiShort13Val" class="rk-val">—</strong>
+        <span id="kpiShort13Sub" class="rk-sub">강수·영하·겹침 집계</span>
+      </article>
+      <article class="rwis-kpi">
+        <span class="rk-label">기상청 특보 · 관할 5개 지역</span>
+        <strong id="kpiWarningVal" class="rk-val">확인 중</strong>
+        <span id="kpiWarningSub" class="rk-sub">수신 상태 확인 중</span>
+      </article>
+    </div>
     <div class="rwis-grid">
       <!-- Left Main Column: Corridor Vector Map + 8 Integrated Zone Cards -->
       <div class="rwis-main-col">
@@ -102,26 +124,18 @@
         <section id="rwisZonesGrid" class="rwis-zones-grid" aria-label="8개 구간별 살얼음·노면온도·단기예보 요약"></section>
       </div>
 
-      <!-- Right Side Column: 3 TV KPIs + Tabbed Telemetry / 13-Region Forecast / 62-Point CCTV -->
+      <!-- Right Side Column: Bulletins, Forecast, Observations, and CCTV -->
       <aside class="rwis-side-col" aria-label="도로기상 실측·13개소 단기예보·CCTV 패널">
-        <div class="rwis-kpi-strip">
-          <article id="kpiMaxRisk" class="rwis-kpi">
-            <span class="rk-label">도로살얼음 최고등급</span>
-            <strong id="kpiMaxRiskVal" class="rk-val">—</strong>
-            <span id="kpiMaxRiskSub" class="rk-sub">8개 구간 확인 중</span>
-          </article>
-          <article id="kpiMinRoad" class="rwis-kpi">
-            <span class="rk-label">최저 노면온도 (TR1)</span>
-            <strong id="kpiMinRoadVal" class="rk-val">—</strong>
-            <span id="kpiMinRoadSub" class="rk-sub">기상청 도로관측</span>
-          </article>
-          <article id="kpiShort13" class="rwis-kpi">
-            <span class="rk-label">13개소 단기예보(12h)</span>
-            <strong id="kpiShort13Val" class="rk-val">—</strong>
-            <span id="kpiShort13Sub" class="rk-sub">강수·영하·겹침 집계</span>
-          </article>
-        </div>
-
+        <section class="rwis-bulletin-box" aria-label="24시간 이내 특이사항 속보">
+          <div class="rwis-bulletin-head">
+            <h2>📢 특이사항 속보</h2>
+            <span id="bulletinScopeMeta" class="rwis-bulletin-meta" role="status"></span>
+            <button type="button" id="bulletinDetailsBtn" class="rwis-sec-link">상세</button>
+          </div>
+          <div id="bulletinCards" class="rwis-bulletin-grid">
+            <div class="rwis-bulletin-empty">특보·24시간 예보 특이사항 확인 중…</div>
+          </div>
+        </section>
         <section class="rwis-panel">
           <div class="rwis-side-tabs" role="tablist" aria-label="우측 정보 탭">
             <button type="button" class="rwis-side-tab" data-side-tab="short6" role="tab" aria-selected="true">🕒 6H 단기예보</button>
@@ -131,23 +145,19 @@
 
           <!-- Tab 1 (Default TV Main): 특이사항 속보 (24h · 5개 지역 특보) + 6H 13개소 단기예보 표 -->
           <div id="sidePanelShort6" class="rwis-side-body rwis-short6-body">
-            <section class="rwis-bulletin-box" aria-label="24시간 이내 특이사항 속보">
-              <div class="rwis-bulletin-head">
-                <h2>📢 특이사항 속보</h2>
-                <span id="bulletinScopeMeta" class="rwis-bulletin-meta" role="status"></span>
-                <button type="button" id="bulletinDetailsBtn" class="rwis-sec-link">상세</button>
-              </div>
-              <div id="bulletinCards" class="rwis-bulletin-grid">
-                <div class="rwis-bulletin-empty">특보·24시간 예보 특이사항 확인 중…</div>
-              </div>
-            </section>
+
 
             <section class="rwis-short6-wrap" aria-label="13개 읍면동 6시간 단기예보">
               <div class="rwis-sec-head" style="margin-bottom:4px;">
                 <h2>🕒 13개 읍·면·동 6시간 단기예보</h2>
+                <label class="rwis-forecast-view">보기
+                  <select id="short6View">
+                    <option value="combined">통합</option><option value="pop">강수확률</option><option value="temperature">기온</option>
+                  </select>
+                </label>
                 <a class="rwis-sec-link" href="./hourly.html">전체 시간표 ↗</a>
               </div>
-              <div id="short6Matrix" class="rwis-s6-matrix">
+              <div id="short6Matrix" class="rwis-s6-matrix" tabindex="0" role="region" aria-label="6시간 예보 가로 시간표">
                 <div class="rwis-s6-loading">13개소 6시간 단기예보 수신 중…</div>
               </div>
             </section>
@@ -210,9 +220,27 @@
     <footer class="rwis-update-footer" aria-label="도로살얼음상황판 자료 시각">
       <span id="rwisFooterUpdate">화면 갱신 —</span>
       <span id="rwisFooterSources">원천 자료 수신 중</span>
+      <button id="rwisSourceStatusBtn" class="rwis-sec-link" type="button">수집 상태</button>
     </footer>
   </main>
 
+  <dialog id="rwisSourceStatus" class="rwis-bulletin-dialog" aria-labelledby="rwisSourceStatusTitle">
+    <header>
+      <h2 id="rwisSourceStatusTitle">원천 자료 수집 상태</h2>
+      <form method="dialog"><button type="submit" class="hdr-btn">닫기</button></form>
+    </header>
+    <ul id="rwisSourceStatusRows"></ul>
+    <a class="rwis-sec-link" href="./diagnostics.html">데이터 진단 열기 ↗</a>
+  </dialog>
+  <dialog id="rwisSectionDetail" class="rwis-bulletin-dialog" aria-labelledby="rwisSectionTitle">
+    <header>
+      <h2 id="rwisSectionTitle"></h2>
+      <form method="dialog"><button type="submit" class="hdr-btn">닫기</button></form>
+    </header>
+    <p id="rwisSectionEvent"></p>
+    <ul id="rwisSectionSources"></ul>
+    <button id="rwisSectionCctv" type="button" class="hdr-btn">인근 CCTV</button>
+  </dialog>
   <dialog id="bulletinDetails" class="rwis-bulletin-dialog" aria-labelledby="bulletinDetailsTitle">
     <header>
       <h2 id="bulletinDetailsTitle">특이사항 속보 상세</h2>
