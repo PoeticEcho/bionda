@@ -1083,7 +1083,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     const mixed = Boolean(s12.sources?.mixedGeneration);
     const isFb = Boolean(s12.sources?.isFallback);
     const freshness = getForecastFreshness(s12, nowMs);
-    const status = freshness.status === 'fresh' ? 'healthy' : 'degraded';
+    const status = freshness.status === 'fresh' && !freshness.servedFromLastGood ? 'healthy' : 'degraded';
     short13Pipe = {
       status,
       provider: s12.sources?.provider || null,

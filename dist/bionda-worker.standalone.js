@@ -35,14 +35,15 @@
     const partial = Array.isArray(payload?.regions) && payload.regions.filter(region => region?.hours?.length).length < 13;
     const status = sources.mixedGeneration ? 'mixed' : stale ? 'stale' : partial ? 'partial' : sources.isFallback ? 'fallback' : 'fresh';
     const generated = Date.parse(payload?.updatedAt || '');
-    return { status, stale, partial, products, ageMinutes: Number.isFinite(generated) && generated <= now ? Math.floor((now - generated) / minute) : null };
+    const servedFromLastGood = Boolean(sources.servedFromLastGood || sources.status === 'stale-preserved');
+    return { status, stale, partial, servedFromLastGood, products,
+      ageMinutes: Number.isFinite(generated) && generated <= now ? Math.floor((now - generated) / minute) : null };
   }
 
   function withForecastFreshness(payload, now = Date.now()) {
     if (!payload?.ok || !payload.sources || !Array.isArray(payload.regions)) return payload;
     const freshness = getForecastFreshness(payload, now);
-    const status = payload.sources.servedFromLastGood || payload.sources.status === 'stale-preserved'
-      ? 'stale-preserved' : freshness.status;
+    const status = freshness.servedFromLastGood ? 'stale-preserved' : freshness.status;
     return { ...payload, sources: { ...payload.sources, status, freshness } };
   }
 
@@ -4532,6 +4533,10 @@ function reconcile(source, snapshot, head, slot, checkedAt) {
     if (source !== 'warnings') {
       // Partial snapshots can establish higher danger. A lower grade needs complete coverage.
       if (row.level === null || (!row.complete && row.level < Math.max(2, previous?.level ?? 0))) continue;
+      if (source === 'vir' && row.level < previous?.level) {
+        const opposite = snapshot.rows[`${row.zone}:${row.direction === 'E' ? 'S' : 'E'}`];
+        if (!opposite?.complete) continue;
+      }
     }
     const changed = !previous || row.level !== previous.level
       || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));
@@ -6197,7 +6202,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     const mixed = Boolean(s12.sources?.mixedGeneration);
     const isFb = Boolean(s12.sources?.isFallback);
     const freshness = getForecastFreshness(s12, nowMs);
-    const status = freshness.status === 'fresh' ? 'healthy' : 'degraded';
+    const status = freshness.status === 'fresh' && !freshness.servedFromLastGood ? 'healthy' : 'degraded';
     short13Pipe = {
       status,
       provider: s12.sources?.provider || null,

@@ -1498,4 +1498,36 @@ test('VIR 격상은 회차가 전진한 공식 실측에서만 중복 없이 표
   assert.equal(zone.vir.rawS, null, '결측 방향에 012 FOG를 섞지 않음');
   assert.equal(zone.vir.analysisLevel, 1);
   assert.equal(zone.vir.complete, false);
+  const safe = { 170: { level: 0, slot: 60000, complete: true } };
+  const partialDanger = { 170: { level: 3, slot: 360000, complete: false } };
+  const raised = advanceVisibilityAlerts(safe, partialDanger);
+  assert.deepEqual(raised.escalated, ['170'], '한 방향에서 확인한 위험으로 격상');
+  assert.deepEqual(advanceVisibilityAlerts(raised.state, partialDanger).escalated, []);
+  const partialClear = advanceVisibilityAlerts(raised.state, { 170: { level: 0, slot: 660000, complete: false } });
+  assert.equal(partialClear.state[170].level, 3, '결측 방향이 있으면 위험 유지');
+  const cleared = advanceVisibilityAlerts(partialClear.state, { 170: { level: 0, slot: 660000, complete: true } });
+  assert.equal(cleared.state[170].level, 0);
+  const afterDay = advanceVisibilityAlerts(safe, { 170: { level: 3, slot: 86460000, complete: true } });
+  assert.equal(afterDay.state[170].level, 3);
+  assert.deepEqual(afterDay.escalated, [], '하루 전 안전값 이후의 첫 관측은 현재 위험으로 표출');
+  const upgradeSameSlot = advanceVisibilityAlerts({ 170: { level: 2, slot: 360000 } }, partialDanger);
+  assert.deepEqual(upgradeSameSlot.escalated, ['170'], '같은 회차에 추가 수신한 위험 상승을 반영');
+
+  const prior = { tm: { FR: '202612031005', VR: '202612031000' }, zones: [
+    { suffix: '170', dir: 'E', vir: { level: 3 } },
+    { suffix: '170', dir: 'S', vir: { level: 0 } }
+  ] };
+  const partial = { tm: { FR: '202612031010', VR: '202612031005' }, zones: [
+    { suffix: '170', dir: 'E', vir: { level: 0 } },
+    { suffix: '170', dir: 'S', vir: { level: null } }
+  ] };
+  const now = Date.parse('2026-12-03T10:25:00+09:00');
+  const held = mergeRwisMetrics(prior, partial, now);
+  const partialZone = enrichZonesWithBionda({ rwisZones: held.zones }).zones.find(row => row.suffix === '170').vir;
+  assert.equal(partialZone.liveLevel, 3);
+  assert.equal(partialZone.heldSlot, '202612031000');
+  assert.equal(partialZone.rawS, null);
+  const complete = { ...partial, zones: [partial.zones[0], { ...partial.zones[1], vir: { level: 0 } }] };
+  const final = mergeRwisMetrics(held, complete, now);
+  assert.equal(enrichZonesWithBionda({ rwisZones: final.zones }).zones.find(row => row.suffix === '170').vir.liveLevel, 0);
 });

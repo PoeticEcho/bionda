@@ -46,6 +46,7 @@ import {
   mergeRwisMetrics,
   parseKmaStampMs,
   advanceVisibilityAlerts,
+  VISIBILITY_VALID_MS,
   enrichZonesWithBionda,
   branchAlertItems,
   buildCompactBulletin,
@@ -373,7 +374,7 @@ function zoneSourcesLabel(zone) {
   if (state.metric === 'vir') {
     const { liveLevel, analysisLevel, mergedFrom } = zone.vir;
     const levels = level => Number.isFinite(level) ? `${LEVEL_NAME[level]}(${level})` : '자료 없음';
-    const vrTime = formatKstHm(zone.vir.slot ?? getRwisCore()?.tm?.VR);
+    const vrTime = formatKstHm(zone.vir.slot ?? zone.vir.heldSlot ?? getRwisCore()?.tm?.VR);
     const fogTime = formatKstHm(state.roadRisk?.sources?.fogTmKst);
     const used = mergedFrom ? '012 FOG 참고' : Number.isFinite(liveLevel) ? 'RWIS VIR 적용' : '등급 미수신';
     return `RWIS VIR ${levels(liveLevel)} ${vrTime} · 012 FOG ${levels(analysisLevel)} ${fogTime} · ${used}`;
@@ -385,8 +386,11 @@ function zoneSourcesLabel(zone) {
   const frgSlot = collected ? collected.frgSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst;
   const label = (level, slot) => Number.isFinite(level)
     ? `${LEVEL_NAME[level]}(${level}) ${formatKstHm(slot).slice(6) || '시각 미상'}` : '자료 없음';
+  const frgLabel = ZONE_INTEGRATION_MAP[zone.suffix]?.stnIds.length
+    ? Number.isFinite(analysisLevel) ? label(analysisLevel, frgSlot) : '미수신'
+    : '비교 대상 없음';
   const source = Number.isFinite(liveLevel) ? 'FSM' : Number.isFinite(analysisLevel) ? 'FRG' : '';
-  return `FSM ${label(liveLevel, fsmSlot)} · FRG ${label(analysisLevel, frgSlot)}${source ? ' · ' + source + ' 적용' : ''}`;
+  return `FSM ${label(liveLevel, fsmSlot)} · FRG ${frgLabel}${source ? ' · ' + source + ' 적용' : ''}`;
 }
 
 function getZoneLevel(zone) {
@@ -406,8 +410,9 @@ function getZoneRawLevel(zone) {
 
 function holdsVisibility(zone) {
   if (!zone.vir.hasLive) return false;
+  if (zone.vir.held) return true;
   return zone.vir.slot !== null
-    ? zone.vir.held || sharedDelayed
+    ? sharedDelayed
     : ['held', 'fallback'].includes(getRwisCore()?.sources?.VR?.status) || getRwisCore()?.tmFallback?.VR === true;
 }
 
@@ -1935,8 +1940,8 @@ function updateVisibilityAlerts(zones) {
     const { liveLevel, slot, complete, held } = zone.vir;
     const reference = slot ?? directSlot;
     const age = now - reference;
-    if (!complete || held || (slot !== null ? sharedDelayed : !directCurrent) || !(age >= 0 && age <= 35 * 60000)) continue;
-    readings[zone.suffix] = { level: liveLevel, slot: reference };
+    if (held || (slot !== null ? sharedDelayed : !directCurrent) || !(age >= 0 && age <= VISIBILITY_VALID_MS)) continue;
+    readings[zone.suffix] = { level: liveLevel, slot: reference, complete: Boolean(complete) };
   }
   if (!Object.keys(readings).length) return;
   const key = `weather-watch:visibility-alert:v1:${rwisCacheScope()}`;

@@ -250,6 +250,56 @@ test('FSM 발행 대기는 정규 수신으로 재시도하며 완전 수신 후
   assert.deepEqual(calls.at(-1), { slot: start + 5 * minute, late: false });
 });
 
+test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보를 한 번만 알린다', async t => {
+  const { startOfficialWarningNotices } = await import('../public/official-warning-notices.js');
+  const startedAt = Date.parse('2026-12-03T13:00:00+09:00');
+  let now = startedAt;
+  let report;
+  const events = [];
+  const cursorStore = new Map();
+  const listeners = new Map();
+  const nodes = { summary: {}, p: {}, ul: { replaceChildren() {} } };
+  for (const [key, value] of Object.entries({
+    document: { hidden: false, getElementById: () => null, createElement: () => ({}),
+      addEventListener: (type, listener) => listeners.set(type, listener) },
+    localStorage: { getItem: key => cursorStore.get(key) ?? null, setItem: (key, id) => cursorStore.set(key, id) }
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setInterval', () => {});
+  t.mock.method(globalThis, 'fetch', async () => report ? Response.json(report) : new Response(null, { status: 503 }));
+  const event = (id, announcedAt) => ({
+    id, announcedAt, effectiveAt: announcedAt, region: '함양중부', kind: '대설', level: '경보', action: '발표'
+  });
+  const current = () => ({
+    ok: true, status: 'complete', lastReceivedAt: now, cursor: 9,
+    events: [event(9, now - 1000), event(8, startedAt - 60000)]
+  });
+  for (const failure of [null, { ok: true, status: 'failed', cursor: 0, events: [] }]) {
+    report = failure;
+    now = startedAt;
+    cursorStore.clear();
+    events.length = 0;
+    startOfficialWarningNotices({ querySelector: key => nodes[key] }, {
+      onNotice: notices => events.push(...notices.map(item => item.id))
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    now += 60000;
+    report = current();
+    await listeners.get('visibilitychange')();
+    await listeners.get('visibilitychange')();
+    assert.deepEqual(events, [9]);
+  }
+  cursorStore.clear();
+  events.length = 0;
+  startOfficialWarningNotices({ querySelector: key => nodes[key] }, { onNotice: () => events.push('unexpected') });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, [], '정상 최초 조회는 이미 발행된 통보를 다시 울리지 않음');
+});
+
 test('공식 통보는 지역·종류별로 격상과 다른 특보의 해제, 예비특보 취소를 구분하고 중복을 저장하지 않는다', { skip: !DatabaseSync }, async t => {
   const { parseWarningNotices } = require('../lib/bionda-core');
   const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
@@ -565,11 +615,15 @@ test('VIR은 독립 회차로 수집되고 불완전한 하향으로 발효 등�
   await collector.collect('vir', now);
   assert.equal((await read()).visibilityZones['170'].level, 3);
   assert.equal((await read()).visibilityZones['170'].complete, true);
-  payload = zones(0, false);
+  payload = zones(0, true);
+  payload.find(row => row.suffix === '170' && row.dir === 'S').vir = {
+    level: null, knownLinks: 0, totalLinks: 2
+  };
   now += 5 * minute;
   await collector.collect('vir', now);
   const partial = await read();
   assert.equal(partial.visibilityZones['170'].level, 3);
+  assert.equal(partial.visibilityZones['170'].E, 3, '정상 방향만 하향돼도 반대 방향 수신 전까지 기존 위험 보존');
   assert.equal(partial.visibilityZones['170'].held, true);
   assert.equal(partial.visibilityZones['170'].complete, false);
   assert.equal(partial.zones['170'].level, null);

@@ -32,14 +32,15 @@
     const partial = Array.isArray(payload?.regions) && payload.regions.filter(region => region?.hours?.length).length < 13;
     const status = sources.mixedGeneration ? 'mixed' : stale ? 'stale' : partial ? 'partial' : sources.isFallback ? 'fallback' : 'fresh';
     const generated = Date.parse(payload?.updatedAt || '');
-    return { status, stale, partial, products, ageMinutes: Number.isFinite(generated) && generated <= now ? Math.floor((now - generated) / minute) : null };
+    const servedFromLastGood = Boolean(sources.servedFromLastGood || sources.status === 'stale-preserved');
+    return { status, stale, partial, servedFromLastGood, products,
+      ageMinutes: Number.isFinite(generated) && generated <= now ? Math.floor((now - generated) / minute) : null };
   }
 
   function withForecastFreshness(payload, now = Date.now()) {
     if (!payload?.ok || !payload.sources || !Array.isArray(payload.regions)) return payload;
     const freshness = getForecastFreshness(payload, now);
-    const status = payload.sources.servedFromLastGood || payload.sources.status === 'stale-preserved'
-      ? 'stale-preserved' : freshness.status;
+    const status = freshness.servedFromLastGood ? 'stale-preserved' : freshness.status;
     return { ...payload, sources: { ...payload.sources, status, freshness } };
   }
 
