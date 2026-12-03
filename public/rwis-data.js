@@ -431,7 +431,10 @@ function zoneCardObservation(suffix, stations, snapshotTime = '') {
   };
 }
 
-export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadObsTime = '', roadRisk = null, shortTerm13 = null, collectedZones = null } = {}) {
+const completeVisibility = value => normalizeZoneGrade(value?.level) !== null &&
+  (value.totalLinks == null || (value.totalLinks > 0 && value.knownLinks === value.totalLinks));
+
+export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadObsTime = '', roadRisk = null, shortTerm13 = null, collectedZones = null, collectedVisibility = null } = {}) {
   const stnById = new Map();
   for (const s of roadStations || []) {
     if (s && s.stnId) {
@@ -459,8 +462,11 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
 
     const fsmE = normalizeZoneGrade(eZone?.fromRoadRiskFallback ? null : eZone?.fsm?.level);
     const fsmS = normalizeZoneGrade(sZone?.fromRoadRiskFallback ? null : sZone?.fsm?.level);
-    const virE = normalizeZoneGrade(eZone?.vir?.level);
-    const virS = normalizeZoneGrade(sZone?.vir?.level);
+    const visibility = collectedVisibility?.[zone.suffix];
+    const virSource = Number.isFinite(visibility?.level) ? visibility : null;
+    const virE = normalizeZoneGrade(virSource ? virSource.E : eZone?.fromRoadRiskFallback ? null : eZone?.vir?.level);
+    const virS = normalizeZoneGrade(virSource ? virSource.S : sZone?.fromRoadRiskFallback ? null : sZone?.vir?.level);
+    const heldVisibility = [eZone?.virHeldSlot, sZone?.virHeldSlot].filter(Boolean).sort().at(-1) || null;
 
     // 해당 구간에 속한 관측소의 012 분석을 양방향 FSM이 모두 결측일 때만 사용 (인접 참고 nearStnIds는 절대 경보 격상에 사용하지 않음)
     let fallbackIce = null;
@@ -482,8 +488,9 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
       ? null
       : Math.max(rawFsmE ?? 0, rawFsmS ?? 0);
 
-    const rawVirE = virE ?? fallbackFog;
-    const rawVirS = virS ?? fallbackFog;
+    const hasVir = virE !== null || virS !== null;
+    const rawVirE = hasVir ? virE : fallbackFog;
+    const rawVirS = hasVir ? virS : fallbackFog;
     const rawVirMax = (rawVirE === null && rawVirS === null)
       ? null
       : Math.max(rawVirE ?? 0, rawVirS ?? 0);
@@ -573,9 +580,16 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
         rawE: rawVirE,
         rawS: rawVirS,
         rawMax: rawVirMax,
+        liveLevel: hasVir ? rawVirMax : null,
+        analysisLevel: fallbackFog,
+        mergedFrom: !hasVir && fallbackFog !== null ? 'FOG' : null,
         missing: rawVirMax === null,
         statusLabel: rawVirMax === null ? '정보 없음' : (LEVEL_NAME[rawVirMax] || '안전'),
-        hasLive: virE !== null || virS !== null
+        hasLive: hasVir,
+        complete: virSource ? virSource.complete : !heldVisibility && completeVisibility(eZone?.vir) && completeVisibility(sZone?.vir),
+        slot: virSource?.slot ?? null,
+        heldSlot: virSource ? null : heldVisibility,
+        held: virSource ? Boolean(virSource.held) : heldVisibility !== null
       },
       roadObs: {
         stationId: primaryStation?.stnId ? String(primaryStation.stnId) : (candidateIds[0] || ''),
@@ -649,6 +663,80 @@ export function parseKmaStampMs(stamp) {
   return Date.UTC(y, mo, d, h - 9, mi);
 }
 
+export const VISIBILITY_VALID_MS = 35 * 60000;
+
+export function advanceVisibilityAlerts(previous, readings) {
+  const state = { ...previous };
+  const escalated = [];
+  for (const [zone, current] of Object.entries(readings)) {
+    const last = previous[zone];
+    if (!Number.isFinite(current.level) || !Number.isFinite(current.slot) || last?.slot > current.slot) continue;
+    // A measured high grade can raise the risk. A lower grade needs a newer, complete reading.
+    if (last?.slot === current.slot && current.level <= last.level) continue;
+    if (current.complete === false && current.level < Math.max(2, last?.level ?? 0)) continue;
+    state[zone] = current;
+    if (last && current.slot - last.slot <= VISIBILITY_VALID_MS && current.level >= 2 && current.level > last.level) {
+      escalated.push(zone);
+    }
+  }
+  return { state, escalated };
+}
+
+export function mergeRwisMetrics(previous, incoming, nowMs = Date.now()) {
+  if (!previous?.zones?.length) return incoming;
+
+  const slot = (payload, code) => payload.tm?.[code] || (code === 'FR' && typeof payload.tm === 'string' ? payload.tm : null);
+  const keep = (code, maxAge) => {
+    const old = parseKmaStampMs(slot(previous, code)) ?? Date.parse(slot(previous, code));
+    const next = parseKmaStampMs(slot(incoming, code)) ?? Date.parse(slot(incoming, code));
+    return Number.isFinite(old) && nowMs - old <= maxAge * 60000 && (!Number.isFinite(next) || next < old);
+  };
+  const keepFr = keep('FR', 35);
+  const keepVr = keep('VR', 45);
+  if (!keepFr && !keepVr) return holdUnconfirmedVisibility(previous, incoming, nowMs);
+  const key = row => row.id || `${row.suffix}:${row.dir}`;
+  const oldRows = new Map(previous.zones.map(row => [key(row), row]));
+  const rows = incoming.zones?.length ? incoming.zones : previous.zones.map(row => ({ ...row, fsm: null, vir: null }));
+  const merged = {
+    ...incoming,
+    tm: { FR: slot(keepFr ? previous : incoming, 'FR'), VR: slot(keepVr ? previous : incoming, 'VR') },
+    partial: true,
+    sources: {
+      FR: keepFr ? { ...incoming.sources?.FR, status: 'held' } : incoming.sources?.FR,
+      VR: keepVr ? { ...incoming.sources?.VR, status: 'held' } : incoming.sources?.VR
+    },
+    zones: rows.map(row => ({
+      ...row,
+      fsm: keepFr ? oldRows.get(key(row))?.fsm ?? null : row.fsm,
+      ...(keepVr ? { vir: oldRows.get(key(row))?.vir ?? null, virHeldSlot: oldRows.get(key(row))?.virHeldSlot } : {})
+    }))
+  };
+  return keepVr ? merged : holdUnconfirmedVisibility(previous, merged, nowMs);
+}
+
+function holdUnconfirmedVisibility(previous, incoming, nowMs) {
+  if (!incoming.tm?.VR || !incoming.zones?.length) return incoming;
+  const byZone = new Map();
+  const suffix = row => row.suffix || extractRwisZoneSuffix(row.id);
+  for (const row of incoming.zones) {
+    const key = suffix(row);
+    if (!byZone.has(key)) byZone.set(key, []);
+    byZone.get(key).push(row);
+  }
+  const oldByDirection = new Map(previous.zones.map(row => [row.id || `${suffix(row)}:${row.dir}`, row]));
+  const zones = incoming.zones.map(row => {
+    const directions = byZone.get(suffix(row));
+    if (directions.length === 2 && directions.every(item => completeVisibility(item.vir))) return row;
+    const old = oldByDirection.get(row.id || `${suffix(row)}:${row.dir}`);
+    const level = normalizeZoneGrade(old?.vir?.level);
+    if (level === null || level < 2 || directions.some(item => (normalizeZoneGrade(item.vir?.level) ?? -1) >= level)) return row;
+    const stamp = old.virHeldSlot || previous.tm?.VR;
+    const age = nowMs - (parseKmaStampMs(stamp) ?? Date.parse(stamp || ''));
+    return age >= 0 && age <= VISIBILITY_VALID_MS ? { ...row, vir: old.vir, virHeldSlot: stamp } : row;
+  });
+  return { ...incoming, zones };
+}
+
 function formatHmKst(msOrIso) {
   if (!msOrIso) return '';
   if (typeof msOrIso === 'string' && msOrIso.length >= 16 && msOrIso.includes('T')) {
@@ -687,6 +775,36 @@ export function extractRegionWarningsMap(warningsPayload) {
     }
   }
   return map;
+}
+
+export function watchedWarningEntries(byRegion, nowMs = Date.now()) {
+  const kstDate = new Date(nowMs + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
+  return WATCH_WARNING_REGIONS.flatMap(region => {
+    const byKind = new Map();
+    for (const warning of byRegion.get(region.name) || []) {
+      const title = warning.title || [warning.kind, warning.level].filter(Boolean).join(' ');
+      if (!title || warning.cancel || /해제|취소/.test(warning.cmd || warning.action || '')) continue;
+      if (warning.regId && warning.regId !== region.regId && warning.regId !== region.parentRegId) continue;
+      const effectiveAt = parseKmaStampMs(warning.tmEf);
+      const pending = warning.level === '예비특보' || (effectiveAt !== null ? effectiveAt > nowMs : warning.isFutureEffective === true);
+      const key = `${warning.kind || title}|${warning.level}|${pending}`;
+      const earlier = byKind.get(key);
+      if (earlier && earlier.tmFc >= (warning.tmFc || '')) continue;
+      let effective = warning.effectiveText;
+      if (effectiveAt !== null) {
+        const stamp = String(warning.tmEf).trim();
+        const day = stamp.startsWith(kstDate) ? '' : `${stamp.slice(4, 6)}-${stamp.slice(6, 8)} `;
+        effective = day + formatHmKst(effectiveAt);
+      }
+      const area = region.name.replace('군', '');
+      const areaLine = `${area}${effective ? ` · ${effective} 발효${pending ? ' 예정' : ''}` : pending ? ' · 발효 예정' : ''}`;
+      byKind.set(key, {
+        region, level: warning.level, title, pending, held: Boolean(warning.held), tmFc: warning.tmFc || '',
+        areaLine, line: `${title} · ${areaLine}`
+      });
+    }
+    return [...byKind.values()];
+  });
 }
 
 /**
@@ -775,7 +893,7 @@ function summarizeRegionNames(names, maxShow = 4) {
 /**
  * 13개소 6시간 단기예보 표 + 24시간 요약 데이터 정렬
  */
-export function alignShortTerm6hMatrix(shortTerm13) {
+export function alignShortTerm6hMatrix(shortTerm13, { startAt, fillMissingHours = false } = {}) {
   const rawRegions = Array.isArray(shortTerm13?.regions) ? shortTerm13.regions : [];
   if (!rawRegions.length) return { headerHours: [], rows: [] };
 
@@ -793,16 +911,32 @@ export function alignShortTerm6hMatrix(shortTerm13) {
     }
   }
   const allCols = [...colMap.values()].sort((a, b) => String(a.time).localeCompare(String(b.time)));
-  const startMs = Date.parse(ordered.find(r => r.windowStart)?.windowStart || allCols[0]?.time || '');
-  const headerHours = Number.isFinite(startMs)
-    ? allCols.filter(h => Date.parse(h.time) < startMs + 6 * 3600000).slice(0, 6)
+  const startMs = startAt ?? Date.parse(ordered.find(r => r.windowStart)?.windowStart || allCols[0]?.time || '');
+  let headerHours = Number.isFinite(startMs)
+    ? allCols.filter(h => {
+      const time = Date.parse(h.time);
+      return (startAt === undefined || time >= startAt) && time < startMs + 6 * 3600000;
+    }).slice(0, 6)
     : allCols.slice(0, 6);
+  if (fillMissingHours && Number.isFinite(startMs)) {
+    const hourMs = 3600000;
+    const first = Math.floor(startMs / hourMs) * hourMs;
+    const dateKey = ms => new Date(ms + 9 * hourMs).toISOString().slice(0, 10);
+    const kst = new Date(first + 9 * hourMs);
+    headerHours = Array.from({ length: 6 }, (_, index) => {
+      const ms = first + index * hourMs;
+      const time = new Date(ms + 9 * hourMs).toISOString().slice(0, 19) + '+09:00';
+      return colMap.get(time.slice(0, 13)) || {
+        time, hourKst: (kst.getUTCHours() + index) % 24, isTomorrow: dateKey(ms) !== dateKey(first)
+      };
+    });
+  }
 
   const summarizeSlice = (slice) => {
     let minTemp = null, maxTemp = null, maxPop = 0;
     let wetHours = 0, freezingHours = 0, overlapHours = 0;
     let firstWetTime = null, firstFreezingTime = null, firstOverlapTime = null;
-    let maxRainMm = 0, maxSnowCm = 0, hasSnow = false, hasSleet = false;
+    let maxRainMm = 0, maxSnowCm = 0, hasRain = false, hasSnow = false, hasSleet = false;
     for (const h of slice) {
       if (!h) continue;
       if (Number.isFinite(h.temp)) {
@@ -818,8 +952,9 @@ export function alignShortTerm6hMatrix(shortTerm13) {
         if (Number.isFinite(h.rainMm)) maxRainMm = Math.max(maxRainMm, h.rainMm);
         if (Number.isFinite(h.snowCm)) maxSnowCm = Math.max(maxSnowCm, h.snowCm);
         const pty = String(h.pty || '0');
-        if (pty === '3' || pty === '7' || h.snowCm > 0) hasSnow = true;
-        else if (pty === '2' || pty === '6') hasSleet = true;
+        if (pty === '2' || pty === '6' || /진눈깨비|비[\/·]눈/.test(h.type || '')) hasSleet = true;
+        else if (pty === '3' || pty === '7' || h.snowCm > 0 || /눈|강설/.test(h.type || '')) hasSnow = true;
+        else hasRain = true;
       }
       if (isFrz) {
         freezingHours++;
@@ -834,7 +969,7 @@ export function alignShortTerm6hMatrix(shortTerm13) {
       minTemp, maxTemp, maxPop,
       wetHours, freezingHours, overlapHours,
       firstWetTime, firstFreezingTime, firstOverlapTime,
-      maxRainMm, maxSnowCm, hasSnow, hasSleet
+      maxRainMm, maxSnowCm, hasRain, hasSnow, hasSleet
     };
   };
 
@@ -861,6 +996,80 @@ export function alignShortTerm6hMatrix(shortTerm13) {
   });
 
   return { headerHours, rows };
+}
+
+export function buildCompactBulletin({ warnings, iceZones, shortTerm13, nowMs = Date.now() }) {
+  const cards = [];
+  for (const level of ['주의보', '경보']) {
+    const entries = warnings.filter(entry => entry.level === level && !entry.pending);
+    if (!entries.length) continue;
+    const regions = new Set(entries.map(entry => entry.region.id));
+    const titles = new Set(entries.map(entry => entry.title));
+    const title = titles.size === 1 ? entries[0].title : `지역별 ${level}`;
+    const preview = entries.map(entry => titles.size === 1 ? entry.areaLine : entry.line);
+    cards.push({
+      id: `weather-${level}`, tone: level === '경보' ? 'crit' : 'warn',
+      title: `${title} · ${regions.size}개 지역`,
+      lines: preview.length > 2 ? [preview[0], `${preview[1]} 외 ${preview.length - 2}건`] : preview
+    });
+  }
+
+  for (const level of [3, 2]) {
+    const zones = iceZones.filter(zone => zone.level === level);
+    if (!zones.length) continue;
+    const confirmedAt = Math.max(...zones.map(zone => zone.escalatedAt).filter(Number.isFinite));
+    const reference = Math.max(...zones.map(zone => zone.reference).filter(Number.isFinite));
+    const recentTime = formatHmKst(confirmedAt);
+    const refTime = formatHmKst(reference);
+    const action = level === 3 ? '즉시 예비살포 필요' : '기상정보 확인 후 예비살포 검토';
+    cards.push({
+      id: `ice-${level}`, tone: level === 3 ? 'crit' : 'warn',
+      title: `도로살얼음 ${LEVEL_NAME[level]}${recentTime ? ' 격상' : ''} · ${zones.length}구간`,
+      lines: [recentTime ? `최근 격상 ${recentTime}` : refTime ? `기준 ${refTime}` : '기준시각 확인 중', action],
+      details: zones.map(zone => {
+        const time = formatHmKst(zone.escalatedAt ?? zone.reference);
+        return time ? `${zone.name} · ${zone.escalatedAt ? '격상' : '기준'} ${time}` : zone.name;
+      })
+    });
+  }
+
+  const startAt = Math.floor(nowMs / 3600000) * 3600000;
+  const { rows } = alignShortTerm6hMatrix(shortTerm13, { startAt });
+  let wetSpan = 6;
+  let wetRows = rows.filter(row => row.sum6.wetHours);
+  if (!wetRows.length) {
+    wetSpan = 24;
+    wetRows = rows.filter(row => row.sum24.wetHours);
+  }
+  if (wetRows.length) {
+    const summaries = wetRows.map(row => wetSpan === 6 ? row.sum6 : row.sum24);
+    const earliest = summaries.map(summary => summary.firstWetTime).sort()[0];
+    const types = [
+      summaries.some(summary => summary.hasRain) && '강우',
+      summaries.some(summary => summary.hasSnow) && '강설',
+      summaries.some(summary => summary.hasSleet) && '진눈깨비'
+    ].filter(Boolean);
+    const names = wetRows.map(row => row.region.name);
+    cards.push({
+      id: 'wet', tone: 'wet',
+      title: `${wetSpan}시간 이내 ${types.length > 1 ? '강수' : types[0]} 예상 · ${names.length}개소`,
+      lines: [summarizeRegionNames(names), `최초 ${formatHmKst(earliest)}${types.length > 1 ? ` · ${types.join('·')}` : ''}`],
+      details: [names.join('·')]
+    });
+  }
+
+  const freezing = rows.filter(row => row.sum24.freezingHours);
+  if (freezing.length) {
+    const earliest = freezing.map(row => row.sum24.firstFreezingTime).sort()[0];
+    const low = Math.min(...freezing.map(row => row.sum24.minTemp));
+    const names = freezing.map(row => row.region.name);
+    cards.push({
+      id: 'freeze', tone: 'freeze', title: `24시간 이내 영하 진입 · ${names.length}개소`,
+      lines: [summarizeRegionNames(names), `최초 ${formatHmKst(earliest)} · 최저 ${low}°C`],
+      details: [names.join('·')]
+    });
+  }
+  return cards;
 }
 
 // 관할(95~176k) vs 서쪽 선행지표(50~86k) 도로기상관측소 메타
@@ -1763,4 +1972,17 @@ export function computeMobileBigMapLayout({
     padX,
     padY
   };
+}
+
+// Preserve official trace/range text when available. Numeric fallbacks are for legacy rows.
+export function forecastPrecipitationText(hour) {
+  const rawAmount = (value, unit) => {
+    const text = String(value ?? '').trim();
+    if (!text || /없음|^[-—]$/.test(text) || /^0(?:\.0+)?(?:mm|cm)?$/.test(text)) return '';
+    return /^(?:\d+(?:\.\d+)?)(?:\s*~\s*\d+(?:\.\d+)?)?$/.test(text) ? text + unit : text;
+  };
+  return [
+    rawAmount(hour.amount, 'mm') || (hour.rainMm > 0 ? `${hour.rainMm.toFixed(1)}mm` : ''),
+    rawAmount(hour.snow, 'cm') || (hour.snowCm > 0 ? `${hour.snowCm}cm` : '')
+  ].filter(Boolean).join(' · ');
 }

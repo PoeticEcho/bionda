@@ -1,9 +1,12 @@
+import * as forecastFreshnessModule from './forecast-freshness.js';
 import { warningHealthText } from './official-warning-notices.js';
 import { apiUrl } from './config.js';
 import { SHORT13_MAP_LOCATIONS } from './rwis-data.js';
+import { summarizeAlertCollector, summarizeRwisHealth } from './rwis-scope.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
+const { getForecastFreshness } = forecastFreshnessModule.default || globalThis.biondaForecastFreshness;
 const BRANCH_STN_IDS = new Set(['14206', '14409', '14207', '14208', '14209', '14103', '14410']);
 
 export function parseDiagTimeMs(raw) {
@@ -91,27 +94,7 @@ export function evaluateRoadRiskHealth(rr, nowMs = Date.now()) {
 }
 
 export function evaluateRwisHealth(raw, nowMs = Date.now()) {
-  const rw = raw?.rwis || raw;
-  if (!raw?.ok || !rw) {
-    return { status: 'degraded', error: raw?.error || 'RWIS 지연' };
-  }
-  const frTm = rw?.tm?.FR || (typeof rw?.tm === 'string' ? rw.tm : null);
-  const vrTm = rw?.tm?.VR || null;
-  const frMs = parseDiagTimeMs(frTm);
-  const vrMs = parseDiagTimeMs(vrTm);
-  const vrLagMinutes = (Number.isFinite(frMs) && Number.isFinite(vrMs)) ? Math.round((frMs - vrMs) / 60000) : null;
-  const ageMinutes = ageMinFrom(frTm, nowMs);
-  const zoneCount = Array.isArray(rw?.zones) ? rw.zones.length : 0;
-  const status = (zoneCount < 16 || (ageMinutes !== null && ageMinutes > 25)) ? 'degraded' : 'healthy';
-  return {
-    status,
-    frTm,
-    vrTm,
-    vrLagMinutes,
-    ageMinutes,
-    zoneCount,
-    expectedZoneCount: 16
-  };
+  return summarizeRwisHealth(raw, nowMs);
 }
 
 export function evaluateShort13Health(s12, nowMs = Date.now()) {
@@ -121,7 +104,8 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
   const completeRegions = s12.regions.filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
   const mixedGeneration = Boolean(s12.sources?.mixedGeneration);
   const isFallback = Boolean(s12.sources?.isFallback);
-  const status = (completeRegions < 13 || mixedGeneration || isFallback) ? 'degraded' : 'healthy';
+  const freshness = getForecastFreshness(s12, nowMs);
+  const status = freshness.status === 'fresh' && !freshness.servedFromLastGood ? 'healthy' : 'degraded';
   return {
     status,
     provider: s12.sources?.provider || null,
@@ -134,6 +118,7 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
     expectedRegions: 13,
     mixedGeneration,
     isFallback,
+    freshness,
     snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
   };
 }
@@ -262,6 +247,11 @@ if (typeof document !== 'undefined') {
     const s13 = state.shortTerm13 || { status: 'checking' };
     const wrn = state.warnings || { status: 'checking' };
     const aws = state.aws || { status: 'checking' };
+    const metricStatus = metric => {
+      if (!metric) return '—';
+      const status = { current: '정상', fallback: '직전 회차', unavailable: '미수신', degraded: '지연·결측' };
+      return `${status[metric.status]} · ${metric.zoneCount}/${rw.expectedZoneCount}존${metric.error ? ' · ' + metric.error : ''}`;
+    };
     const cards = [
       `
         <article class="ops-card">
@@ -294,7 +284,8 @@ if (typeof document !== 'undefined') {
             ${kvRow('살얼음(FR) 기준시각', rw.status === 'checking' ? '조회 중…' : fmtTime(rw.frTm))}
             ${kvRow('가시거리(VR) 기준시각', fmtTime(rw.vrTm))}
             ${kvRow('FR 대비 VR 시차', rw.vrLagMinutes != null ? `${rw.vrLagMinutes}분` : '—')}
-            ${kvRow('양방향 콘존 수신', rw.zoneCount != null ? `${rw.zoneCount} / ${rw.expectedZoneCount || 16}개` : (rw.note || rw.error || '—'))}
+            ${kvRow('살얼음(FR) 수신', metricStatus(rw.fr))}
+            ${kvRow('가시거리(VR) 수신', rw.vr ? metricStatus(rw.vr) : (rw.error || '—'))}
           </div>
         </article>
       `,
@@ -307,7 +298,10 @@ if (typeof document !== 'undefined') {
             ${kvRow('초단기 발표 (ultraBase)', fmtTime(s13.ultraBase))}
             ${s13.vsrt10mBase ? kvRow('10분 초단기 (vsrt10m)', fmtTime(s13.vsrt10mBase)) : ''}
             ${kvRow('수신 완비 지역', s13.completeRegions != null ? `${s13.completeRegions} / ${s13.expectedRegions}곳` : (s13.error || '—'))}
-            ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : '✓ 단일 최신 세대')))}
+            ${s13.freshness?.stale ? kvRow('발표 정합', `이전 발표 · 기대 단기 ${fmtTime(s13.freshness.products.short.expected)}`) : ''}
+            ${s13.freshness?.servedFromLastGood ? kvRow('자료 제공', s13.freshness.status === 'fresh'
+              ? '현재 발표 회차 · 저장본 제공' : '직전 정상본 제공') : ''}
+            ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : s13.freshness?.stale ? '이전 발표' : '✓ 단일 최신 세대')))}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}
           </div>
         </article>
@@ -393,11 +387,15 @@ if (typeof document !== 'undefined') {
         const stamp = ms => Number.isFinite(ms) ? fmtTime(new Date(ms).toISOString()) : '—';
         const schedulerAge = Number.isFinite(data.scheduler) ? Date.now() - data.scheduler : Infinity;
         alertStatus.textContent = schedulerAge > 180000 ? '예약 실행 확인 지연' : '예약 실행 중';
-        collectorHealth = data.warningHealth?.status || 'degraded';
+        const collector = summarizeAlertCollector(data);
+        collectorHealth = collector.status;
         addLine(alertSources, warningHealthText(data.warningHealth));
-        if (collectorHealth === 'degraded') alertStatus.textContent += ' · 특보 수집 확인 필요';
+        if (collectorHealth === 'degraded') alertStatus.textContent += ' · 수집 확인 필요';
+        const notices = collector.warningNotices;
+        const noticeStatus = notices?.status === 'complete' && Date.now() - notices.lastReceivedAt <= 180000 ? '정상' : '수신 지연';
+        addLine(alertSources, `특보 통보 이력 ${noticeStatus} · 마지막 정상 수신 ${stamp(notices?.lastReceivedAt)}${notices?.error ? ' · ' + notices.error : ''}`);
         addLine(alertSources, `마지막 예약 실행 ${stamp(data.scheduler)}`);
-        const names = { warnings: '특보', fsm: '살얼음 FSM', frg: '012 FRG' };
+        const names = { warnings: '특보', fsm: '살얼음 FSM', vir: '가시거리 VIR', frg: '012 FRG' };
         for (const [source, head] of Object.entries(data.sources)) {
           addLine(alertSources, `${names[source]} · 기대 ${stamp(head.expectedSlot)} · 수신 ${stamp(head.lastReceivedSlot)} · 마지막 완전 수신 ${stamp(head.lastCompleteAt)} · 연속 실패 ${head.consecutiveFailures || 0}회`);
         }

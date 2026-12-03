@@ -45,6 +45,10 @@ import {
   buildRoadRiskPayload,
   matchStationRiskForCoord,
   alignShortTermSnapshotToNow,
+  withForecastFreshness,
+  getForecastFreshness,
+  isOlderForecastEdition,
+  canPromoteForecastSnapshot,
   collectShortTerm12,
   collectWeatherNuriShortTerm12,
   evaluateHardRefreshCooldown,
@@ -67,8 +71,9 @@ import {
   buildCctvPayload,
   isCctvConfigured
 } from '../lib/cctv-its.js';
-import { fetchFsmCollectionSlot, handleRwisFetch } from './rwis-worker.js';
+import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from './rwis-worker.js';
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
+import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';
 
 /**
  * /rwis 프리픽스 — 광주대구선 RWIS·CCTV 대시보드 API (cloudflare/rwis-worker.js)
@@ -388,28 +393,12 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
       payload.sources = { ...payload.sources, provider: 'kma-api' };
     }
     const verifiedKey = `short12-last-verified|h${curHour}`;
-    const lastVerified = getCached(verifiedKey);
-    const curShortMs = Date.parse(payload.sources?.shortBase || '');
-    const prevShortMs = Date.parse(lastVerified?.sources?.shortBase || '');
-    let preservedStale = false;
-    // 회차 역행 원천 차단: 이미 검증 게시된 최신 발표회차보다 오래된 회차로 후퇴하려 할 경우 직전 검증 배치를 유지
-    if (!opts.hard && lastVerified && Number.isFinite(prevShortMs) && (!Number.isFinite(curShortMs) || curShortMs < prevShortMs)) {
-      preservedStale = true;
-      payload = {
-        ...lastVerified,
-        sources: {
-          ...lastVerified.sources,
-          isFallback: true,
-          status: 'stale-preserved',
-          fallbackReason: '상류 지연으로 직전 검증 최신회차 유지'
-        }
-      };
-    }
+    const lastVerified = getCached('short12-global-last-good') || getCached(verifiedKey);
 
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
     // 기상청 날씨누리(short-term.do)와 동일한 10분 간격 초단기예보(nph-dfs_vsrt_grd)로 +1h~+6h 정합화
     // - typ02(:30 1회/시간) 대비 최신 10분 슬롯(:40/:50/:00/:10/:20)이 발표된 경우 일반/강제 조회 모두 자동 반영
-    if (!nuriPayload && !preservedStale && completeRegions >= 13) {
+    if (!nuriPayload && completeRegions >= 13) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlay(env, payload, now, {
           forceOverlay: Boolean(opts.hard),
@@ -421,21 +410,18 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
       } catch {}
     }
 
+    if (lastVerified && isOlderForecastEdition(payload, lastVerified)) {
+      payload = alignShortTermSnapshotToNow(lastVerified, now) || payload;
+    }
+    payload = withForecastFreshness(payload, now);
     const isMixed = Boolean(payload.sources?.mixedGeneration);
-    if (completeRegions >= 13 && payload.sources?.shortBase) {
-      if (!isMixed) {
-        setCached(verifiedKey, payload, 3 * 3600000);
-      }
-      const prevGood = getCached('short12-global-last-good');
-      const prevGoodMs = Date.parse(prevGood?.sources?.shortBase || '');
-      const nextGoodMs = Date.parse(payload.sources.shortBase || '');
-      if (!prevGood || !isMixed || !Number.isFinite(prevGoodMs) || nextGoodMs >= prevGoodMs) {
-        setCached('short12-global-last-good', payload, 12 * 3600000);
-      }
+    if (canPromoteForecastSnapshot(payload, lastVerified)) {
+      setCached(verifiedKey, payload, 3 * 3600000);
+      setCached('short12-global-last-good', payload, 12 * 3600000);
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
     const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
-    const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra) ? 45000 : 5 * 60000);
+    const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
   });
@@ -953,7 +939,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   const nowMs = Date.now();
   const roadLine = getRoadLineCode(env);
 
-  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, awsRes] = await Promise.allSettled([
+  const collector = alertCollectionStub(env);
+  const [roadObsRes, roadRiskRes, rwisRes, short12Res, wrnRes, awsRes, collectorRes] = await Promise.allSettled([
     getRoadKey(env)
       ? withDeadline(
           (!force ? readEdgeCachedJson(`/api/road-obs?line=${encodeURIComponent(roadLine)}`) : Promise.resolve(null))
@@ -988,7 +975,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     getServiceKey(env)
       ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json())
+    serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json()),
+    collector ? withDeadline(collector.fetch('https://collector.internal/status').then(response => response.json()),
+      4000, '예약 수집 상태 조회 지연') : null
   ]);
 
   const ageMinOf = raw => {
@@ -1049,29 +1038,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   }
 
   // 3) 기상청 RWIS 실시간 (FR/VR)
-  let rwisPipe;
-  if (rwisRes.status === 'fulfilled' && rwisRes.value?.ok) {
-    const rw = rwisRes.value.rwis || rwisRes.value;
-    const frTm = rw?.tm?.FR || (typeof rw?.tm === 'string' ? rw.tm : null);
-    const vrTm = rw?.tm?.VR || null;
-    const frMs = parseAnyTimeMs(frTm);
-    const vrMs = parseAnyTimeMs(vrTm);
-    const vrLagMin = (Number.isFinite(frMs) && Number.isFinite(vrMs)) ? Math.round((frMs - vrMs) / 60000) : null;
-    const ageMin = ageMinOf(frTm);
-    const zoneCnt = Array.isArray(rw?.zones) ? rw.zones.length : 0;
-    const status = (zoneCnt < 16 || (ageMin !== null && ageMin > 25)) ? 'degraded' : 'healthy';
-    rwisPipe = {
-      status,
-      frTm,
-      vrTm,
-      vrLagMinutes: vrLagMin,
-      ageMinutes: ageMin,
-      zoneCount: zoneCnt,
-      expectedZoneCount: 16
-    };
-  } else {
-    rwisPipe = { status: 'degraded', error: errMessage(rwisRes.reason || rwisRes.value?.error || 'RWIS 지연') };
-  }
+  const rwisPipe = rwisRes.status === 'fulfilled'
+    ? summarizeRwisHealth(rwisRes.value, nowMs)
+    : { status: 'degraded', error: errMessage(rwisRes.reason || 'RWIS 지연') };
 
   // 4) 13개소 단기·초단기예보
   let short13Pipe;
@@ -1080,7 +1049,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     const complete = (s12.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
     const mixed = Boolean(s12.sources?.mixedGeneration);
     const isFb = Boolean(s12.sources?.isFallback);
-    const status = (complete < 13 || mixed || isFb) ? 'degraded' : 'healthy';
+    const freshness = getForecastFreshness(s12, nowMs);
+    const status = freshness.status === 'fresh' && !freshness.servedFromLastGood ? 'healthy' : 'degraded';
     short13Pipe = {
       status,
       provider: s12.sources?.provider || null,
@@ -1088,6 +1058,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       ultraBase: s12.sources?.ultraBase || null,
       shortAgeMinutes: ageMinOf(s12.sources?.shortBase),
       ultraAgeMinutes: ageMinOf(s12.sources?.ultraBase),
+      freshness,
       completeRegions: complete,
       expectedRegions: 13,
       mixedGeneration: mixed,
@@ -1113,7 +1084,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   }
 
   const aws = summarizeAwsHealth(awsRes);
-  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status, warningsPipe.status];
+  const alertCollector = collector ? summarizeAlertCollector(collectorRes.value, nowMs) : null;
+  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status,
+    warningsPipe.status, alertCollector?.status];
   const overallStatus = allStatuses.includes('critical')
     ? 'critical'
     : allStatuses.includes('degraded')
@@ -1138,7 +1111,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       roadRisk012: roadRiskPipe,
       rwis: rwisPipe,
       shortTerm13: short13Pipe,
-      warnings: warningsPipe
+      warnings: warningsPipe,
+      ...(alertCollector ? { alertCollector } : {})
     }
   };
 }
@@ -1523,14 +1497,14 @@ async function fetchOfficialWarningNotices(env, from, until) {
 }
 
 function collectionSources(env) {
+  const rwisSlot = (fetchSlot, slot, late) => fetchSlot(env,
+    new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
+    { checkPublication: !late });
   return {
     warnings: (slot, late) => fetchWarningCollectionSnapshot(env, late ? slot : undefined),
     officialWarnings: (from, until) => fetchOfficialWarningNotices(env, from, until),
-    fsm: (slot, late) => fetchFsmCollectionSlot(
-      env,
-      new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
-      { checkPublication: !late }
-    ),
+    fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
+    vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)
   };
 }
@@ -1741,7 +1715,16 @@ export default {
     const cacheKeyReq = edgeCacheRequest(requestUrl, pathname === '/api/radar');
     if (!bypassEdge) {
       const edgeHit = await matchEdgeCache(request, env, cacheKeyReq);
-      if (edgeHit) return edgeHit;
+      if (edgeHit && (pathname !== '/api/short-term-12' || request.method === 'HEAD')) return edgeHit;
+      if (edgeHit) {
+        try {
+          const cached = withForecastFreshness(await edgeHit.json());
+          return jsonResponse(request, env, edgeHit.status, cached, {
+            'Cache-Control': edgeHit.headers.get('Cache-Control') || 'no-store',
+            'X-Bionda-Cache': 'HIT-FRESH'
+          });
+        } catch { /* Re-fetch when the cached body is invalid. */ }
+      }
     }
 
     if (pathname === '/api/forecast') {
@@ -1793,8 +1776,9 @@ export default {
       const isArchivalBot = /Bionda-(Night-Weather|Briefing)/i.test(ua);
       const lastGoodEdgeReq = new Request(WORKER_HOURLY_LAST_GOOD_URL);
       const computeAndCacheFreshShort12 = async ({ force = false, refreshShort = false, refreshUltra = false, hard = false } = {}) => {
-        const value = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard }, ctx);
+        const fetched = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard }, ctx);
         const nowMs = Date.now();
+        const value = withForecastFreshness(fetched, nowMs);
         const kstNow = kst(nowMs);
         const kstMin = kstNow.getUTCMinutes();
         const kstSec = kstNow.getUTCSeconds();
@@ -1811,11 +1795,13 @@ export default {
           && (!value?.sources?.ultraBase || Date.parse(value.sources.ultraBase) < Date.parse(expectedUltraIso));
         const completeRegions = (value?.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
         const isMixed = Boolean(value?.sources?.mixedGeneration);
-        const capSec = (pendingShortRelease || pendingUltraRelease || isMixed) ? 45 : 300;
+        const capSec = (pendingShortRelease || pendingUltraRelease || isMixed || value.sources?.freshness?.stale) ? 45 : 300;
         const maxAge = Math.min(isMixed ? 30 : 180, secsToHour, minsPast35, secsToNextVsrt, capSec);
         const sMaxAge = Math.min(300, secsToHour, minsPast35, secsToNextVsrt, capSec);
-        if (completeRegions >= 13) {
-          putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(value), {
+        if (canPromoteForecastSnapshot(value)) {
+          let previous;
+          try { previous = await (await globalThis.caches?.default?.match(lastGoodEdgeReq))?.json(); } catch {}
+          if (canPromoteForecastSnapshot(value, previous)) putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(value), {
             status: 200,
             headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=43200, s-maxage=43200' }
           }));
@@ -1849,18 +1835,13 @@ export default {
             const hardSource = finalValue.sources?.provider === 'weather.go.kr'
               ? 'weather.go.kr' : (vsrt10mBase ? 'typ01-vsrt-10m+typ02' : 'typ02-force');
             const lastHardSuccessAt = new Date().toISOString();
-            if (completeRegions >= 13) {
+            if (canPromoteForecastSnapshot(finalValue, hardMeta?.payload)) {
               storeWorkerHardMeta(ctx, {
                 lastHardSuccessAt,
                 source: hardSource,
                 vsrt10mBase,
                 payload: finalValue
               });
-              setCached('short12-global-last-good', finalValue, 12 * 3600000);
-              putEdgeCache(ctx, lastGoodEdgeReq, new Response(JSON.stringify(finalValue), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=43200, s-maxage=43200' }
-              }));
               if (!isMixed) {
                 const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
                 putEdgeCache(ctx, freshEdgeKey, jsonResponse(request, env, 200, finalValue, {
