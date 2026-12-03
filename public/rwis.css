@@ -2007,7 +2007,6 @@ body.rwis-page:not(.dark-mode) .rwis-visibility-notice {
 body.rwis-page:not(.dark-mode) .rwis-forecast-view select { background: #fff; }
 .rwis-s6-matrix .s6-cell {
   background: rgb(33 91 160 / var(--pop-alpha, 0));
-  grid-template-rows: auto auto;
 }
 .rwis-s6-matrix .s6-cell.is-pop-missing {
   background: repeating-linear-gradient(135deg, transparent 0 5px, rgb(145 159 175 / .14) 5px 7px);
@@ -2030,6 +2029,7 @@ body.rwis-page .rwis-s6-matrix[data-view="temperature"] .s6-cell:not(.is-pop-mis
 .rwis-grid .rwis-side-col > .rwis-bulletin-box { flex: none; }
 body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { display: none; }
 @media (min-width: 1321px) and (max-width: 1599px) {
+  .rwis-grid { grid-template-columns: minmax(0, 1.59fr) minmax(510px, 1fr); }
   .rwis-s6-matrix { --s6-name-w: 96px; --s6-aws-w: 50px; --s6-sum-w: 85px; --s6-col-min: 42px; }
 }
 @media (max-width: 1320px) {
@@ -2049,3 +2049,11 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
     transition-duration: .01ms !important;
   }
 }
+.rwis-s6-matrix .s6-c2 { flex-wrap: nowrap; white-space: nowrap; max-width: 100%; }
+.s6-amount { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+@media (min-width: 1321px) and (min-height: 720px) {
+  .rwis-s6-matrix .s6-cell { padding-block: 1.5px; }
+  .rwis-s6-matrix .s6-c1 svg { width: 17px; height: 17px; }
+}
+#rwisSourceStatusBtn { background: none; border: 0; padding: 0; line-height: inherit; cursor: pointer; }
+body.rwis-page:not(.dark-mode) #rwisSourceStatusBtn { color: #005d93; }

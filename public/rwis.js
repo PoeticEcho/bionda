@@ -1227,6 +1227,7 @@ $('rwisSectionDetail').addEventListener('close', () => {
   if (!sectionDetail) return;
   const { suffix, trigger } = sectionDetail;
   sectionDetail = null;
+  if (!trigger) return;
   const card = document.querySelector(`.rwis-zone-card[data-zone="${suffix}"]`);
   const target = trigger === '.zone-hit'
     ? document.querySelector(`.zone-hit[data-zone="${suffix}"]`)
@@ -1235,6 +1236,7 @@ $('rwisSectionDetail').addEventListener('close', () => {
 });
 
 $('rwisSectionCctv').addEventListener('click', () => {
+  if (sectionDetail) sectionDetail.trigger = null;
   $('rwisSectionDetail').close();
   if (state.mapBig) setMapBig(false);
   setSideTab('cctv');
@@ -2050,12 +2052,14 @@ function updateStampUI(isError = false) {
   const collected = sharedReport?.sources;
   const sources = [
     ['노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
-    ['살얼음 FSM', collected ? collected.fsm.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR,
-      collected ? collected.fsm.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held'],
+    ['살얼음 FSM', collected ? collected.fsm?.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR,
+      collected ? collected.fsm?.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held'],
     ['가시거리 VIR', collected?.vir?.lastReceivedSlot ?? tm?.VR,
       collected?.vir ? collected.vir.stale : core?.tmFallback?.VR || core?.sources?.VR?.status === 'held'],
-    ['012 FRG', collected ? collected.frg.lastReceivedSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst]
+    ['012 FRG', collected ? collected.frg?.lastReceivedSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst,
+      collected?.frg?.stale || state.roadRisk?.stale]
   ];
+  if ($('rwisSourceStatus').open) renderRwisSourceStatus(sources);
   $('rwisFooterSources').textContent = sources.map(([name, time, held]) =>
     `${name} ${formatKstHm(time) || '—'}${held && time ? ' (직전)' : ''}`).join(' · ');
 
@@ -2080,6 +2084,31 @@ function updateStampUI(isError = false) {
     txt.textContent = `자동 갱신 ON · ${hm}`;
   }
 }
+
+function renderRwisSourceStatus(sources) {
+  const collected = sharedReport?.sources;
+  const observations = [...state.awsByRegion.values()].map(entry => entry.obsTimeKst).filter(Boolean).sort();
+  const forecast = state.shortTerm13?.sources;
+  const lastBySource = [state.lastRoadObsSyncAt, collected?.fsm?.lastCompleteAt,
+    collected?.vir?.lastCompleteAt, collected?.frg?.lastCompleteAt];
+  const status = (isDelayed, timestamp) => isDelayed ? '지연 · 마지막 정상값'
+    : timestamp ? '자료 있음' : '미확인';
+  const date = value => value ? `${formatKstHm(value) || '—'} KST` : '—';
+  const rows = sources.map(([name, timestamp, held], index) =>
+    `${name} · ${status(held || (index === 0 && getRoadObsAgeMs() >= 6 * 60000), timestamp)} · 기준 ${date(timestamp)} · 마지막 정상 수신 ${date(lastBySource[index])}`);
+  rows.push(
+    `AWS 1분 실측 · ${observations.length ? '최신 관측 ' + date(observations.at(-1)) : '미확인'} · 지역별 시각은 예보 표에서 확인`,
+    `기상청 예보 · 단기 발표 ${date(forecast?.shortBase)} · 초단기 발표 ${date(forecast?.ultraBase)}${forecast?.servedFromLastGood || forecast?.status === 'stale' ? ' · 저장본' : ''}`,
+    '공식 기상특보 · ' + warningHealthText(bulletinHealth, bulletinHealthUnavailable)
+  );
+  $('rwisSourceStatusRows').replaceChildren(...rows.map(text =>
+    Object.assign(document.createElement('li'), { textContent: text })));
+}
+
+$('rwisSourceStatusBtn').addEventListener('click', () => {
+  $('rwisSourceStatus').showModal();
+  updateStampUI(false);
+});
 
 function renderAll() {
   const enriched = getEnriched();

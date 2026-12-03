@@ -124,20 +124,18 @@
         <section id="rwisZonesGrid" class="rwis-zones-grid" aria-label="8개 구간별 살얼음·노면온도·단기예보 요약"></section>
       </div>
 
-      <!-- Right Side Column: 3 TV KPIs + Tabbed Telemetry / 13-Region Forecast / 62-Point CCTV -->
+      <!-- Right Side Column: Bulletins, Forecast, Observations, and CCTV -->
       <aside class="rwis-side-col" aria-label="도로기상 실측·13개소 단기예보·CCTV 패널">
-
-
-            <section class="rwis-bulletin-box" aria-label="24시간 이내 특이사항 속보">
-              <div class="rwis-bulletin-head">
-                <h2>📢 특이사항 속보</h2>
-                <span id="bulletinScopeMeta" class="rwis-bulletin-meta" role="status"></span>
-                <button type="button" id="bulletinDetailsBtn" class="rwis-sec-link">상세</button>
-              </div>
-              <div id="bulletinCards" class="rwis-bulletin-grid">
-                <div class="rwis-bulletin-empty">특보·24시간 예보 특이사항 확인 중…</div>
-              </div>
-            </section>
+        <section class="rwis-bulletin-box" aria-label="24시간 이내 특이사항 속보">
+          <div class="rwis-bulletin-head">
+            <h2>📢 특이사항 속보</h2>
+            <span id="bulletinScopeMeta" class="rwis-bulletin-meta" role="status"></span>
+            <button type="button" id="bulletinDetailsBtn" class="rwis-sec-link">상세</button>
+          </div>
+          <div id="bulletinCards" class="rwis-bulletin-grid">
+            <div class="rwis-bulletin-empty">특보·24시간 예보 특이사항 확인 중…</div>
+          </div>
+        </section>
         <section class="rwis-panel">
           <div class="rwis-side-tabs" role="tablist" aria-label="우측 정보 탭">
             <button type="button" class="rwis-side-tab" data-side-tab="short6" role="tab" aria-selected="true">🕒 6H 단기예보</button>
@@ -222,9 +220,18 @@
     <footer class="rwis-update-footer" aria-label="도로살얼음상황판 자료 시각">
       <span id="rwisFooterUpdate">화면 갱신 —</span>
       <span id="rwisFooterSources">원천 자료 수신 중</span>
+      <button id="rwisSourceStatusBtn" class="rwis-sec-link" type="button">수집 상태</button>
     </footer>
   </main>
 
+  <dialog id="rwisSourceStatus" class="rwis-bulletin-dialog" aria-labelledby="rwisSourceStatusTitle">
+    <header>
+      <h2 id="rwisSourceStatusTitle">원천 자료 수집 상태</h2>
+      <form method="dialog"><button type="submit" class="hdr-btn">닫기</button></form>
+    </header>
+    <ul id="rwisSourceStatusRows"></ul>
+    <a class="rwis-sec-link" href="./diagnostics.html">데이터 진단 열기 ↗</a>
+  </dialog>
   <dialog id="rwisSectionDetail" class="rwis-bulletin-dialog" aria-labelledby="rwisSectionTitle">
     <header>
       <h2 id="rwisSectionTitle"></h2>
