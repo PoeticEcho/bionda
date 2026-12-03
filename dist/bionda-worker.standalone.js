@@ -4783,6 +4783,17 @@ class RoadPushStore {
     }
   }
 
+  attachEventIds(zones) {
+    if (this.mode !== 'live') return;
+    for (const row of this.sql.exec('SELECT section, data FROM road_push_baseline')) {
+      const zone = zones[row.section];
+      const state = JSON.parse(row.data);
+      if (zone?.level >= 2 && zone.level === state.level && zone.source === state.source && state.lastEventId) {
+        zone.eventId = state.lastEventId;
+      }
+    }
+  }
+
   currentEvent(section, id) {
     const row = this.row('SELECT data FROM road_push_baseline WHERE section = ?', section);
     return row ? JSON.parse(row.data).lastEventId === id : false;
@@ -5601,7 +5612,9 @@ class AlertCollection {
         WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
           OR (kind = 'reduced' AND json_extract(data, '$.previous.level') >= 2 AND json_extract(data, '$.value.level') <= 1))
         ORDER BY id DESC LIMIT 100`, now - 24 * 60 * MINUTE)].map(row => ({ ...row, data: JSON.parse(row.data) }));
-      const report = { ok: true, ...this.dashboardHeads(now), ended, cursor: latest.id ?? 0 };
+      const dashboard = this.dashboardHeads(now);
+      this.roadPush?.attachEventIds(dashboard.zones);
+      const report = { ok: true, ...dashboard, ended, cursor: latest.id ?? 0 };
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       const etag = `"${version}"`;
@@ -7098,7 +7111,8 @@ export class WeatherAlertCollection extends AlertCollection {
 
   async fetch(request) {
     const { pathname } = new URL(request.url);
-    if (pathname === '/tick' || pathname.startsWith('/push/')) {
+    if (pathname === '/tick' || pathname.startsWith('/push/') ||
+        (pathname === '/dashboard' && this.pushEnvironment.ROAD_WEB_PUSH === 'live')) {
       this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones);
     }
     if (pathname === '/push/ops') {

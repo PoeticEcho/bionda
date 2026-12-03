@@ -182,6 +182,8 @@ test('동일 구간 원자적 발송대기, 설치별 설정·권한·재시작�
   assert.equal(sends.length, 1);
   assert.equal(sends[0].payload.section, '160');
   assert.equal(sends[0].payload.kind, 'raised');
+  store.attachEventIds(zones);
+  assert.equal(zones['160'].eventId, sends[0].payload.id);
   assert.equal(store.status(Date.now()).latencies.publicationToReceiptMs, 9 * minute);
   store = createStore(); // Same persistent SQLite, blank JS instance
   await store.tick(Date.now());

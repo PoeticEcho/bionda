@@ -493,6 +493,7 @@ export function evaluateBranchIceEscalations({
       alertSource: item.alertSource,
       referenceTime: reference,
       episodeId: item.episodeId,
+      eventId: item.eventId,
       episodeFromLevel: item.episodeFromLevel,
       stnIds,
       sortOrder,
@@ -2105,6 +2106,7 @@ export function mountIceAlertModal({
     const box = document.createElement('div');
     box.className = `kec-ice-stn-item lv-${item.toLevel}`;
     box.dataset.iceZone = String(item.id).match(/^(?:frg-)?zone:(\d+)$/)?.[1] || '';
+    if (item.eventId) box.dataset.iceEventId = item.eventId;
     box.setAttribute('role', 'button');
     box.setAttribute('tabindex', '0');
     box.title = `${item.label} 구간으로 이동하고 알림 닫기`;

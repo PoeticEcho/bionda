@@ -116,6 +116,17 @@ export class RoadPushStore {
     }
   }
 
+  attachEventIds(zones) {
+    if (this.mode !== 'live') return;
+    for (const row of this.sql.exec('SELECT section, data FROM road_push_baseline')) {
+      const zone = zones[row.section];
+      const state = JSON.parse(row.data);
+      if (zone?.level >= 2 && zone.level === state.level && zone.source === state.source && state.lastEventId) {
+        zone.eventId = state.lastEventId;
+      }
+    }
+  }
+
   currentEvent(section, id) {
     const row = this.row('SELECT data FROM road_push_baseline WHERE section = ?', section);
     return row ? JSON.parse(row.data).lastEventId === id : false;

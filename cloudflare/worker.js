@@ -1518,7 +1518,8 @@ export class WeatherAlertCollection extends AlertCollection {
 
   async fetch(request) {
     const { pathname } = new URL(request.url);
-    if (pathname === '/tick' || pathname.startsWith('/push/')) {
+    if (pathname === '/tick' || pathname.startsWith('/push/') ||
+        (pathname === '/dashboard' && this.pushEnvironment.ROAD_WEB_PUSH === 'live')) {
       this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones);
     }
     if (pathname === '/push/ops') {

@@ -529,7 +529,9 @@ export class AlertCollection {
         WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
           OR (kind = 'reduced' AND json_extract(data, '$.previous.level') >= 2 AND json_extract(data, '$.value.level') <= 1))
         ORDER BY id DESC LIMIT 100`, now - 24 * 60 * MINUTE)].map(row => ({ ...row, data: JSON.parse(row.data) }));
-      const report = { ok: true, ...this.dashboardHeads(now), ended, cursor: latest.id ?? 0 };
+      const dashboard = this.dashboardHeads(now);
+      this.roadPush?.attachEventIds(dashboard.zones);
+      const report = { ok: true, ...dashboard, ended, cursor: latest.id ?? 0 };
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       const etag = `"${version}"`;
