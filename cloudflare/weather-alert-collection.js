@@ -66,6 +66,10 @@ function reconcile(source, snapshot, head, slot, checkedAt) {
     if (source !== 'warnings') {
       // Partial snapshots can establish higher danger. A lower grade needs complete coverage.
       if (row.level === null || (!row.complete && row.level < Math.max(2, previous?.level ?? 0))) continue;
+      if (source === 'vir' && row.level < previous?.level) {
+        const opposite = snapshot.rows[`${row.zone}:${row.direction === 'E' ? 'S' : 'E'}`];
+        if (!opposite?.complete) continue;
+      }
     }
     const changed = !previous || row.level !== previous.level
       || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));

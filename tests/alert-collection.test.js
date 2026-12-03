@@ -565,11 +565,15 @@ test('VIR은 독립 회차로 수집되고 불완전한 하향으로 발효 등�
   await collector.collect('vir', now);
   assert.equal((await read()).visibilityZones['170'].level, 3);
   assert.equal((await read()).visibilityZones['170'].complete, true);
-  payload = zones(0, false);
+  payload = zones(0, true);
+  payload.find(row => row.suffix === '170' && row.dir === 'S').vir = {
+    level: null, knownLinks: 0, totalLinks: 2
+  };
   now += 5 * minute;
   await collector.collect('vir', now);
   const partial = await read();
   assert.equal(partial.visibilityZones['170'].level, 3);
+  assert.equal(partial.visibilityZones['170'].E, 3, '정상 방향만 하향돼도 반대 방향 수신 전까지 기존 위험 보존');
   assert.equal(partial.visibilityZones['170'].held, true);
   assert.equal(partial.visibilityZones['170'].complete, false);
   assert.equal(partial.zones['170'].level, null);

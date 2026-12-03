@@ -431,6 +431,9 @@ function zoneCardObservation(suffix, stations, snapshotTime = '') {
   };
 }
 
+const completeVisibility = value => normalizeZoneGrade(value?.level) !== null &&
+  (value.totalLinks == null || (value.totalLinks > 0 && value.knownLinks === value.totalLinks));
+
 export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadObsTime = '', roadRisk = null, shortTerm13 = null, collectedZones = null, collectedVisibility = null } = {}) {
   const stnById = new Map();
   for (const s of roadStations || []) {
@@ -463,7 +466,7 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
     const virSource = Number.isFinite(visibility?.level) ? visibility : null;
     const virE = normalizeZoneGrade(virSource ? virSource.E : eZone?.fromRoadRiskFallback ? null : eZone?.vir?.level);
     const virS = normalizeZoneGrade(virSource ? virSource.S : sZone?.fromRoadRiskFallback ? null : sZone?.vir?.level);
-    const completeVir = value => value?.totalLinks == null || (value.totalLinks > 0 && value.knownLinks === value.totalLinks);
+    const heldVisibility = [eZone?.virHeldSlot, sZone?.virHeldSlot].filter(Boolean).sort().at(-1) || null;
 
     // 해당 구간에 속한 관측소의 012 분석을 양방향 FSM이 모두 결측일 때만 사용 (인접 참고 nearStnIds는 절대 경보 격상에 사용하지 않음)
     let fallbackIce = null;
@@ -583,9 +586,10 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
         missing: rawVirMax === null,
         statusLabel: rawVirMax === null ? '정보 없음' : (LEVEL_NAME[rawVirMax] || '안전'),
         hasLive: hasVir,
-        complete: virSource ? virSource.complete : virE !== null && virS !== null && completeVir(eZone.vir) && completeVir(sZone.vir),
+        complete: virSource ? virSource.complete : !heldVisibility && completeVisibility(eZone?.vir) && completeVisibility(sZone?.vir),
         slot: virSource?.slot ?? null,
-        held: Boolean(virSource?.held)
+        heldSlot: virSource ? null : heldVisibility,
+        held: virSource ? Boolean(virSource.held) : heldVisibility !== null
       },
       roadObs: {
         stationId: primaryStation?.stnId ? String(primaryStation.stnId) : (candidateIds[0] || ''),
@@ -659,14 +663,21 @@ export function parseKmaStampMs(stamp) {
   return Date.UTC(y, mo, d, h - 9, mi);
 }
 
+export const VISIBILITY_VALID_MS = 35 * 60000;
+
 export function advanceVisibilityAlerts(previous, readings) {
   const state = { ...previous };
   const escalated = [];
   for (const [zone, current] of Object.entries(readings)) {
     const last = previous[zone];
-    if (!Number.isFinite(current.level) || !Number.isFinite(current.slot) || last?.slot >= current.slot) continue;
+    if (!Number.isFinite(current.level) || !Number.isFinite(current.slot) || last?.slot > current.slot) continue;
+    // A measured high grade can raise the risk. A lower grade needs a newer, complete reading.
+    if (last?.slot === current.slot && current.level <= last.level) continue;
+    if (current.complete === false && current.level < Math.max(2, last?.level ?? 0)) continue;
     state[zone] = current;
-    if (last && current.level >= 2 && current.level > last.level) escalated.push(zone);
+    if (last && current.slot - last.slot <= VISIBILITY_VALID_MS && current.level >= 2 && current.level > last.level) {
+      escalated.push(zone);
+    }
   }
   return { state, escalated };
 }
@@ -682,11 +693,11 @@ export function mergeRwisMetrics(previous, incoming, nowMs = Date.now()) {
   };
   const keepFr = keep('FR', 35);
   const keepVr = keep('VR', 45);
-  if (!keepFr && !keepVr) return incoming;
+  if (!keepFr && !keepVr) return holdUnconfirmedVisibility(previous, incoming, nowMs);
   const key = row => row.id || `${row.suffix}:${row.dir}`;
   const oldRows = new Map(previous.zones.map(row => [key(row), row]));
   const rows = incoming.zones?.length ? incoming.zones : previous.zones.map(row => ({ ...row, fsm: null, vir: null }));
-  return {
+  const merged = {
     ...incoming,
     tm: { FR: slot(keepFr ? previous : incoming, 'FR'), VR: slot(keepVr ? previous : incoming, 'VR') },
     partial: true,
@@ -697,9 +708,33 @@ export function mergeRwisMetrics(previous, incoming, nowMs = Date.now()) {
     zones: rows.map(row => ({
       ...row,
       fsm: keepFr ? oldRows.get(key(row))?.fsm ?? null : row.fsm,
-      vir: keepVr ? oldRows.get(key(row))?.vir ?? null : row.vir
+      ...(keepVr ? { vir: oldRows.get(key(row))?.vir ?? null, virHeldSlot: oldRows.get(key(row))?.virHeldSlot } : {})
     }))
   };
+  return keepVr ? merged : holdUnconfirmedVisibility(previous, merged, nowMs);
+}
+
+function holdUnconfirmedVisibility(previous, incoming, nowMs) {
+  if (!incoming.tm?.VR || !incoming.zones?.length) return incoming;
+  const byZone = new Map();
+  const suffix = row => row.suffix || extractRwisZoneSuffix(row.id);
+  for (const row of incoming.zones) {
+    const key = suffix(row);
+    if (!byZone.has(key)) byZone.set(key, []);
+    byZone.get(key).push(row);
+  }
+  const oldByDirection = new Map(previous.zones.map(row => [row.id || `${suffix(row)}:${row.dir}`, row]));
+  const zones = incoming.zones.map(row => {
+    const directions = byZone.get(suffix(row));
+    if (directions.length === 2 && directions.every(item => completeVisibility(item.vir))) return row;
+    const old = oldByDirection.get(row.id || `${suffix(row)}:${row.dir}`);
+    const level = normalizeZoneGrade(old?.vir?.level);
+    if (level === null || level < 2 || directions.some(item => (normalizeZoneGrade(item.vir?.level) ?? -1) >= level)) return row;
+    const stamp = old.virHeldSlot || previous.tm?.VR;
+    const age = nowMs - (parseKmaStampMs(stamp) ?? Date.parse(stamp || ''));
+    return age >= 0 && age <= VISIBILITY_VALID_MS ? { ...row, vir: old.vir, virHeldSlot: stamp } : row;
+  });
+  return { ...incoming, zones };
 }
 
 function formatHmKst(msOrIso) {
