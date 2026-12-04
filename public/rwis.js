@@ -2626,11 +2626,12 @@ document.querySelectorAll('[data-metric]').forEach(btn => {
   });
 });
 
-const directions = { both: { label: '양방향', next: 'E' }, E: { label: '대구 ↑', next: 'S' }, S: { label: '광주 ↓', next: 'both' } };
+const directions = { both: { label: '양방향', next: 'E' }, E: { label: '대구', next: 'S' }, S: { label: '광주', next: 'both' } };
 $('rwisDirectionBtn').addEventListener('click', ({ currentTarget: btn }) => {
   state.dir = directions[state.dir].next;
   const { label, next } = directions[state.dir];
-  btn.textContent = label;
+  btn.dataset.direction = state.dir;
+  $('rwisDirectionLabel').textContent = label;
   btn.setAttribute('aria-label', `표시 방향 ${label}. 다음 ${directions[next].label}`);
   renderAll();
 });
@@ -2772,10 +2773,12 @@ function setMapBig(nextOn, { fromPopState = false } = {}) {
   }
 
   document.body.classList.toggle('rwis-map-big', state.mapBig);
-  if ($('toggleMapBigBtn')) {
-    $('toggleMapBigBtn').setAttribute('aria-pressed', String(state.mapBig));
-    $('toggleMapBigBtn').textContent = state.mapBig ? '⤡ 기본 보기' : '⛶ 지도 크게';
-  }
+  const toggle = $('toggleMapBigBtn');
+  const action = state.mapBig ? '지도 기본 보기' : '지도 크게 보기';
+  toggle.setAttribute('aria-pressed', String(state.mapBig));
+  toggle.setAttribute('aria-label', action);
+  toggle.title = action;
+  $('rwisMapBigLabel').textContent = state.mapBig ? '기본 보기' : '지도 크게';
 
   if (state.mapBig) {
     requestAnimationFrame(() => {
@@ -3001,7 +3004,7 @@ startSharedAlertFeed(({ report, mode, delayed }) => {
   sharedReport = report;
   sharedDelayed = delayed;
   branchAlertMode = mode;
-  renderSharedAlerts($('sharedAlertPanel'), report, delayed);
+  renderSharedAlerts($('sharedAlertPanel'), report, delayed, { showWarningTime: false });
   renderAll();
 });
 if (typeof window !== 'undefined') {

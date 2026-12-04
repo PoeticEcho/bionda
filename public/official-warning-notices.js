@@ -1,23 +1,13 @@
 import { apiUrl } from './config.js';
+import { isReplacedWarningNotice, warningNoticeTitle } from './rwis-scope.js';
+
+export { warningNoticeTitle };
 
 const MINUTE = 60000;
 const CURSOR_KEY = 'weather-watch:official-warning-notice-cursor:v1';
 const kstNoticeTime = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
-
-export function warningNoticeTitle(event, now = Date.now()) {
-  const isClear = ['해제', '대치해제', '변경해제'].includes(event.action);
-  const pending = event.effectiveAt > now ? ' 예정' : '';
-  if (event.action === '해제' && event.level === '예비특보') return `${event.kind} 예비특보 취소${pending}`;
-  const warning = event.level === '예비특보' ? `${event.kind} 예비특보` : `${event.kind}${event.level}`;
-  if (event.previousLevel) {
-    const levels = ['예비특보', '주의보', '경보'];
-    const action = levels.indexOf(event.level) > levels.indexOf(event.previousLevel) ? '격상' : '하향';
-    return `${warning} ${action}${pending}`;
-  }
-  return `${warning} ${event.action}${isClear ? pending : ''}`;
-}
 
 export function warningHealthSummary(health, unavailable = false) {
   const stamp = Number.isFinite(health?.lastCompleteAt)
@@ -99,9 +89,7 @@ export function startOfficialWarningNotices(container, {
           : report.events.filter(event => event.id > cursor);
         cursor = Math.max(cursor ?? 0, report.cursor);
         try { localStorage.setItem(cursorKey, String(cursor)); } catch {}
-        const notices = fresh.filter(event => event.action !== '대치해제' || !fresh.some(replacement =>
-          replacement.previousLevel === event.level && replacement.regionCode === event.regionCode
-          && replacement.kind === event.kind && replacement.announcedAt === event.announcedAt));
+        const notices = fresh.filter(event => !isReplacedWarningNotice(event, fresh));
         if (notices.length) {
           const banner = document.getElementById('officialWarningNoticeStatus');
           if (banner) {

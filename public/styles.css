@@ -2978,15 +2978,15 @@ body.dark-mode .src-micro-tag.is-model {
 }
 .shared-alert-content ul { margin-block: 4px 9px; padding-inline-start: 1.3em; }
 
-.road-push-settings { white-space: nowrap; min-height: 34px; }
-.road-push-settings.is-active { border-color: #31a685; }
+.road-push-settings { font-weight: 700; }
+.road-push-settings.is-active .web-alert-state { color: #c7ed94; }
 .road-push-dialog {
   width: min(520px, calc(100% - 20px));
   max-height: min(760px, 90dvh);
   overflow: auto;
-  color: #e5edf5;
-  background: #112030;
-  border: 1px solid #45627e;
+  color: var(--ink);
+  background: var(--card-bg);
+  border: 1px solid var(--border);
   border-radius: 12px;
   padding: 14px 16px;
 }
@@ -3006,17 +3006,17 @@ body.dark-mode .src-micro-tag.is-model {
 .road-push-dialog p { margin-block: .55em; }
 .road-push-dialog label { display: inline-flex; gap: 5px; align-items: center; margin-inline-end: .6em; }
 .road-push-dialog label[hidden] { display: none; }
-.road-push-dialog fieldset { border: 1px solid #58708a; border-radius: 8px; margin: .75em 0; }
-.push-scope-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.road-push-dialog fieldset { border: 1px solid var(--border); border-radius: 8px; margin: .75em 0; }
+.push-categories { display: grid; }
+.road-push-dialog .push-privacy { color: var(--muted); }
 .road-push-dialog :is(button, select, label) { min-height: 44px; }
 .push-actions { display: flex; gap: 5px; flex-wrap: wrap; }
 .road-push-dialog a { display: inline-block; margin-top: .5em; color: #7dd3fc; }
 .road-push-dialog :focus-visible { outline: 2px solid #4fb7fa; outline-offset: 2px; }
 .road-push-dialog summary { cursor: pointer; }
 .road-push-dialog .push-privacy { font-size: .85rem; }
-body:not(.dark-mode) .road-push-dialog { background: #f1f8fb; color: #12334e; }
 body:not(.dark-mode) .road-push-dialog a { color: #005d93; }
 @media (max-width: 640px) {
-  .road-push-settings { min-height: 44px; font-size: 11px; padding-inline: 6px; }
+  .road-push-settings { gap: 3px; }
   .road-push-dialog { padding-inline: 10px; }
 }

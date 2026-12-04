@@ -3055,6 +3055,13 @@ startSharedAlertFeed(({ report, mode, delayed }) => {
   }
 });
 route();
+function openWarningNoticesFromLink() {
+  if (location.hash !== '#officialWarningNotices') return;
+  $('officialWarningNotices').open = true;
+}
+openWarningNoticesFromLink();
+window.addEventListener('hashchange', openWarningNoticesFromLink);
+
 startOfficialWarningNotices($('officialWarningNotices'), {
   onStatus: ready => { officialWarningFeedReady = ready; },
   onNotice: events => {

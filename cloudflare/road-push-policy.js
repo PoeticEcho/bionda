@@ -1,4 +1,4 @@
-import { RWIS_SECTIONS } from '../public/rwis-scope.js';
+import { RWIS_SECTIONS, warningNoticeTitle } from '../public/rwis-scope.js';
 
 export const ROAD_PUSH_POLICY = '012-ice-both-v1';
 export const PUSH_SECTIONS = new Map(RWIS_SECTIONS.map(section => [section.suffix, section]));
@@ -35,13 +35,14 @@ export function roadPushTransition(previous, observation, now) {
   const from = previous?.level;
   const to = observation.level;
   const raised = to >= 2 && to > from;
+  const reduced = from === 3 && to === 2 && observation.complete;
   const cleared = from >= 2 && to < 2 && observation.complete;
-  const event = trusted && (raised || cleared) && observation.expiresAt > now;
+  const event = trusted && (raised || reduced || cleared) && observation.expiresAt > now;
   const episodeId = trusted && previous.episodeId && (from >= 2 || to < 2) ? previous.episodeId
     : to >= 2 ? `${ROAD_PUSH_POLICY}-${observation.section}-${observation.slot}` : null;
   const detail = event ? {
     id: `${ROAD_PUSH_POLICY}-${observation.section}-${from}-${to}-${observation.source}-${observation.slot}`,
-    ...observation, from, kind: raised ? 'raised' : 'cleared', episodeId, detectedAt: now
+    ...observation, from, kind: raised ? 'raised' : reduced ? 'reduced' : 'cleared', episodeId, detectedAt: now
   } : null;
   return {
     state: { ...observation, episodeId: to >= 2 ? episodeId : null,
@@ -50,18 +51,37 @@ export function roadPushTransition(previous, observation, now) {
   };
 }
 
+export function warningPushEvent(notice, receivedAt) {
+  const expiresAt = notice.announcedAt + 30 * pushMinute;
+  if (expiresAt <= receivedAt) return null;
+  return {
+    id: 'warning-' + notice.key.replaceAll('|', '-'), kind: 'warning', notice,
+    slot: notice.announcedAt, receivedAt, detectedAt: receivedAt, expiresAt
+  };
+}
+
 export function roadPushPayload(event) {
   if (event.kind === 'test') return {
     v: 1, id: event.id, kind: 'test', title: '[비온다] 시험 알림',
     body: '현재 기기의 Web Push 수신 시험입니다.'
   };
+  if (event.kind === 'warning') {
+    const { notice } = event;
+    const effective = new Date(notice.effectiveAt + 9 * 3600000).toISOString();
+    return {
+      v: 1, id: event.id, kind: event.kind, at: event.slot, expiresAt: event.expiresAt,
+      title: `[비온다] ${warningNoticeTitle(notice, event.detectedAt)}`,
+      body: `${notice.region} · ${effective.slice(5, 10)} ${effective.slice(11, 16)} KST 발효 기준`
+    };
+  }
   const section = PUSH_SECTIONS.get(event.section);
   const label = ['안전', '관심', '주의', '위험'];
   const localTime = new Date(event.slot + 9 * 3600000).toISOString().slice(11, 16);
+  const change = event.kind === 'cleared' ? '해제' : event.kind === 'reduced' ? '주의로 완화' : label[event.level] + ' 격상';
   return {
     v: 1, id: event.id, kind: event.kind, section: event.section, direction: 'both',
     from: event.from, level: event.level, at: event.slot, expiresAt: event.expiresAt,
-    title: `[비온다] 도로살얼음 ${event.kind === 'cleared' ? '해제' : label[event.level] + ' 격상'}`,
+    title: `[비온다] 도로살얼음 ${change}`,
     body: `${section.name} · 양방향 | ${label[event.from]}(${event.from}) → ${label[event.level]}(${event.level}) | ${localTime} KST`
   };
 }

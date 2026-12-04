@@ -36,7 +36,7 @@
         </a>
       </nav>
       <div class="header-actions">
-        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" aria-haspopup="dialog">위험 알림 OFF</button>
+        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" aria-haspopup="dialog">웹알람 <span class="web-alert-state">OFF</span></button>
         <button id="rwisReloadBtn" type="button" class="rwis-stamp-pill" aria-live="polite" title="클릭 시 새로고침 · 5분 내 2회 이상 클릭 시 서버·엣지 캐시를 우회해 RWIS·노면·예보·CCTV 원천 자료를 즉시 강제 수신합니다">
           <span class="dot-live" aria-hidden="true"></span>
           <span id="rwisStampText">수신 중…</span>
@@ -85,15 +85,6 @@
     <div class="rwis-grid">
       <!-- Left Main Column: Corridor Vector Map + 8 Integrated Zone Cards -->
       <div class="rwis-main-col">
-        <details id="sharedAlertPanel" class="shared-alert-panel" hidden>
-          <summary><span data-alert-status></span><span class="shared-alert-history-label">경보·이력</span></summary>
-          <div class="shared-alert-content">
-            <strong>발효 경보</strong>
-            <ul data-alert-current></ul>
-            <strong>최근 24시간 종료 이력</strong>
-            <ul data-alert-ended></ul>
-          </div>
-        </details>
         <section id="rwisMapPanel" class="rwis-panel" aria-label="광주대구선 도로살얼음·가시거리 노선 지도">
           <div class="rwis-map-toolbar">
             <div class="rwis-map-heading" title="고령지사 관할 95~176k (함양IC~옥포JC) · 서→동 기상 이동 선행지표(남원 50k~86k)는 도로관측 전구간 11개소 및 특이사항 속보에서 감시합니다">
@@ -102,13 +93,24 @@
             </div>
             <div class="rwis-ctrl-group">
               <div class="rwis-seg" role="group" aria-label="지표 전환">
-                <button type="button" data-metric="fsm" aria-pressed="true">❄️ 살얼음</button>
-                <button type="button" data-metric="vir" aria-pressed="false">👁️ 가시거리</button>
+                <button type="button" data-metric="fsm" aria-pressed="true" aria-label="살얼음" title="살얼음"><span aria-hidden="true">❄️</span><span class="rwis-metric-label" aria-hidden="true">살얼음</span></button>
+                <button type="button" data-metric="vir" aria-pressed="false" aria-label="가시거리" title="가시거리"><span aria-hidden="true">👁️</span><span class="rwis-metric-label" aria-hidden="true">가시거리</span></button>
               </div>
-              <button type="button" id="rwisDirectionBtn" class="rwis-tool-btn" title="표시 방향 전환" aria-label="표시 방향 양방향. 다음 대구 방향">양방향</button>
-              <button type="button" id="toggleRoadTempOverlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 7개 도로기상관측소 콜아웃 카드(기온·노면·상태·습도) 표시">🌡️ 노면온도</button>
-              <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 13개 단기예보 읍·면·동 현재 날씨·기온 표시">🌤️ 13개지역</button>
-              <button type="button" id="toggleMapBigBtn" class="rwis-tool-btn" aria-pressed="false" title="지도 크게 보기 전환">⛶ 지도 크게</button>
+              <button type="button" id="rwisDirectionBtn" class="rwis-tool-btn" title="표시 방향 전환" aria-label="표시 방향 양방향. 다음 대구 방향">
+                <svg class="rwis-direction-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path data-dir="both" d="M8 20V4m-4 4 4-4 4 4m4-4v16m-4-4 4 4 4-4"/>
+                  <path data-dir="E" d="M12 20V4M6 10l6-6 6 6"/>
+                  <path data-dir="S" d="M12 4v16M6 14l6 6 6-6"/>
+                </svg><span id="rwisDirectionLabel">양방향</span>
+              </button>
+              <button type="button" id="toggleRoadTempOverlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 7개 도로기상관측소 콜아웃 카드(기온·노면·상태·습도) 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌡️</span> 노면온도</button>
+              <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 13개 단기예보 읍·면·동 현재 날씨·기온 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌤️</span> 13개지역</button>
+              <button type="button" id="toggleMapBigBtn" class="rwis-tool-btn" aria-pressed="false" title="지도 크게 보기" aria-label="지도 크게 보기">
+                <svg class="rwis-expand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path class="rwis-expand-out" d="M9 9 3 3m0 5V3h5m7 6 6-6m-5 0h5v5M9 15l-6 6m5 0H3v-5m12-1 6 6m0-5v5h-5"/>
+                  <path class="rwis-expand-in" d="m3 3 6 6m-5 0h5V4m12-1-6 6m0-5v5h5M3 21l6-6m0 5v-5H4m17 6-6-6m5 0h-5v5"/>
+                </svg><span id="rwisMapBigLabel">지도 크게</span>
+              </button>
             </div>
           </div>
 
@@ -255,6 +257,15 @@
       <p>대설·호우·태풍 · 최근 24시간</p>
       <ul></ul>
       <a href="https://www.weather.go.kr/w/wnuri-fct2021/weather/warning.do" target="_blank" rel="noopener">기상청 특보 현황 ↗</a>
+    </details>
+    <details id="sharedAlertPanel" class="shared-alert-panel" hidden>
+      <summary><span class="shared-alert-history-label">경보·이력</span><span data-alert-status></span></summary>
+      <div class="shared-alert-content">
+        <strong>발효 경보</strong>
+        <ul data-alert-current></ul>
+        <strong>최근 24시간 종료 이력</strong>
+        <ul data-alert-ended></ul>
+      </div>
     </details>
   </dialog>
 

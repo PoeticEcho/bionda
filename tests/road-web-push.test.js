@@ -21,7 +21,7 @@ function fixtureStorage() {
         return [];
       }
       const statement = db.prepare(sql);
-      return /^(?:SELECT|WITH)\b/i.test(sql) ? statement.all(...args) : (statement.run(...args), []);
+      return /^(SELECT|WITH|PRAGMA)\b|\bRETURNING\b/i.test(sql) ? statement.all(...args) : (statement.run(...args), []);
     } },
     transactionSync(fn) {
       db.exec('BEGIN');
@@ -59,7 +59,7 @@ test('전이 16종, 장기 장애·결측·보류·출처 전환·동일 회차 
     const before = roadPushTransition(null, old, now - 5 * minute);
     const next = roadPushObservation(zone(slot, to), '160', now);
     const result = roadPushTransition(before.state, next, now);
-    const expected = to > from && to >= 2 ? 'raised' : from >= 2 && to <= 1 ? 'cleared' : undefined;
+    const expected = to > from && to >= 2 ? 'raised' : from >= 2 && to <= 1 ? 'cleared' : from === 3 && to === 2 ? 'reduced' : undefined;
     assert.equal(before.event, null);
     assert.equal(result.event?.kind, expected, `${from}→${to}`);
     assert.equal(result.state.level, to);
@@ -295,4 +295,83 @@ test('service worker shows validated events and restores an internal section dee
   assert.equal(opened.length, 1);
   assert.equal(new URL(opened[0]).searchParams.get('section'), '190');
   assert.equal(new URL(opened[0]).searchParams.get('direction'), 'both');
+  const official = { v: 1, id: 'official-id', kind: 'warning', at, expiresAt: Date.now() + minute,
+    title: '비온다 대설경보', body: '고령군' };
+  await dispatch('push', { data: { json: () => official } });
+  assert.equal(notifications.length, 2);
+  await dispatch('notificationclick', { notification: { close() {}, data: notifications[1].options.data } });
+  assert.equal(opened[1], origin + '/index.html#officialWarningNotices');
+});
+
+test('관할 전체 구독은 공식 특보와 살얼음 변경을 종류별로 전달하며 기존 기기 설정을 보존한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { RoadPushStore } = await import('../cloudflare/road-push-store.js');
+  const { parseWarningNotices } = require('../lib/bionda-core');
+  const env = await vapidEnv({ ROAD_WEB_PUSH_RECOVERY: '0' });
+  const start = Date.parse('2026-12-04T08:00:00+09:00');
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const storage = fixtureStorage();
+  new RoadPushStore(storage, env, () => ({}));
+  storage.sql.exec('ALTER TABLE road_push_installations DROP COLUMN categories');
+
+  const header = '#START7777\n# TM_FC, TM_EF, TM_IN, STN, REG_ID, WRN, LVL, CMD, GRD, CNT, RPT, =\n';
+  const row = (id, kind, level, cmd, at = '202612040804') =>
+    `${at}, 202612040810, ${at}, 159, ${id}, ${kind}, ${level}, ${cmd}, 00, 4, 101, =`;
+  const notices = parseWarningNotices(header + [
+    row('L1083210', 'S', 3, 2),
+    row('L1083210', 'S', 2, 4),
+    row('L1070800', 'R', 2, 3),
+    row('L1083320', 'T', 1, 1),
+    row('L1083310', 'S', 3, 1), // 거창 북부
+    row('L1083410', 'S', 2, 1, '202612040715') // 초기 이력
+  ].join('\n') + '\n#7777END');
+  const collector = new AlertCollection({ storage }, { officialWarnings: async () => notices });
+  let zones = {};
+  const sent = [];
+  const store = new RoadPushStore(storage, env, () => zones, async (_keys, sub, payload, _now, _expires, _topic, canTransmit) => {
+    assert.equal(canTransmit(), true);
+    sent.push({ endpoint: sub.endpoint.split('/').at(-1), ...payload });
+    return { state: 'accepted' };
+  });
+  collector.roadPush = store;
+  assert.ok([...storage.sql.exec('PRAGMA table_info(road_push_installations)')].some(col => col.name === 'categories'));
+  const route = (path, method = 'GET', token, body) => store.route(new Request(origin + '/push/' + path, {
+    method, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined
+  }), '203.0.113.60');
+  const { categories } = await (await route('config')).json();
+  assert.deepEqual(categories.map(category => category.id), ['ice', 'warning']);
+  async function enlist(id, selection) {
+    const { token } = await (await route('installations', 'POST')).json();
+    const get = async () => (await (await route('preferences', 'GET', token)).json()).preferences;
+    assert.deepEqual((await get()).categories, ['ice', 'warning']);
+    const save = (revision, fields) => route('preferences', 'PUT', token,
+      { ...fields, duration: 8, revision, subscription: browserSubscription(id).subscription });
+    assert.equal((await save(0, { categories: ['unknown'] })).status, 400);
+    assert.equal((await save(0, selection)).status, 200);
+    return get();
+  }
+  await enlist('both', { categories: ['ice', 'warning'] });
+  await enlist('warning', { categories: ['warning'] });
+  assert.deepEqual((await enlist('old', { scopes: ['160'], levels: [3], recovery: false })).categories, ['ice']);
+  const at = start + 15 * minute;
+  const tick = async (time, level) => {
+    t.mock.timers.setTime(time);
+    zones = { '230': zone(time - 9 * minute, level) };
+    await collector.collectWarningNotices(time);
+    await store.tick(time);
+  };
+  await tick(at, 0);
+  const warningTitles = endpoint => sent.filter(item => item.endpoint === endpoint && item.kind === 'warning').map(item => item.title).sort();
+  const expected = ['[비온다] 대설경보 격상', '[비온다] 태풍 예비특보 발표', '[비온다] 호우주의보 해제'].sort();
+  assert.deepEqual(warningTitles('both'), expected);
+  assert.deepEqual(warningTitles('warning'), expected);
+  assert.deepEqual(warningTitles('old'), []);
+  await tick(at + 5 * minute, 3);
+  await tick(at + 10 * minute, 2);
+  await tick(at + 15 * minute, 0);
+  assert.deepEqual(sent.filter(item => item.kind !== 'warning').map(item => [item.endpoint, item.section, item.kind]),
+    [['both', '230', 'raised'], ['both', '230', 'reduced'], ['both', '230', 'cleared']]);
+  assert.deepEqual(warningTitles('both'), expected);
+  assert.equal([...storage.sql.exec('SELECT id FROM warning_notices')].length, 5);
 });

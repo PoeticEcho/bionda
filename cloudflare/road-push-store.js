@@ -1,4 +1,5 @@
-import { ROAD_PUSH_POLICY, PUSH_SECTIONS, roadPushObservation, roadPushTransition, roadPushPayload } from './road-push-policy.js';
+import { WEB_ALERT_CATEGORIES } from '../public/rwis-scope.js';
+import { ROAD_PUSH_POLICY, PUSH_SECTIONS, roadPushObservation, roadPushTransition, roadPushPayload, warningPushEvent } from './road-push-policy.js';
 import { loadVapid, sendWebPush, validatePushSubscription } from './web-push.js';
 
 const pushDay = 86400000;
@@ -6,6 +7,8 @@ const pushMaxInstallations = 500;
 const pushAttempts = 3;
 const pushRetention = 30 * pushDay;
 const pushDurationOptions = [8, 24, 72, null];
+const allPushCategories = WEB_ALERT_CATEGORIES.map(category => category.id);
+const icePushEvent = event => ['raised', 'reduced', 'cleared'].includes(event.kind);
 const pushApiHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const pushJson = (data, status = 200) => Response.json(data, { status, headers: pushApiHeaders });
 const pushError = (code, status) => pushJson({ ok: false, code }, status);
@@ -48,7 +51,7 @@ export class RoadPushStore {
       CREATE TABLE IF NOT EXISTS road_push_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS road_push_installations (
         credential TEXT PRIMARY KEY, endpoint_hash TEXT UNIQUE, subscription TEXT, key_id TEXT,
-        scopes TEXT, levels TEXT, recovery INTEGER NOT NULL DEFAULT 0, duration INTEGER,
+        scopes TEXT, levels TEXT, categories TEXT, recovery INTEGER NOT NULL DEFAULT 0, duration INTEGER,
         started_at INTEGER, ends_at INTEGER, enabled INTEGER NOT NULL DEFAULT 0,
         changed_at INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, last_test INTEGER, last_write INTEGER
       );
@@ -69,6 +72,9 @@ export class RoadPushStore {
       CREATE INDEX IF NOT EXISTS road_push_delivery_event ON road_push_deliveries(event);
       CREATE TABLE IF NOT EXISTS road_push_limits (bucket TEXT PRIMARY KEY, resets_at INTEGER NOT NULL, count INTEGER NOT NULL);
     `);
+    if (![...this.sql.exec('PRAGMA table_info(road_push_installations)')].some(column => column.name === 'categories')) {
+      this.sql.exec('ALTER TABLE road_push_installations ADD COLUMN categories TEXT');
+    }
   }
 
   row(query, ...params) {
@@ -98,22 +104,44 @@ export class RoadPushStore {
       this.sql.exec(`INSERT INTO road_push_baseline VALUES (?, ?) ON CONFLICT(section) DO UPDATE SET data = excluded.data`,
         section, JSON.stringify(result.state));
       const event = result.event;
-      if (!event || (event.kind === 'cleared' && !this.recovery)) continue;
+      if (!event) continue;
       this.recordEvent(event);
       if (this.mode !== 'live') continue;
-      const audience = event.kind === 'raised'
-        ? 'EXISTS (SELECT 1 FROM json_each(i.levels) WHERE value = ?)'
-        : `i.recovery = 1 AND EXISTS (SELECT 1 FROM road_push_deliveries d JOIN road_push_events e ON e.id = d.event
-            WHERE d.credential = i.credential AND d.revision = i.revision AND d.state = 'accepted'
-            AND e.episode = ? AND e.kind = 'raised')`;
-      this.sql.exec(`INSERT OR IGNORE INTO road_push_deliveries(credential,event,revision,state,next_at)
-        SELECT i.credential, ?, i.revision, 'pending', ? FROM road_push_installations i
-        WHERE i.enabled = 1 AND i.subscription IS NOT NULL AND i.key_id = ?
-          AND i.started_at <= ? AND (i.ends_at IS NULL OR i.ends_at > ?)
-          AND EXISTS (SELECT 1 FROM json_each(i.scopes) WHERE value = ?) AND ${audience}`,
-      event.id, now, this.env.WEB_PUSH_VAPID_PUBLIC || '', event.slot, now, section,
-      event.kind === 'raised' ? event.level : event.episodeId);
+
+      let audience = '0';
+      const args = [];
+      if (event.kind === 'raised') {
+        audience = 'EXISTS (SELECT 1 FROM json_each(i.levels) WHERE value = ?)';
+        args.push(event.level);
+      } else if (event.kind === 'cleared' && this.recovery) {
+        audience = `i.recovery = 1 AND EXISTS (SELECT 1 FROM road_push_deliveries d JOIN road_push_events e ON e.id = d.event
+          WHERE d.credential = i.credential AND d.revision = i.revision AND d.state = 'accepted'
+          AND e.episode = ? AND e.kind = 'raised')`;
+        args.push(event.episodeId);
+      }
+      this.enqueue(event, now, `(EXISTS (SELECT 1 FROM json_each(i.categories) WHERE value = 'ice') OR
+        (i.categories IS NULL AND EXISTS (SELECT 1 FROM json_each(i.scopes) WHERE value = ?) AND (${audience})))`,
+      section, ...args);
     }
+  }
+
+  observeWarning(notice, now) {
+    if (this.mode === 'off') return;
+    this.syncMode(now);
+    const event = warningPushEvent(notice, now);
+    if (!event) return;
+    this.recordEvent(event);
+    if (this.mode === 'live') {
+      this.enqueue(event, now, "EXISTS (SELECT 1 FROM json_each(i.categories) WHERE value = 'warning')");
+    }
+  }
+
+  enqueue(event, now, audience, ...args) {
+    this.sql.exec(`INSERT OR IGNORE INTO road_push_deliveries(credential,event,revision,state,next_at)
+      SELECT i.credential, ?, i.revision, 'pending', ? FROM road_push_installations i
+      WHERE i.enabled = 1 AND i.subscription IS NOT NULL AND i.key_id = ?
+        AND i.started_at <= ? AND (i.ends_at IS NULL OR i.ends_at > ?) AND (${audience})`,
+    event.id, now, this.env.WEB_PUSH_VAPID_PUBLIC || '', event.slot, now, ...args);
   }
 
   attachEventIds(zones) {
@@ -148,6 +176,7 @@ export class RoadPushStore {
     return {
       enabled: Boolean(row.enabled && connected && this.mode === 'live' && !expired),
       stored: Boolean(row.subscription), connected, expired, endpointProof: connected ? row.endpoint_hash : null,
+      categories: row.categories ? JSON.parse(row.categories) : row.scopes ? ['ice'] : allPushCategories,
       scopes: row.scopes ? JSON.parse(row.scopes) : [...PUSH_SECTIONS.keys()],
       levels: row.levels ? JSON.parse(row.levels) : [2, 3],
       recovery: this.recovery && Boolean(row.recovery), duration: row.scopes ? row.duration : 8,
@@ -172,6 +201,7 @@ export class RoadPushStore {
     const live = this.mode === 'live' && Boolean(vapid);
     if (pathname === '/push/config' && method === 'GET') return pushJson({
       ok: true, available: live, vapidPublicKey: live ? vapid.publicKey : null, recovery: this.recovery,
+      categories: WEB_ALERT_CATEGORIES,
       sections: [...PUSH_SECTIONS.values()].map(({ suffix, name }) => ({ id: suffix, name }))
     });
     if (pathname === '/push/installations' && method === 'POST') {
@@ -194,9 +224,10 @@ export class RoadPushStore {
     const row = this.installation(credential);
     if (!row) return pushError('INSTALLATION_REQUIRED', 401);
     if (pathname === '/push/preferences' && method === 'GET') {
-      const active = Object.entries(this.getZones(now)).filter(([section, zone]) =>
-        (JSON.parse(row.scopes || 'null') || [...PUSH_SECTIONS.keys()]).includes(section) && zone.level >= 2);
-      return pushJson({ ok: true, preferences: this.preferences(row, now, vapid),
+      const preferences = this.preferences(row, now, vapid);
+      const active = preferences.categories.includes('ice') ? Object.entries(this.getZones(now)).filter(
+        ([section, zone]) => preferences.scopes.includes(section) && zone.level >= 2) : [];
+      return pushJson({ ok: true, preferences,
         current: active.map(([section, zone]) => ({ section, level: zone.level, slot: zone.slot, held: zone.held })) });
     }
     if (pathname === '/push/history' && method === 'GET') {
@@ -234,13 +265,26 @@ export class RoadPushStore {
   async savePreferences(request, credential, now, vapid) {
     let input;
     try { input = await readPushJson(request); } catch { return pushError('INVALID_SETTINGS', 400); }
-    const scopes = Array.isArray(input?.scopes) ? [...new Set(input.scopes)].sort() : [];
-    const levels = Array.isArray(input?.levels) ? [...new Set(input.levels)].sort() : [];
-    const duration = input?.duration;
-    if (!scopes.length || !scopes.every(scope => PUSH_SECTIONS.has(scope)) ||
-        !levels.length || !levels.every(level => level === 2 || level === 3) ||
-        !pushDurationOptions.includes(duration) || typeof input.recovery !== 'boolean' ||
-        (input.recovery && !this.recovery) || !Number.isSafeInteger(input.revision)) return pushError('INVALID_SETTINGS', 400);
+    if (!Number.isSafeInteger(input?.revision) || !pushDurationOptions.includes(input.duration)) {
+      return pushError('INVALID_SETTINGS', 400);
+    }
+    const duration = input.duration;
+    const categories = Array.isArray(input.categories) ? [...new Set(input.categories)].sort() : null;
+    let scopes = [...PUSH_SECTIONS.keys()];
+    let levels = [2, 3];
+    let recovery = false;
+    if (Object.hasOwn(input, 'categories')) {
+      if (!categories?.length || !categories.every(category => allPushCategories.includes(category))) {
+        return pushError('INVALID_SETTINGS', 400);
+      }
+    } else {
+      scopes = Array.isArray(input.scopes) ? [...new Set(input.scopes)].sort() : [];
+      levels = Array.isArray(input.levels) ? [...new Set(input.levels)].sort() : [];
+      recovery = input.recovery;
+      if (!scopes.length || !scopes.every(scope => PUSH_SECTIONS.has(scope)) ||
+          !levels.length || !levels.every(level => level === 2 || level === 3) ||
+          typeof recovery !== 'boolean' || (recovery && !this.recovery)) return pushError('INVALID_SETTINGS', 400);
+    }
     const subscription = await validatePushSubscription(input.subscription);
     if (!subscription) return pushError('INVALID_SUBSCRIPTION', 400);
     const endpointHash = await pushHash(subscription.endpoint);
@@ -251,11 +295,11 @@ export class RoadPushStore {
       const owner = this.row('SELECT credential FROM road_push_installations WHERE endpoint_hash = ?', endpointHash);
       if (owner && owner.credential !== credential) return pushError('SUBSCRIPTION_ALREADY_REGISTERED', 409);
       const endsAt = duration === null ? null : now + duration * 3600000;
-      this.sql.exec(`UPDATE road_push_installations SET endpoint_hash = ?, subscription = ?, key_id = ?, scopes = ?, levels = ?,
+      this.sql.exec(`UPDATE road_push_installations SET endpoint_hash = ?, subscription = ?, key_id = ?, scopes = ?, levels = ?, categories = ?,
         recovery = ?, duration = ?, started_at = ?, ends_at = ?, enabled = 1, changed_at = ?,
         revision = revision + 1, last_write = ? WHERE credential = ?`,
       endpointHash, JSON.stringify(subscription), vapid.publicKey, JSON.stringify(scopes), JSON.stringify(levels),
-      Number(input.recovery), duration, now, endsAt, now, now, credential);
+      categories ? JSON.stringify(categories) : null, Number(recovery), duration, now, endsAt, now, now, credential);
       this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'settings_changed'
         WHERE credential = ? AND state IN ('pending','retry_wait')`, now, credential);
       return pushJson({ ok: true, preferences: this.preferences(this.installation(credential), now, vapid) });
@@ -290,15 +334,15 @@ export class RoadPushStore {
       if (!row || !['pending', 'retry_wait'].includes(row.state) || row.next_at > now) return null;
       const event = JSON.parse(row.data);
       const disabled = !this.preferences(row, now, vapid).enabled || row.revision !== row.delivery_revision;
-      const observation = event.kind === 'test' ? null : roadPushObservation(this.getZones(now)[event.section], event.section, now);
-      const obsolete = event.kind !== 'test' && (!this.currentEvent(event.section, id) ||
+      const observation = icePushEvent(event) ? roadPushObservation(this.getZones(now)[event.section], event.section, now) : null;
+      const obsolete = icePushEvent(event) && (!this.currentEvent(event.section, id) ||
         (observation && (observation.level !== event.level || observation.source !== event.source || observation.slot < event.slot)));
       if (disabled || obsolete || event.expiresAt <= now) {
         this.sql.exec('UPDATE road_push_deliveries SET state = ?, checked_at = ?, code = ? WHERE credential = ? AND event = ?',
           disabled || obsolete ? 'cancelled' : 'expired', now, disabled ? 'subscription_changed' : obsolete ? 'superseded' : 'ttl', credential, id);
         return null;
       }
-      if (event.kind !== 'test' && !observation) return null;
+      if (icePushEvent(event) && !observation) return null;
       const lease = crypto.randomUUID();
       this.sql.exec(`UPDATE road_push_deliveries SET state = 'sending', attempts = attempts + 1, lease = ?, lease_until = ?
         WHERE credential = ? AND event = ?`, lease, now + 20000, credential, id);
@@ -317,7 +361,7 @@ export class RoadPushStore {
         const current = this.installation(credential);
         const time = Date.now();
         if (!current || current.revision !== row.revision || !this.preferences(current, time, vapid).enabled) return false;
-        if (event.kind !== 'test') {
+        if (icePushEvent(event)) {
           const obs = roadPushObservation(this.getZones(time)[event.section], event.section, time);
           if (!this.currentEvent(event.section, id) || obs?.level !== event.level ||
               obs.source !== event.source || obs.slot < event.slot) return false;

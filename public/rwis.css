@@ -8,6 +8,7 @@ body.rwis-page {
 }
 
 .rwis-wrap {
+  width: 100%;
   max-width: 1920px;
   margin: 0 auto;
   padding: 7px 14px 6px;
@@ -1455,7 +1456,7 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
 
 /* Responsive (Laptop / Tablet / Mobile 390px) */
 @media (max-width: 1320px) {
-  .rwis-grid { grid-template-columns: 1fr; }
+  .rwis-grid { grid-template-columns: minmax(0, 1fr); }
   .rwis-side-body { max-height: none; }
 }
 @media (max-width: 900px) {
@@ -2080,4 +2081,99 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   .rzc-spark-svg { height: 24px; }
   .rzc-telemetry.rzc-telemetry-dual { padding-block: 3px; }
   .rwis-s6-matrix .s6-c2 { font-size: 10px; }
+}
+
+.rwis-seg button,
+#rwisDirectionBtn,
+#toggleMapBigBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.rwis-direction-icon, .rwis-expand-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.rwis-direction-icon :is([data-dir="E"], [data-dir="S"]),
+#rwisDirectionBtn[data-direction="E"] [data-dir="both"],
+#rwisDirectionBtn[data-direction="S"] [data-dir="both"],
+.rwis-expand-in,
+#toggleMapBigBtn[aria-pressed="true"] .rwis-expand-out {
+  display: none;
+}
+#rwisDirectionBtn[data-direction="E"] [data-dir="E"],
+#rwisDirectionBtn[data-direction="S"] [data-dir="S"],
+#toggleMapBigBtn[aria-pressed="true"] .rwis-expand-in {
+  display: initial;
+}
+
+.rwis-bulletin-dialog .shared-alert-panel {
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: .85rem;
+}
+.rwis-bulletin-dialog .shared-alert-history-label {
+  display: inline-block;
+  margin-inline-start: 0;
+  color: var(--ink);
+}
+.rwis-bulletin-dialog [data-alert-status] {
+  display: block;
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.rwis-bulletin-dialog .shared-alert-content {
+  position: static;
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  padding: 8px 0 0;
+  color: var(--ink);
+  background: transparent;
+}
+
+@media (max-width: 640px) {
+  .rwis-map-toolbar,
+  body.rwis-map-big .rwis-map-toolbar {
+    padding-inline: 8px;
+  }
+  .rwis-map-heading {
+    row-gap: 0;
+  }
+  .rwis-ctrl-group {
+    width: 100%;
+    flex-wrap: nowrap;
+    gap: 3px;
+  }
+  .rwis-seg { flex: none; padding: 1px; gap: 0; }
+  .rwis-seg .rwis-metric-label, #toggleMapBigBtn span { display: none; }
+  .rwis-map-toolbar .rwis-seg button,
+  .rwis-map-toolbar .rwis-tool-btn,
+  body.rwis-map-big .rwis-map-toolbar :is(.rwis-seg button, .rwis-tool-btn) {
+    min-height: 36px;
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+  .rwis-map-toolbar .rwis-seg button {
+    font-size: 15px;
+    min-width: 34px;
+  }
+  #rwisDirectionBtn { min-width: 56px; }
+  #toggleMapBigBtn { min-width: 36px; }
+  .rwis-map-toolbar .rwis-direction-icon { width: 13px; height: 13px; }
+  .rwis-map-toolbar .rwis-expand-icon { width: 18px; height: 18px; }
+}
+
+@media (max-width: 380px) {
+  .rwis-tool-emoji { display: none; }
+  .rwis-map-toolbar .rwis-seg button { min-width: 32px; }
+  .rwis-side-tab { min-width: 0; padding-inline: 3px; font-size: 11px; }
 }

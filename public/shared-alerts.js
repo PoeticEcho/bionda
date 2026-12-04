@@ -45,7 +45,7 @@ function appendLine(list, text) {
   list.append(li);
 }
 
-export function renderSharedAlerts(target, report, delayed) {
+export function renderSharedAlerts(target, report, delayed, { showWarningTime = true } = {}) {
   if (!target) return;
   target.hidden = !report;
   if (!report) return;
@@ -59,7 +59,7 @@ export function renderSharedAlerts(target, report, delayed) {
   };
   const { warnings, fsm, frg, vir } = report.sources;
   status.textContent = [
-    sourceLabel('특보', warnings, warnings.lastReceivedAt),
+    ...(showWarningTime ? [sourceLabel('특보', warnings, warnings.lastReceivedAt)] : []),
     sourceLabel('살얼음', fsm, fsm.lastReceivedSlot),
     ...(vir ? [sourceLabel('가시거리', vir, vir.lastReceivedSlot)] : []),
     sourceLabel('012 분석', frg, frg.lastReceivedSlot)
