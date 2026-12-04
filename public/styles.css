@@ -2266,6 +2266,27 @@ body.dark-mode .wrn-item-card strong { color: #ff8e7d; }
 .setting-row:last-child { border-bottom: 0; }
 .setting-row b { display: block; font-size: 12.5px; }
 .setting-row small { display: block; font-size: 11px; color: var(--muted); }
+.settings-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+}
+.settings-footer .settings-footer-action {
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-decoration: none;
+  text-align: center;
+  cursor: pointer;
+}
+.settings-footer p {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
 .inline-link-btn {
   border: 0;
   background: transparent;
