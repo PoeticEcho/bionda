@@ -441,6 +441,9 @@ test('P3-1: /api/rwis/api/rwis 는 5.6MB 대용량 위험표를 ReadableStream �
       assert.equal(e160.fsm.level, 2, '청크 경계로 쪼개진 FR 스트림에서 대상 링크 FSM=2를 정확히 추출해야 함');
       assert.equal(s160.fsm.level, 1);
       assert.equal(s160.vir.level, 2);
+      assert.deepEqual(e160.fsm.linkGrades, [['1570000100', 2]]);
+      assert.deepEqual(s160.vir.linkGrades, [['1570000200', 2]]);
+      assert.deepEqual(e160.vir.linkGrades, [['1570000100', 0]]);
       assert.equal(body.summary.fsmMax, 2);
 
       for (const [lost, retained, field, level] of [['VR', 'FR', 'fsm', 2], ['FR', 'VR', 'vir', 0]]) {
@@ -452,7 +455,9 @@ test('P3-1: /api/rwis/api/rwis 는 5.6MB 대용량 위험표를 ReadableStream �
         assert.equal(data.tm[lost], null);
         assert.equal(data.tm[retained], '202611251810');
         assert.deepEqual(data.sources[lost], { status: 'unavailable', error: 'UPSTREAM_TIMEOUT' });
-        assert.equal(data.zones.find(z => z.id === '0120CZE160')[field].level, level);
+        const row = data.zones.find(z => z.id === '0120CZE160');
+        assert.equal(row[field].level, level);
+        assert.deepEqual(row[lost === 'FR' ? 'fsm' : 'vir'].linkGrades, [['1570000100', null]]);
       }
     }
   );

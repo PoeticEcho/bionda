@@ -18,7 +18,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
 </head>
 <body class="rwis-page dark-mode">
-  <header class="top-header">
+  <header id="rwisToolbar" class="top-header">
     <div class="wrap bar">
       <a class="brandhome" href="./index.html" aria-label="날씨봇 도로기상 상황판 홈" title="고령지사 관할 95~176k (함양IC~옥포JC) · 서쪽 선행지표(남원 50k~)는 도로관측 전구간 11개소 및 서쪽 선행 속보로 연동">
         <b class="brand"><img src="./favicon.png" alt="날씨봇" class="brand-favicon"> 날씨봇</b>
@@ -224,7 +224,10 @@
     <footer class="rwis-update-footer" aria-label="도로살얼음상황판 자료 시각">
       <span id="rwisFooterUpdate">화면 갱신 —</span>
       <span id="rwisFooterSources">원천 자료 수신 중</span>
-      <button id="rwisSourceStatusBtn" class="rwis-sec-link" type="button">수집 상태</button>
+      <div class="rwis-footer-actions">
+        <button id="rwisSourceStatusBtn" class="rwis-sec-link" type="button">수집 상태</button>
+        <button id="rwisTvMenuBtn" type="button" aria-expanded="false" aria-controls="rwisToolbar" hidden>TV 메뉴</button>
+      </div>
     </footer>
   </main>
 
@@ -243,6 +246,11 @@
     </header>
     <p id="rwisSectionEvent"></p>
     <ul id="rwisSectionSources"></ul>
+    <section id="rwisSectionLinks" hidden aria-label="기상청 RWIS 세부 구간">
+      <h3>기상청 RWIS 세부 구간</h3>
+      <p id="rwisSectionLinksNote" class="rwis-detail-note"></p>
+      <ul id="rwisSectionLinkRows"></ul>
+    </section>
     <button id="rwisSectionCctv" type="button" class="hdr-btn">인근 CCTV</button>
   </dialog>
   <dialog id="bulletinDetails" class="rwis-bulletin-dialog" aria-labelledby="bulletinDetailsTitle">
