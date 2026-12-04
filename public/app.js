@@ -2629,6 +2629,12 @@ $('settingsBtn').onclick = () => {
   $('settingsBtn').setAttribute('aria-expanded', String(!nextHidden));
   syncSettingsUI();
 };
+$('snowHelperInfo')?.addEventListener('click', ({ currentTarget }) => {
+  const notice = $('snowHelperNotice');
+  notice.hidden = !notice.hidden;
+  currentTarget.setAttribute('aria-expanded', String(!notice.hidden));
+});
+
 $('closeSettings').onclick = () => {
   $('settingsPanel').hidden = true;
   $('settingsBtn').setAttribute('aria-expanded', 'false');
