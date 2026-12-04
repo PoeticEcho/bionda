@@ -586,14 +586,30 @@ test('도로살얼음상황판 최종 고도화: 7개 RWIS 콜아웃(습도 조�
   assert.equal(hamLines.titleLeft, '함양(95k)');
   assert.equal(hamLines.titleRight, '3.0°');
   assert.equal(hamLines.subLine, '노면 5.1° - 건조 (72%)');
+  const hamVisibility = formatRwisCalloutLines(stnHamyang, { visibility: 28972, roadTemp: null, temp: null }, 'vir');
+  assert.equal(hamVisibility.titleRight, '');
+  assert.equal(hamVisibility.subLine, '가시거리 28,972 m');
+  assert.equal(hamVisibility.isFault, false);
+  const hamMissing = formatRwisCalloutLines(stnHamyang, { visibility: null, roadTemp: 5.1 }, 'vir');
+  assert.equal(hamMissing.subLine, '가시거리 결측');
+  assert.equal(hamMissing.isFault, true);
+  assert.equal(formatRwisCalloutLines(stnHamyang, null, 'vir').subLine, '지점 자료 미수신');
 
   // 2) 습도가 없는 교량 결빙관측소: 괄호 완전 생략 ('노면 4.3° - 건조')
   const stnJuksan = CORRIDOR_MAP_STATIONS.find(s => s.stnId === '14409');
   const jukLines = formatRwisCalloutLines(stnJuksan, { temp: null, roadTemp: 4.3, humidity: null, surfaceState: '건조' });
   assert.equal(jukLines.titleLeft, '죽산천교(103k)');
-  assert.equal(jukLines.titleRight, '교량');
+  assert.equal(jukLines.titleRight, '');
   assert.equal(jukLines.subLine, '노면 4.3° - 건조');
   assert.ok(!jukLines.subLine.includes('('), '습도 결측 시 괄호가 표시되면 안 됨');
+  for (const stationId of ['14409', '14410']) {
+    const bridge = CORRIDOR_MAP_STATIONS.find(station => station.stnId === stationId);
+    const observation = { temp: null, roadTemp: 4.3, visibility: null };
+    assert.equal(formatRwisCalloutLines(bridge, observation).titleRight, '');
+    const visibility = formatRwisCalloutLines(bridge, observation, 'vir');
+    assert.equal(visibility.subLine, '가시거리 —');
+    assert.equal(visibility.isFault, false);
+  }
 
   // 3) 구간 카드 기준 관측소 표기 ('함양(도) 기준' vs '죽산천교 기준')
   assert.equal(formatStationBasisLabel('함양(도)'), '함양(도) 기준');
