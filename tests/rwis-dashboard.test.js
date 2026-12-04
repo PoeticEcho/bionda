@@ -588,8 +588,11 @@ test('도로살얼음상황판 최종 고도화: 7개 RWIS 콜아웃(습도 조�
   assert.equal(hamLines.subLine, '노면 5.1° - 건조 (72%)');
   const hamVisibility = formatRwisCalloutLines(stnHamyang, { visibility: 28972, roadTemp: null, temp: null }, 'vir');
   assert.equal(hamVisibility.titleRight, '');
-  assert.equal(hamVisibility.subLine, '가시거리 28,972 m');
+  assert.equal(hamVisibility.subLine, '가시거리 29.0km');
   assert.equal(hamVisibility.isFault, false);
+  for (const [visibility, label] of [[29649, '29.6'], [29650, '29.7'], [350, '0.4']]) {
+    assert.equal(formatRwisCalloutLines(stnHamyang, { visibility }, 'vir').subLine, `가시거리 ${label}km`);
+  }
   const hamMissing = formatRwisCalloutLines(stnHamyang, { visibility: null, roadTemp: 5.1 }, 'vir');
   assert.equal(hamMissing.subLine, '가시거리 결측');
   assert.equal(hamMissing.isFault, true);
