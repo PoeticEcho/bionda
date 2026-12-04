@@ -1423,6 +1423,9 @@ function formatObservedRain(mm) {
 /* ───────────────────── 우측 KPI + 도로관측 + 13개소 단기예보 + CCTV ───────────────────── */
 function renderSidePanel(enriched) {
   // 1. 3 TV KPIs
+  const isVisibility = state.metric === 'vir';
+  const zeroLevelLabel = isVisibility ? '위험정보 없음' : LEVEL_NAME[0];
+  $('kpiMaxRiskLabel').textContent = isVisibility ? '가시거리 최고등급' : '도로살얼음 최고등급';
   const counts = [0, 0, 0, 0];
   let missingZones = 0;
   let maxLv = 0;
@@ -1444,9 +1447,10 @@ function renderSidePanel(enriched) {
   } else {
     kpiMax.className = `rwis-kpi lv-${maxLv}`;
     $('kpiMaxRiskVal').className = `rk-val c-${maxLv}`;
-    $('kpiMaxRiskVal').textContent = `${LEVEL_NAME[maxLv]} (${maxLv}단계) · ${counts[maxLv]}/${enriched.zones.length}`;
+    const levelLabel = maxLv === 0 ? zeroLevelLabel : LEVEL_NAME[maxLv];
+    $('kpiMaxRiskVal').textContent = `${levelLabel} (${maxLv}단계) · ${counts[maxLv]}/${enriched.zones.length}`;
     const missNote = missingZones > 0 ? ` · 판정불가 ${missingZones}` : '';
-    $('kpiMaxRiskSub').textContent = `위험 ${counts[3]} · 주의 ${counts[2]} · 관심 ${counts[1]} · 안전 ${counts[0]}${missNote}`;
+    $('kpiMaxRiskSub').textContent = `위험 ${counts[3]} · 주의 ${counts[2]} · 관심 ${counts[1]} · ${zeroLevelLabel} ${counts[0]}${missNote}`;
   }
 
   const coldest = enriched.coldestRoadStation;
