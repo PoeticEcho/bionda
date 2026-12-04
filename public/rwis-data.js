@@ -102,7 +102,7 @@ export function formatRwisCalloutLines(stnMeta, obs, metric = 'fsm') {
   if (metric === 'vir' && obs) {
     const hasVisibility = Number.isFinite(obs.visibility) && obs.visibility >= 0;
     const missing = !hasVisibility && !isBridgeStn;
-    const value = hasVisibility ? `${Math.round(obs.visibility).toLocaleString('ko-KR')} m` : (missing ? '결측' : '—');
+    const value = hasVisibility ? `${(Math.round(obs.visibility / 100) / 10).toFixed(1)}km` : (missing ? '결측' : '—');
     return {
       titleLeft,
       titleRight: '',
