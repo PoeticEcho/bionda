@@ -98,3 +98,27 @@ export function summarizeAlertCollector(report, nowMs = Date.now()) {
   const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
   return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
 }
+
+export function warningNoticeTitle(event, now = Date.now()) {
+  const isClear = ['해제', '대치해제', '변경해제'].includes(event.action);
+  const pending = event.effectiveAt > now ? ' 예정' : '';
+  if (event.action === '해제' && event.level === '예비특보') return `${event.kind} 예비특보 취소${pending}`;
+  const warning = event.level === '예비특보' ? `${event.kind} 예비특보` : `${event.kind}${event.level}`;
+  if (event.previousLevel) {
+    const levels = ['예비특보', '주의보', '경보'];
+    const action = levels.indexOf(event.level) > levels.indexOf(event.previousLevel) ? '격상' : '하향';
+    return `${warning} ${action}${pending}`;
+  }
+  return `${warning} ${event.action}${isClear ? pending : ''}`;
+}
+
+export function isReplacedWarningNotice(event, notices) {
+  return event.action === '대치해제' && notices.some(replacement =>
+    replacement.previousLevel === event.level && replacement.regionCode === event.regionCode
+    && replacement.kind === event.kind && replacement.announcedAt === event.announcedAt);
+}
+
+export const WEB_ALERT_CATEGORIES = [
+  { id: 'ice', label: '도로살얼음 변경 알림' },
+  { id: 'warning', label: '재난 특보 알림' }
+];

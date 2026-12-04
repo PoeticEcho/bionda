@@ -1,4 +1,4 @@
-import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
+import { isReplacedWarningNotice, matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
 import { ROAD_PUSH_POLICY } from './road-push-policy.js';
 
 export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
@@ -476,8 +476,11 @@ export class AlertCollection {
       }
       for (const event of events) {
         if (event.announcedAt < claim.from || event.announcedAt > receivedAt) continue;
-        this.sql.exec('INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data) VALUES (?, ?, ?, ?)',
-          event.key, event.announcedAt, receivedAt, JSON.stringify(event));
+        const stored = this.sql.exec(`INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data)
+          VALUES (?, ?, ?, ?) RETURNING id`, event.key, event.announcedAt, receivedAt, JSON.stringify(event));
+        if ([...stored].length && this.roadPush && !isReplacedWarningNotice(event, events)) {
+          this.roadPush.observeWarning(event, receivedAt);
+        }
       }
       this.sql.exec('DELETE FROM warning_notices WHERE announced_at < ?', receivedAt - NOTICE_HISTORY_MS);
       this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'complete', lastReceivedAt: receivedAt, retryAt: null, error: null });

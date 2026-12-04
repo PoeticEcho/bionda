@@ -66,7 +66,7 @@ function sqliteContext() {
           return [];
         }
         const statement = database.prepare(query);
-        return query.startsWith('SELECT') ? statement.all(...args) : statement.run(...args);
+        return /^(SELECT|PRAGMA)\b|\bRETURNING\b/i.test(query) ? statement.all(...args) : statement.run(...args);
       } },
       transactionSync(callback) {
         database.exec('BEGIN');
