@@ -45,6 +45,22 @@ function appendLine(list, text) {
   list.append(li);
 }
 
+export function sharedAlertTimes(report, delayed, { showWarningTime = true, showWarningDelay = true } = {}) {
+  if (!report) return [];
+  const { warnings, fsm, frg, vir } = report.sources;
+  const entries = [
+    ...(showWarningTime ? [['특보', warnings, warnings.lastReceivedAt, showWarningDelay]] : []),
+    ['살얼음', fsm, fsm.lastReceivedSlot],
+    ...(vir ? [['가시거리', vir, vir.lastReceivedSlot]] : []),
+    ['012 분석', frg, frg.lastReceivedSlot]
+  ];
+  return entries.map(([name, source, stamp, showDelay = true]) => {
+    const time = Number.isFinite(stamp) ? clock.format(stamp) : '—';
+    const qualifier = !showDelay ? '' : delayed || source.stale ? ' 지연' : source.status === 'partial' ? ' 일부 결측' : '';
+    return `${name} ${time}${qualifier}`;
+  });
+}
+
 export function renderSharedAlerts(target, report, delayed, { showWarningTime = true } = {}) {
   if (!target) return;
   target.hidden = !report;
@@ -52,18 +68,8 @@ export function renderSharedAlerts(target, report, delayed, { showWarningTime = 
   const status = target.querySelector('[data-alert-status]');
   const currentList = target.querySelector('[data-alert-current]');
   const endedList = target.querySelector('[data-alert-ended]');
-  const sourceLabel = (name, source, timestamp) => {
-    const hm = Number.isFinite(timestamp) ? clock.format(timestamp) : '—';
-    const qualifier = delayed || source.stale ? ' 지연' : source.status === 'partial' ? ' 일부 결측' : '';
-    return `${name} ${hm}${qualifier}`;
-  };
   const { warnings, fsm, frg, vir } = report.sources;
-  status.textContent = [
-    ...(showWarningTime ? [sourceLabel('특보', warnings, warnings.lastReceivedAt)] : []),
-    sourceLabel('살얼음', fsm, fsm.lastReceivedSlot),
-    ...(vir ? [sourceLabel('가시거리', vir, vir.lastReceivedSlot)] : []),
-    sourceLabel('012 분석', frg, frg.lastReceivedSlot)
-  ].join(' · ');
+  status.textContent = sharedAlertTimes(report, delayed, { showWarningTime }).join(' · ');
 
   currentList.replaceChildren();
   for (const warning of report.warnings) {

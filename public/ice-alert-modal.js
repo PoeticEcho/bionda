@@ -18,8 +18,11 @@ export const POPUP_AUTO_CLOSE_SEC = 60;      // 1분(60초) 카운트다운 후 
 export const POPUP_MAX_EXTEND_SEC = 300;     // 스크롤·터치 시 최초 노출 시점 기준 최대 5분(300초)까지 유예
 export const POPUP_INTERACTION_GRACE_SEC = 30; // 스크롤·터치 후 읽기 유예 연장 폭(초)
 export const POPUP_READING_PAUSE_MS = 5000;  // 스크롤·터치 직후 카운트다운 일시정지 표시 시간(ms)
-export const ALERT_CHIME_INTERVAL_MS = 2200; // 약 2.2초 간격 반복
-export const ALERT_CHIME_REPEAT_COUNT = 5;   // 0s, 2.2s, 4.4s, 6.6s, 8.8s (약 10초간 반복 알림음)
+export const ALERT_CHIME_INTERVAL_MS = 1050;
+export const ALERT_CHIME_REPEAT_COUNT = 3;
+export function alertChimeRepeatCount(settings) {
+  return [1, 3, 10].includes(settings?.soundRepeat) ? settings.soundRepeat : ALERT_CHIME_REPEAT_COUNT;
+}
 
 const ACK_TTL_MS = 3 * 3600 * 1000;     // 사용자 직접 확인(Ack) 3시간 유지 (등급 해제 시 즉시 초기화, 2->3 격상 시 즉시 재알림)
 const DISMISS_TTL_MS = 3 * 3600 * 1000; // 자동 닫힘(재오픈 방지) 상태 3시간 유지 (등급 해제·재격상 시 즉시 초기화)
@@ -1662,23 +1665,26 @@ function playSingleChimeBurst(kind = 'warning', level = 2) {
       : level >= 3
         ? [587.33, 783.99, 987.77, 1174.66]
         : [523.25, 659.25, 880.0];
-    const oscType = kind !== 'clear' && level >= 3 ? 'sawtooth' : 'triangle';
+    const oscType = kind === 'clear' ? 'sine' : 'triangle';
+    const spacing = level >= 3 ? 0.14 : 0.17;
+    const peak = level >= 3 ? 0.17 : 0.13;
     notes.forEach((freq, idx) => {
       const osc = sharedAudioCtx.createOscillator();
       const gain = sharedAudioCtx.createGain();
       osc.type = oscType;
-      osc.frequency.setValueAtTime(freq, now + idx * 0.13);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.13);
-      gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.13 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.13 + 0.28);
+      const at = now + idx * spacing;
+      osc.frequency.setValueAtTime(freq, at);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(peak, at + 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.39);
       osc.connect(gain);
       gain.connect(sharedAudioCtx.destination);
       activeOscillators.push(osc);
       osc.onended = () => {
         activeOscillators = activeOscillators.filter(o => o !== osc);
       };
-      osc.start(now + idx * 0.13);
-      osc.stop(now + idx * 0.13 + 0.31);
+      osc.start(at);
+      osc.stop(at + 0.41);
     });
     return true;
   } catch {
@@ -1721,12 +1727,9 @@ export function getActiveAlertChimeCount() {
   return activeChimeTimers.length;
 }
 
-function playIceEscalationChime(level = 2, canPlay = () => true) {
-  startRepeatingAlertChime({ kind: 'warning', level, repeat: true, canPlay });
-}
-
 export function mountIceAlertModal({
   soundEnabled = () => true,
+  soundRepeat = () => ALERT_CHIME_REPEAT_COUNT,
   onAcknowledge = null,
   onAutoClose = null,
   onSelectItem = null,
@@ -2385,7 +2388,7 @@ export function mountIceAlertModal({
         startRepeatingAlertChime({
           kind: ev.isAllClear ? 'clear' : 'warning',
           level: ev.isAllClear ? 2 : Math.max(2, ev.popupLevel || 2),
-          repeat: true,
+          repeatCount: soundRepeat(),
           canPlay: soundEnabled
         });
       }
@@ -2482,7 +2485,7 @@ export function mountIceAlertModal({
     if (!silent) {
       startCountdown();
       confirmBtn?.focus({ preventScroll: true });
-      if (soundEnabled()) playIceEscalationChime(ev.popupLevel, soundEnabled);
+      if (soundEnabled()) startRepeatingAlertChime({ level: ev.popupLevel, repeatCount: soundRepeat(), canPlay: soundEnabled });
     }
   }
 

@@ -300,7 +300,9 @@ test('service worker shows validated events and restores an internal section dee
   await dispatch('push', { data: { json: () => official } });
   assert.equal(notifications.length, 2);
   await dispatch('notificationclick', { notification: { close() {}, data: notifications[1].options.data } });
-  assert.equal(opened[1], origin + '/index.html#officialWarningNotices');
+  assert.equal(opened[1], origin + '/diagnostics.html#officialWarningNotices');
+  await dispatch('notificationclick', { notification: { close() {}, data: { path: './index.html#officialWarningNotices' } } });
+  assert.equal(opened[2], origin + '/diagnostics.html#officialWarningNotices');
 });
 
 test('관할 전체 구독은 공식 특보와 살얼음 변경을 종류별로 전달하며 기존 기기 설정을 보존한다', { skip: !DatabaseSync }, async t => {

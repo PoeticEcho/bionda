@@ -278,12 +278,15 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     ok: true, status: 'complete', lastReceivedAt: now, cursor: 9,
     events: [event(9, now - 1000), event(8, startedAt - 60000)]
   });
-  for (const failure of [null, { ok: true, status: 'failed', cursor: 0, events: [] }]) {
+  for (const [container, failure] of [
+    [null, null],
+    [{ querySelector: key => nodes[key] }, { ok: true, status: 'failed', cursor: 0, events: [] }]
+  ]) {
     report = failure;
     now = startedAt;
     cursorStore.clear();
     events.length = 0;
-    startOfficialWarningNotices({ querySelector: key => nodes[key] }, {
+    startOfficialWarningNotices(container, {
       onNotice: notices => events.push(...notices.map(item => item.id))
     });
     await new Promise(resolve => setImmediate(resolve));
@@ -353,12 +356,13 @@ test('공식 통보는 지역·종류별로 격상과 다른 특보의 해제, �
   assert.deepEqual(delayed.events, complete.events);
 });
 
-test('관할 5개 특보구역 정밀 매칭, 살얼음상황판 중앙 알림판 카드 변환, 10초 반복 알림음 제어를 검증한다', async () => {
+test('관할 5개 특보구역 정밀 매칭, 살얼음상황판 중앙 알림판 카드 변환, 1·3·10회 반복 알림음 제어를 검증한다', async () => {
   const { WATCH_WARNING_REGIONS, matchWatchedWarningZone } = await import('../public/rwis-scope.js');
   const { warningMatchesPlace } = require('../lib/bionda-core');
   const {
     ALERT_CHIME_INTERVAL_MS,
     ALERT_CHIME_REPEAT_COUNT,
+    alertChimeRepeatCount,
     evaluateWarningNoticeModal,
     startRepeatingAlertChime,
     stopAlertChime,
@@ -445,14 +449,18 @@ test('관할 5개 특보구역 정밀 매칭, 살얼음상황판 중앙 알림�
     }
   };
   try {
-    const rep = startRepeatingAlertChime({ kind: 'warning', level: 3, repeat: true });
-    assert.equal(rep.burstsScheduled, ALERT_CHIME_REPEAT_COUNT);
-    assert.deepEqual(rep.offsetsMs, [0, 2200, 4400, 6600, 8800]);
-    assert.equal(ALERT_CHIME_INTERVAL_MS * (ALERT_CHIME_REPEAT_COUNT - 1), 8800);
-    assert.equal(getActiveAlertChimeCount(), 4);
+    assert.equal(alertChimeRepeatCount({ sound: true }), ALERT_CHIME_REPEAT_COUNT);
+    assert.equal(alertChimeRepeatCount({ soundRepeat: 7 }), ALERT_CHIME_REPEAT_COUNT);
+    for (const count of [1, 3, 10]) {
+      const rep = startRepeatingAlertChime({ kind: 'warning', level: 3, repeatCount: alertChimeRepeatCount({ soundRepeat: count }) });
+      assert.equal(rep.burstsScheduled, count);
+      assert.deepEqual(rep.offsetsMs, Array.from({ length: count }, (_, i) => i * ALERT_CHIME_INTERVAL_MS));
+      assert.equal(getActiveAlertChimeCount(), count - 1);
+      stopAlertChime();
+      assert.equal(getActiveAlertChimeCount(), 0);
+    }
     assert.ok(createdOscCount >= 4);
-    stopAlertChime();
-    assert.equal(getActiveAlertChimeCount(), 0);
+    assert.equal(startRepeatingAlertChime({ canPlay: () => false }).burstsScheduled, 0);
 
     const single = startRepeatingAlertChime({ kind: 'warning', level: 2, repeat: false });
     assert.equal(single.burstsScheduled, 1);

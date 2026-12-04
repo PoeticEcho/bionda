@@ -1,5 +1,5 @@
 import { webPushCoversIce } from './road-push-ui.js';
-import { renderSharedAlerts, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
+import { sharedAlertTimes, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
 import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from './rwis-scope.js';
@@ -15,7 +15,7 @@ import {
   normalizeRiskGrade,
   evaluateStandbyReturnDirective
 } from './ice.js';
-import { mountIceAlertModal, startRepeatingAlertChime, stopAlertChime } from './ice-alert-modal.js';
+import { alertChimeRepeatCount, mountIceAlertModal, startRepeatingAlertChime, stopAlertChime } from './ice-alert-modal.js';
 import {
   ACTION_STAGE_META,
   formatKstClock,
@@ -25,7 +25,7 @@ import {
 import { resolveStationKm, renderCorridorMiniMap } from './minimap.js';
 import { openPngShare } from './share-dialog.js';
 import { renderOverviewCanvas, renderDetailCanvas } from './share.js';
-import { apiUrl, getApiBase, setApiBase, probeBackend, isBackendAvailable, getBackendStatusSnapshot } from './config.js';
+import { apiUrl, getApiBase, probeBackend, isBackendAvailable } from './config.js';
 import { applyHeroScene, buildHeroSceneInputFromRecord, clearHeroScene } from './hero-scenes.js';
 import {
   readPageCache,
@@ -121,8 +121,9 @@ function persist() {
 const settings = {
   fullscreen: false,
   sound: true,
+  soundRepeat: 3,
   wakeLock: true,
-  sortRisk: true,
+  sortRisk: false,
   darkMode: true,
   showActionCards: false,
   desktopNotify: true,
@@ -133,9 +134,10 @@ const settings = {
 try {
   const savedSettings = JSON.parse(localStorage.getItem(SETTINGS_KEY));
   if (savedSettings && typeof savedSettings === 'object') {
-    settings.sound = savedSettings.sound ?? true;
+    settings.sound = savedSettings.sound !== false;
+    settings.soundRepeat = alertChimeRepeatCount(savedSettings);
     settings.wakeLock = savedSettings.wakeLock ?? true;
-    settings.sortRisk = savedSettings.sortRisk ?? true;
+    settings.sortRisk = savedSettings.overviewOrder === 'risk';
     settings.darkMode = savedSettings.darkMode ?? true;
     settings.showActionCards = savedSettings.showActionCards ?? false;
     settings.desktopNotify = savedSettings.desktopNotify ?? true;
@@ -155,8 +157,9 @@ function persistSettings() {
       SETTINGS_KEY,
       JSON.stringify({
         sound: settings.sound,
+        soundRepeat: settings.soundRepeat,
         wakeLock: settings.wakeLock,
-        sortRisk: settings.sortRisk,
+        overviewOrder: settings.sortRisk ? 'risk' : 'west-to-east',
         darkMode: settings.darkMode,
         showActionCards: settings.showActionCards,
         desktopNotify: settings.desktopNotify,
@@ -307,14 +310,14 @@ function getEffectiveRecord(p) {
   return { ...baseRec, roadRisk: baseRec.roadRisk || findPlaceRoadRisk(p) };
 }
 
-// Web Audio API 합성 차임벨 (요구사항 7.2 — 실제 특보·위험 알림은 약 10초간 일정 간격 반복, 설정 테스트는 1회 재생)
-export function playAlertTone(type = 'warning') {
+export function playAlertTone(type = 'warning', { repeat = false } = {}) {
   if (!settings.sound && type !== 'test') return;
   const isTest = type === 'test';
   startRepeatingAlertChime({
     kind: type === 'clear' ? 'clear' : 'warning',
     level: 2,
-    repeat: !isTest,
+    repeat,
+    repeatCount: settings.sound ? settings.soundRepeat : 1,
     canPlay: () => isTest || settings.sound
   });
 }
@@ -341,54 +344,18 @@ async function syncWakeLock() {
   updateMonitorStatusBar();
 }
 
-function syncBackendStatusUI() {
-  const badge = $('backendModeBadge');
-  const label = $('backendModeLabel');
-  const input = $('apiBaseInput');
-  const st = getBackendStatusSnapshot();
-  const base = getApiBase();
-  if (input && document.activeElement !== input) {
-    input.value = base;
-  }
-  if (!badge || !label) return;
-  badge.classList.remove('is-live', 'is-snapshot');
-  if (!st) {
-    badge.textContent = '확인중';
-    label.textContent = base ? `연결 확인 중 (${base})` : '동일 서버 /api 및 정적 스냅샷 확인 중…';
-  } else if (st.available) {
-    const obsErr = getLastObsError();
-    badge.textContent = obsErr ? '🟠 일부 지연' : '🟢 실시간 KMA';
-    badge.classList.add(obsErr ? 'is-snapshot' : 'is-live');
-    label.textContent = obsErr
-      ? `백엔드 연결됨(${obsErr}) · 재시도 시 실시간 복구`
-      : st.base
-        ? `외부 백엔드 실시간 연동 중 (${st.base})`
-        : '로컬/서버 Node 백엔드(/api/*) 실시간 기상청 관측 연동 중';
-  } else {
-    badge.textContent = '🟡 스냅샷+모델';
-    badge.classList.add('is-snapshot');
-    label.textContent = st.base
-      ? `연결 실패(${st.base}${st.error ? ': ' + st.error : ''}) · 스냅샷 + Open-Meteo 실시간 동작`
-      : '정적 호스팅(스냅샷 관측) + Open-Meteo 실시간 모델 동작 중';
-  }
-}
-
 // 감시 상태 요약은 [⚙ 설정] 패널 내부 상단에 직관적으로 표시!
 function updateMonitorStatusBar() {
   const dot = $('wakeDot');
   const txt = $('statusSummaryText');
   if (!dot || !txt) return;
   dot.classList.toggle('active', settings.wakeLock);
-  const st = getBackendStatusSnapshot();
-  const modeTxt = st?.available ? '🟢 실시간 기상청' : st ? '🟡 스냅샷+Open-Meteo' : '🔄 연결 확인중';
   const parts = [
     settings.wakeLock ? '👁️ 계속 켜두기 작동 중' : '👁️ 절전 기본',
-    settings.sound ? '🔔 알림 소리 ON' : '🔕 소리 OFF',
-    settings.sortRisk ? '위험지역 정렬됨' : '기본순서',
-    modeTxt
+    settings.sound ? `🔔 알림 소리 ${settings.soundRepeat}회` : '🔕 소리 OFF',
+    settings.sortRisk ? '위험지역 우선' : '서→동 정렬'
   ];
   txt.textContent = parts.join(' · ');
-  syncBackendStatusUI();
 }
 
 // 인앱 특보/위험 변동 토스트 배너 (요구사항 5 — 12초 후 자동 닫힘으로 하단 화면 가림 방지)
@@ -436,7 +403,7 @@ function checkRiskDiffs() {
         `${p.name}(${p.site || ''}) · ${topObj.title} 발효 (${topObj.effectiveText})  해제예정: ${topObj.expiresText}${iceNote}`,
         false
       );
-      playAlertTone('warning');
+      playAlertTone('warning', { repeat: true });
       break;
     } else if (!wrnTop && prevWrn && !officialType(prevWrn)) {
       showAlertToast(p, '특보 현황 변경', `${p.name}(${p.site || ''}) · ${prevWrn} 현황 목록에서 제외 · 공식 해제 확인 전`, true);
@@ -509,6 +476,7 @@ function focusMinimapFromIceAlert(item) {
 
 const iceAlertModal = mountIceAlertModal({
   soundEnabled: () => settings.sound,
+  soundRepeat: () => settings.soundRepeat,
   onSelectItem: focusMinimapFromIceAlert,
   getSectorWarnings: mainSectorWarnings
 });
@@ -516,6 +484,7 @@ const iceAlertModal = mountIceAlertModal({
 let branchAlertMode = 'checking';
 let pendingBranchAlert = null;
 let sharedWarningContext = null;
+let footerAlertTimes = [];
 const legacyWarningContext = new Map();
 
 function cacheMainSectorWarnings(place, warnings, fresh) {
@@ -624,7 +593,7 @@ function checkRoadRiskEscalations(payload) {
         const badge = item.iceLevel === 3 ? '🚨 살얼음 위험(3단계) 격상' : '⚠️ 살얼음 주의(2단계) 격상';
         if (!item.inBranch) {
           showAlertToast(item.linkedPlace, `[선행감시] ${badge}`, `${item.label} · ${prev.iceLevel}단계(${fromLbl}) → ${item.iceLevel}단계 [${toLbl}] 격상`, false);
-          playAlertTone('warning');
+          playAlertTone('warning', { repeat: true });
         }
         const stationId = String(item.id).replace(/^stn:/, '');
         const sections = Object.keys(ZONE_INTEGRATION_MAP).filter(id => ZONE_INTEGRATION_MAP[id].stnIds.includes(stationId));
@@ -880,6 +849,7 @@ function updateUnifiedGlobalStamp() {
     const modelStamp = fmt(latestModel);
     sources.push(`모델 ${modelStamp.slice(0, 5) === fmt(latestObs).slice(0, 5) ? modelStamp.slice(6) : modelStamp}`);
   }
+  sources.push(...footerAlertTimes);
   $('globalStamp').textContent = [
     sources.length ? '기준 자료 · ' + sources.join(' · ') : '자료 확인 중',
     '5분마다 자동 갱신',
@@ -1171,6 +1141,13 @@ function buildCardActionChips(place, unackedCards) {
 }
 
 // 메인 대시보드(8개 지역 고밀도 카드 그리드) 렌더링 (요구사항 1, 2, 3)
+function sortOverviewPlaces(items) {
+  return [...items].sort((a, b) => {
+    const priority = settings.sortRisk ? placeDangerScore(b) - placeDangerScore(a) : 0;
+    return priority || a.lon - b.lon || b.lat - a.lat;
+  });
+}
+
 export function board() {
   $('addBtnText').textContent = `지역 관리 (${places.length}/8)`;
   updateMonitorStatusBar();
@@ -1289,9 +1266,7 @@ export function board() {
       : filter === 'ice-model'
       ? modeledIcePlaces
       : [...places];
-  if (settings.sortRisk) {
-    visible = [...visible].sort((a, b) => placeDangerScore(b) - placeDangerScore(a));
-  }
+  visible = sortOverviewPlaces(visible);
 
   $('grid').replaceChildren(
     ...visible.map(p => {
@@ -1329,12 +1304,12 @@ export function board() {
         badge.title = title;
         badge.append(
           el('span', `${level === 3 ? '🚨' : '❄'} ${label} ${severity}`, 'badge-full'),
-          el('span', `${compactLabel} ${severity}`, 'badge-short')
+          el('span', [compactLabel, severity].filter(Boolean).join(' '), 'badge-short')
         );
         siteLine.append(badge);
       };
       if (officialIceLv > 0) {
-        addIceBadge(officialIceLv, '012 살얼음', '012', `기상청 012선 살얼음 ${officialIceLv}단계`);
+        addIceBadge(officialIceLv, '살얼음', '', `기상청 012선 살얼음 ${officialIceLv}단계`);
       }
       if (iceRank > 0) {
         addIceBadge(iceRank, '자체 예측', '예측', `비온다 자체 결빙 예측 ${iceRank}단계`);
@@ -1360,7 +1335,7 @@ export function board() {
         const fogBadge = el('span', '', `badge-ice rank-${officialFogLv}`);
         fogBadge.title = `기상청 012 FOG(1km) 안개 분석 ${officialFogLv}단계 [${fogLbl}]`;
         fogBadge.append(
-          el('span', `🌫️ 012 안개 ${fogLbl}`, 'badge-full'),
+          el('span', `🌫️ 안개 ${fogLbl}`, 'badge-full'),
           el('span', `🌫${fogLbl}`, 'badge-short')
         );
         siteLine.append(fogBadge);
@@ -1654,10 +1629,10 @@ function renderDetail() {
       const iceBadge = el('span', iceTxt, iceCls);
       iceBadge.title = '기상청 012선 도로살얼음 위험수준(5분주기): 0 안전 / 1 관심 / 2 주의(온도·노면 확인 후 예비살포) / 3 위험(예비살포 실시)';
       const fogTxt = fogLv === null
-        ? '🌫️ 012 안개 정보 없음'
+        ? '🌫️ 안개 정보 없음'
         : fogLv === 0
-          ? '🌫️ 012 안개없음 (0단계)'
-          : `🌫️ 012 안개 ${FOG_RISK_LABELS[fogLv]} (${fogLv}단계)`;
+          ? '🌫️ 안개없음 (0단계)'
+          : `🌫️ 안개 ${FOG_RISK_LABELS[fogLv]} (${fogLv}단계)`;
       const fogBadge = el('span', fogTxt, `badge-ice rank-${fogLv ?? 0}`);
       fogBadge.title = '기상청 012 FOG(1km) 안개 분석: 0 안개없음 / 1 관심 / 2 주의 / 3 위험';
       rightDiv.append(iceBadge, fogBadge);
@@ -2502,7 +2477,7 @@ function shareBriefing() {
     return openPngShare(place.name + ' 상세 브리핑', () =>
       renderDetailCanvas(place, getEffectiveRecord(place), stamp, summary));
   }
-  const sorted = settings.sortRisk ? [...places].sort((a, b) => placeDangerScore(b) - placeDangerScore(a)) : places;
+  const sorted = sortOverviewPlaces(places);
   return openPngShare('관심지역 종합 브리핑', () => renderOverviewCanvas(sorted, getEffectiveRecord, stamp, summary));
 }
 $('shareBtn').onclick = shareBriefing;
@@ -2629,7 +2604,9 @@ function syncSettingsUI() {
   };
   setPill('togglePcLayout', settings.pcLayout === 'split', '좌우 분할', '상하 기본');
   setPill('toggleFullscreen', !!document.fullscreenElement);
-  setPill('toggleSound', settings.sound);
+  const sound = $('alertSoundCount');
+  sound.value = String(settings.sound ? settings.soundRepeat : 0);
+  sound.classList.toggle('on', settings.sound);
   setPill('toggleWakeLock', settings.wakeLock);
   setPill('toggleSortRisk', settings.sortRisk);
   setPill('toggleDark', settings.darkMode);
@@ -2669,16 +2646,17 @@ $('toggleFullscreen').onclick = async () => {
 };
 document.addEventListener('fullscreenchange', syncSettingsUI);
 
-$('toggleSound').onclick = () => {
-  settings.sound = !settings.sound;
+$('alertSoundCount').onchange = event => {
+  const count = Number(event.currentTarget.value);
+  settings.sound = count !== 0;
+  if (settings.sound) settings.soundRepeat = alertChimeRepeatCount({ soundRepeat: count });
+  stopAlertChime();
   persistSettings();
   syncSettingsUI();
-  if (settings.sound) playAlertTone('test');
-  else stopAlertChime();
 };
 $('testSoundBtn').onclick = e => {
   e.stopPropagation();
-  playAlertTone('test');
+  playAlertTone('test', { repeat: true });
 };
 $('toggleWakeLock').onclick = () => {
   settings.wakeLock = !settings.wakeLock;
@@ -2702,32 +2680,6 @@ $('toggleActionCards').onclick = () => {
   persistSettings();
   syncSettingsUI();
   render();
-};
-
-$('saveApiBaseBtn').onclick = async () => {
-  const raw = ($('apiBaseInput')?.value || '').trim();
-  if (raw && !/^https:\/\//i.test(raw) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(raw)) {
-    const lbl = $('backendModeLabel');
-    if (lbl) lbl.textContent = '⚠ 보안을 위해 https:// 주소(또는 localhost)만 입력할 수 있습니다.';
-    return;
-  }
-  const clean = setApiBase(raw);
-  if ($('apiBaseInput')) $('apiBaseInput').value = clean;
-  clearPageCache(OVERVIEW_CACHE_KEY);
-  lastLiveOverviewSyncAt = 0;
-  await probeBackend(true);
-  updateMonitorStatusBar();
-  refresh(true);
-};
-
-$('resetApiBaseBtn').onclick = async () => {
-  setApiBase('');
-  clearPageCache(OVERVIEW_CACHE_KEY);
-  lastLiveOverviewSyncAt = 0;
-  if ($('apiBaseInput')) $('apiBaseInput').value = getApiBase();
-  await probeBackend(true);
-  updateMonitorStatusBar();
-  refresh(true);
 };
 
 $('toastCloseBtn').onclick = () => {
@@ -3014,9 +2966,10 @@ window.addEventListener('storage', e => {
   if (e.key === SETTINGS_KEY) {
     try {
       const next = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-      if (typeof next?.sound === 'boolean' && next.sound !== settings.sound) {
-        settings.sound = next.sound;
-        if (!settings.sound) stopAlertChime();
+      if (next.sound !== settings.sound || alertChimeRepeatCount(next) !== settings.soundRepeat) {
+        settings.sound = next.sound !== false;
+        settings.soundRepeat = alertChimeRepeatCount(next);
+        stopAlertChime();
         syncSettingsUI();
       }
       if (typeof next?.darkMode === 'boolean' && next.darkMode !== settings.darkMode) {
@@ -3040,7 +2993,8 @@ startSharedAlertFeed(({ report, mode, delayed }) => {
   branchAlertMode = mode;
   sharedWarningContext = report ? { report, delayed: delayed || report.sources.warnings.stale } : null;
   iceAlertModal.refreshWarningContext();
-  renderSharedAlerts($('sharedAlertPanel'), report, delayed);
+  footerAlertTimes = sharedAlertTimes(report, delayed, { showWarningDelay: false });
+  updateUnifiedGlobalStamp();
   if (report) {
     pendingBranchAlert = null;
     const { zones } = enrichZonesWithBionda({ collectedZones: report.zones });
@@ -3055,21 +3009,14 @@ startSharedAlertFeed(({ report, mode, delayed }) => {
   }
 });
 route();
-function openWarningNoticesFromLink() {
-  if (location.hash !== '#officialWarningNotices') return;
-  $('officialWarningNotices').open = true;
-}
-openWarningNoticesFromLink();
-window.addEventListener('hashchange', openWarningNoticesFromLink);
-
-startOfficialWarningNotices($('officialWarningNotices'), {
+startOfficialWarningNotices(null, {
   onStatus: ready => { officialWarningFeedReady = ready; },
   onNotice: events => {
     const latest = events[0];
     const cleared = events.every(event => ['해제', '변경해제'].includes(event.action) && event.effectiveAt <= Date.now());
     const count = events.length > 1 ? ` 외 ${events.length - 1}건` : '';
     showAlertToast(null, '기상청 특보 통보', `${latest.region} ${warningNoticeTitle(latest)}${count}`, cleared);
-    playAlertTone(cleared ? 'clear' : 'warning');
+    playAlertTone(cleared ? 'clear' : 'warning', { repeat: true });
   }
 });
 // 화면 캐시가 최신이라 일반 갱신을 미뤄도 경보는 즉시 조회한다.

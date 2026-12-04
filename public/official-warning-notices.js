@@ -26,7 +26,7 @@ export function warningHealthText(health, unavailable = false) {
   return [status, last, gaps].filter(Boolean).join(' · ');
 }
 
-function renderNotices(container, report) {
+export function renderOfficialWarningNotices(container, report) {
   const rows = report.events;
   const list = container.querySelector('ul');
   const lastStamp = Number.isFinite(report.lastReceivedAt) ? ` · 수신 ${kstNoticeTime.format(report.lastReceivedAt)}` : '';
@@ -43,19 +43,12 @@ function renderNotices(container, report) {
 export function startOfficialWarningNotices(container, {
   cursorKey = CURSOR_KEY, onNotice = () => {}, onStatus = () => {}, onHealth = () => {}
 } = {}) {
-  if (!container) return;
-  const healthLine = document.getElementById('warningCollectionHealth');
   const watchingSince = Date.now();
   let busy = false;
   let delayedAtStartup = false;
   let cursor = null;
-  let noticeTimeout;
   let lastHealth = null;
   const publishHealth = (unavailable = false) => {
-    if (healthLine) {
-      healthLine.textContent = warningHealthText(lastHealth, unavailable);
-      healthLine.classList.toggle('is-delayed', unavailable || lastHealth?.delayed === true);
-    }
     onHealth(lastHealth, unavailable);
   };
   const refresh = async () => {
@@ -66,7 +59,7 @@ export function startOfficialWarningNotices(container, {
       if (!response.ok) throw new Error('특보 통보 이력 응답 오류');
       const report = await response.json();
       if (!report?.ok || !Array.isArray(report.events) || !Number.isSafeInteger(report.cursor)) throw new Error('특보 통보 이력 형식 오류');
-      renderNotices(container, report);
+      if (container) renderOfficialWarningNotices(container, report);
       if (report.warningHealth) lastHealth = report.warningHealth;
       publishHealth(!report.warningHealth);
       const ready = report.status === 'complete' && Number.isFinite(report.lastReceivedAt)
@@ -74,7 +67,7 @@ export function startOfficialWarningNotices(container, {
       onStatus(ready);
       if (!ready) {
         if (cursor === null) delayedAtStartup = true;
-        container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
+        if (container) container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
         return;
       }
       const notify = () => {
@@ -90,15 +83,7 @@ export function startOfficialWarningNotices(container, {
         cursor = Math.max(cursor ?? 0, report.cursor);
         try { localStorage.setItem(cursorKey, String(cursor)); } catch {}
         const notices = fresh.filter(event => !isReplacedWarningNotice(event, fresh));
-        if (notices.length) {
-          const banner = document.getElementById('officialWarningNoticeStatus');
-          if (banner) {
-            banner.textContent = `새 특보 통보 ${notices.length}건 · ${notices[0].region} ${warningNoticeTitle(notices[0])}`;
-            clearTimeout(noticeTimeout);
-            noticeTimeout = setTimeout(() => { banner.textContent = ''; }, 20000);
-          }
-          onNotice(notices);
-        }
+        if (notices.length) onNotice(notices);
       };
       if (navigator.locks) await navigator.locks.request(cursorKey, notify);
       else notify();
@@ -106,7 +91,7 @@ export function startOfficialWarningNotices(container, {
       if (cursor === null) delayedAtStartup = true;
       publishHealth(true);
       onStatus(false);
-      container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
+      if (container) container.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
     } finally {
       busy = false;
     }
