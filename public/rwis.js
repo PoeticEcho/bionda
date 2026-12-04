@@ -765,13 +765,14 @@ function renderCorridorMap(enriched) {
 
   const CARD_W = 224;
   const CARD_H = 58;
+  const isVisibility = state.metric === 'vir';
   const rwisRenderList = [];
   if (state.showRoadTemps && state.roadStations.length) {
     const stnMap = new Map(state.roadStations.map(s => [String(s.stnId), s]));
     const stnRisks = indexStationRisks(state.roadRisk);
     for (const stn of CORRIDOR_MAP_STATIONS) {
       const obs = stnMap.get(stn.stnId) || null;
-      const lines = formatRwisCalloutLines(stn, obs);
+      const lines = formatRwisCalloutLines(stn, obs, state.metric);
       const isFault = Boolean(lines.isFault);
 
       const q = G.map(mapX(stn.lon), mapY(stn.lat));
@@ -781,9 +782,10 @@ function renderCorridorMap(enriched) {
         G.rect.y + G.rect.h - CARD_H / 2 - 5, G.dockY(dock.cy)));
       const anchorY = dock.row === 'top' ? dcy + CARD_H / 2 : dcy - CARD_H / 2;
 
-      const tr = Number.isFinite(obs?.roadTemp) ? obs.roadTemp : null;
-      const iceLv = normalizeZoneGrade(stnRisks.get(stn.stnId)?.iceLevel) ?? 0;
-      const surfCode = Number(obs?.surfaceCode) || 0;
+      const iceObs = isVisibility ? null : obs;
+      const tr = Number.isFinite(iceObs?.roadTemp) ? iceObs.roadTemp : null;
+      const iceLv = isVisibility ? 0 : (normalizeZoneGrade(stnRisks.get(stn.stnId)?.iceLevel) ?? 0);
+      const surfCode = Number(iceObs?.surfaceCode) || 0;
       let barCol = isLight ? '#0284c7' : '#38dbf8';
       let subCol = isLight ? '#155e59' : '#a7e8dc';
       let strokeCol = isLight ? 'rgba(2, 132, 199, 0.42)' : 'rgba(56, 219, 248, 0.42)';
@@ -1011,9 +1013,9 @@ function renderCorridorMap(enriched) {
       out.push(`<text x="${-CARD_W / 2 + 18}" y="-4.5" fill="${isLight ? '#0b2427' : '#eefcf9'}" font-size="15.5" font-weight="850" letter-spacing="-0.3">${esc(lines.titleLeft)}</text>`);
       if (lines.hasAir) {
         out.push(`<text x="${CARD_W / 2 - 12}" y="-3" text-anchor="end" fill="${isLight ? '#0b1e21' : '#ffffff'}" font-size="18.5" font-weight="900">${esc(lines.titleRight)}</text>`);
-      } else if (lines.isFault) {
+      } else if (lines.titleRight && lines.isFault) {
         out.push(`<text x="${CARD_W / 2 - 12}" y="-4.5" text-anchor="end" fill="${isLight ? '#b45309' : '#fbbf24'}" font-size="13.5" font-weight="850">${esc(lines.titleRight)}</text>`);
-      } else {
+      } else if (lines.titleRight) {
         out.push(`<text x="${CARD_W / 2 - 12}" y="-5" text-anchor="end" fill="${isLight ? '#466f73' : '#8db4d9'}" font-size="12.5" font-weight="750">${esc(lines.titleRight)}</text>`);
       }
       out.push(`<text x="${-CARD_W / 2 + 18}" y="17.5" fill="${subCol}" font-size="13.5" font-weight="750" letter-spacing="-0.2">${esc(lines.subLine)}</text>`);
@@ -2770,6 +2772,11 @@ document.querySelectorAll('[data-metric]').forEach(btn => {
   btn.addEventListener('click', () => {
     state.metric = btn.dataset.metric;
     document.querySelectorAll('[data-metric]').forEach(b => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+    const isVisibility = state.metric === 'vir';
+    const overlay = $('toggleRoadTempOverlay');
+    overlay.querySelector('.rwis-tool-emoji').textContent = isVisibility ? '👁️' : '🌡️';
+    $('rwisRoadOverlayLabel').textContent = isVisibility ? '시정 실측' : '노면온도';
+    overlay.title = isVisibility ? '지도 위 도로기상관측소 가시거리 실측값 표시' : '지도 위 도로기상관측소 기온·노면온도 표시';
     renderAll();
   });
 });

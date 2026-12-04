@@ -91,13 +91,27 @@ export function formatStationBasisLabel(stationName = '', { isNearbyRef = false,
 
 /**
  * 지도 위 RWIS 콜아웃 카드 2줄 문구 생성 (단위 테스트 가능 순수 함수)
- * - 정상: 1줄 좌 '함양(95k)', 1줄 우 '3.0°' (기온 미설치 교량센서는 '교량'), 2줄 '노면 5.1° - 건조 (40%)'
- * - 자료 행 미수신과 수신한 행의 온도 결측을 구분한다.
+ * - 살얼음 모드는 기온·노면을, 가시거리 모드는 관측소 실측 시정(VS)을 표시한다.
+ * - 자료 행 미수신과 수신한 행의 결측을 구분한다.
  */
-export function formatRwisCalloutLines(stnMeta, obs) {
+export function formatRwisCalloutLines(stnMeta, obs, metric = 'fsm') {
   const shortName = stnMeta?.shortName || String(stnMeta?.label || '').replace(/\(도\)$/, '');
   const kmVal = Number.isFinite(stnMeta?.km) ? Math.round(stnMeta.km) : null;
   const titleLeft = kmVal !== null ? `${shortName}(${kmVal}k)` : shortName;
+  const isBridgeStn = stnMeta?.type === '결빙' || String(obs?.stationType || '').includes('결빙');
+  if (metric === 'vir' && obs) {
+    const hasVisibility = Number.isFinite(obs.visibility) && obs.visibility >= 0;
+    const missing = !hasVisibility && !isBridgeStn;
+    const value = hasVisibility ? `${Math.round(obs.visibility).toLocaleString('ko-KR')} m` : (missing ? '결측' : '—');
+    return {
+      titleLeft,
+      titleRight: '',
+      hasAir: false,
+      isFault: missing,
+      subLine: `가시거리 ${value}`,
+      hasHum: false
+    };
+  }
   const hasRoad = Number.isFinite(obs?.roadTemp);
   const hasAir = Number.isFinite(obs?.temp);
   const isFault = !obs || (!hasRoad && !hasAir);
@@ -113,8 +127,7 @@ export function formatRwisCalloutLines(stnMeta, obs) {
     };
   }
 
-  const isBridgeStn = stnMeta?.type === '결빙' || String(obs?.stationType || '').includes('결빙');
-  const titleRight = hasAir ? `${obs.temp.toFixed(1)}°` : (isBridgeStn ? '교량' : '기온 결측');
+  const titleRight = hasAir ? `${obs.temp.toFixed(1)}°` : (isBridgeStn ? '' : '기온 결측');
   const trTxt = hasRoad ? `노면 ${obs.roadTemp.toFixed(1)}°` : '노면 결측';
   const surfTxt = (obs?.surfaceState && obs.surfaceState !== '관측중')
     ? obs.surfaceState
