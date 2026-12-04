@@ -1,3 +1,4 @@
+import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js';
 import { corridorCatalog } from './cctv-catalog.js';
@@ -263,10 +264,18 @@ function getBaseTrack() {
   return cur;
 }
 
-function buildSceneTransform() {
-  const { width: w, height: h } = RWIS_MAP_SIZE;
+function sceneHeight(stage) {
+  const { width, height } = RWIS_MAP_SIZE;
+  if (!matchMedia('(min-width: 1321px) and (min-height: 860px)').matches) return height;
+  if (!stage?.clientWidth || !stage.clientHeight) return height;
+  return Math.max(340, Math.round(width * stage.clientHeight / stage.clientWidth));
+}
+
+function buildSceneTransform(h = RWIS_MAP_SIZE.height) {
+  const { width: w, height: defaultHeight } = RWIS_MAP_SIZE;
   const head = 66, foot = 62;
-  const fit = { l: 156, r: 156, t: 94, b: 56 };
+  const compact = Math.min(1, (h - head - foot) / (defaultHeight - head - foot));
+  const fit = { l: 156, r: 156, t: Math.max(42, 94 * compact), b: Math.max(42, 56 * compact) };
   const base = getBaseTrack();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const p of base) {
@@ -278,15 +287,17 @@ function buildSceneTransform() {
   const rect = { x: 0, y: head, w, h: h - head - foot };
   const availW = rect.w - fit.l - fit.r;
   const availH = rect.h - fit.t - fit.b;
-  const s = Math.min(availW / (x1 - x0), availH / (y1 - y0));
+  const sy = Math.min(availW / (x1 - x0), availH / (y1 - y0));
+  const sx = h < defaultHeight ? availW / (x1 - x0) : sy;
   const tx = rect.x + fit.l + availW / 2;
   const ty = rect.y + fit.t + availH / 2;
   const rcx = (x0 + x1) / 2;
   const rcy = (y0 + y1) / 2;
-  const map = (x, y) => ({ x: tx + (x - rcx) * s, y: ty + (y - rcy) * s });
+  const map = (x, y) => ({ x: tx + (x - rcx) * sx, y: ty + (y - rcy) * sy });
   const o = map(0, 0);
-  const matrix = `matrix(${n2(s)} 0 0 ${n2(s)} ${n1(o.x)} ${n1(o.y)})`;
-  return { w, h, head, foot, rect, s, map, matrix, base };
+  const matrix = `matrix(${sx.toFixed(5)} 0 0 ${sy.toFixed(5)} ${n1(o.x)} ${n1(o.y)})`;
+  const dockY = y => head + (y - head) * compact;
+  return { w, h, head, foot, rect, compact, map, matrix, base, dockY };
 }
 
 function pointAtKm(km, track) {
@@ -438,6 +449,98 @@ function getEnriched() {
   });
 }
 
+function showDetailedRwisMap(stage) {
+  const zoom = state.mapRotated ? state.mapRotZoom : state.mapZoom;
+  return state.mapBig && isCompactMapBigViewport() ? (zoom ?? 2) > 1.05 : stage.clientWidth >= 850;
+}
+
+function currentRwisLinks(enriched) {
+  const core = getRwisCore();
+  const metric = state.metric;
+  const code = metric === 'vir' ? 'VR' : 'FR';
+  const tm = typeof core?.tm === 'string' && code === 'FR' ? core.tm : core?.tm?.[code];
+  const slot = /^\d{12}$/.test(tm) ? parseTm12ToMs(tm) : Date.parse(tm);
+  const age = Date.now() - slot;
+  const official = metric === 'vir' ? sharedReport?.visibilityZones : sharedReport?.zones;
+  const maxAge = (metric === 'vir' ? 35 : 25) * 60000;
+  const records = new Map();
+  if (!Number.isFinite(age) || age < 0 || age > maxAge || sharedDelayed ||
+      core?.sources?.[code]?.status === 'held' || core?.sources?.[code]?.status === 'unavailable') return records;
+
+  const byZone = new Map(enriched.zones.map(zone => [zone.suffix, zone]));
+  for (const row of core.zones || []) {
+    const zone = byZone.get(row.suffix);
+    const info = row[metric];
+    const direction = row.dir;
+    if (!zone || !['E', 'S'].includes(direction) || !info?.linkGrades?.length) continue;
+    if (zone[metric].held || (metric === 'vir' && row.virHeldSlot)) continue;
+    if (sharedReport) {
+      const authority = official?.[zone.suffix];
+      if (!authority || authority.source !== metric.toUpperCase() || authority.held ||
+          authority.slot !== slot || authority[direction] !== info.level) continue;
+    }
+    const expected = direction === 'E' ? zone[metric].rawE : zone[metric].rawS;
+    if (expected !== info.level) continue;
+    const links = info.linkGrades.map(([id, level]) => ({ id, level, geometry: RWIS_LINK_GEOMETRY[id] }));
+    if (links.some(link => !link.geometry)) continue;
+    if (!records.has(zone.suffix)) records.set(zone.suffix, {});
+    records.get(zone.suffix)[direction] = { links, slot };
+  }
+  return records;
+}
+
+function approximateLinkKm(coord, track) {
+  const x = mapX(coord[0]);
+  const y = mapY(coord[1]);
+  let bestDistance = Infinity;
+  let km = null;
+  for (let i = 1; i < track.length; i++) {
+    const a = track[i - 1];
+    const b = track[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    const distance = Math.hypot(x - a.x - t * dx, y - a.y - t * dy);
+    if (distance >= bestDistance) continue;
+    bestDistance = distance;
+    km = a.km + t * (b.km - a.km);
+  }
+  // 1900 투영 단위/위도 도, 약 111km/도. 본선 기준점에서 0.5km 넘으면 환산 생략.
+  return bestDistance <= GEO.proj.scale * .5 / 111 ? km : null;
+}
+
+function linkMileageLabel(link, track) {
+  const from = approximateLinkKm(link.geometry[0], track);
+  const to = approximateLinkKm(link.geometry.at(-1), track);
+  if (from === null || to === null) return '지도 환산 이정 없음';
+  const start = Math.min(from, to).toFixed(1);
+  const end = Math.max(from, to).toFixed(1);
+  return `약 ${start}${start === end ? '' : '–' + end}km`;
+}
+
+function drawRwisLinkPaths({ links, slot }, direction, G, casing, selected, zone, isLight, drawnLinks) {
+  const lane = state.dir === 'both' ? 8 : 16;
+  const shapes = [];
+  const details = [];
+  const centerlines = [];
+  for (const link of links) {
+    const key = `${direction}:${link.id}`;
+    if (drawnLinks.has(key)) continue;
+    drawnLinks.add(key);
+    const points = link.geometry.map(([lon, lat]) => G.map(mapX(lon), mapY(lat)));
+    const d = polyPath(state.dir === 'both' ? offsetPolyline(points, -8) : points);
+    centerlines.push(d);
+    const color = link.level === null ? '#64748b' : isLight && link.level === 0 ? '#0891b2' : LEVEL_COLORS[link.level];
+    shapes.push(`<path class="rwis-link-segment" data-link="${esc(link.id)}" data-direction="${direction}" data-level="${link.level ?? ''}" d="${d}" fill="none" stroke="${color}" stroke-width="${lane}" stroke-linejoin="round" pointer-events="none"/>`);
+    if (link.level > 0) {
+      const label = `${direction === 'E' ? '대구방향' : '광주방향'} ${LEVEL_NAME[link.level]} · ${linkMileageLabel(link, G.base)} · 링크 ${link.id} · ${formatKstHm(slot)} KST`;
+      details.push(`<path class="rwis-link-hit" data-zone="${zone.suffix}" data-link="${esc(link.id)}" role="button" tabindex="0" aria-label="${esc(label)}" d="${d}" fill="none" stroke="transparent" stroke-width="${lane + 9}"><title>${esc(label)}</title></path>`);
+    }
+  }
+  const casingPath = centerlines.join(' ');
+  return [`<path d="${casingPath}" fill="none" stroke="${casing}" stroke-width="${lane + (selected ? 7 : 4)}" stroke-linejoin="round" pointer-events="none"/>`, ...shapes, ...details];
+}
+
 /* ───────────────────── 50인치 TV SVG 노선도 렌더 ───────────────────── */
 function renderCorridorMap(enriched) {
   const stage = $('rwisMapStage');
@@ -445,7 +548,10 @@ function renderCorridorMap(enriched) {
   state.lastEnriched = enriched;
   const prevScrollLeft = stage.scrollLeft;
   const prevScrollTop = stage.scrollTop;
-  const G = buildSceneTransform();
+  const detailedMap = showDetailedRwisMap(stage);
+  const G = buildSceneTransform(sceneHeight(stage));
+  const sourceLinks = currentRwisLinks(enriched);
+  state.mapRenderLayout = `${G.h}:${detailedMap}`;
   const metricLabel = state.metric === 'vir' ? '가시거리(VIR)' : '도로살얼음(FSM)';
   const dirLabel = state.dir === 'E' ? '대구방향(상행)' : state.dir === 'S' ? '광주방향(하행)' : '양방향';
 
@@ -503,7 +609,7 @@ function renderCorridorMap(enriched) {
   const isLight = isRwisLightMode();
   const out = [];
   out.push('<div id="rwisSvgSizer" class="rwis-svg-sizer">');
-  out.push(`<svg id="rwisCorridorSvg" xmlns="http://www.w3.org/2000/svg" width="${G.w}" height="${G.h}" viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="광주대구선 ${metricLabel} 노선 지도">`);
+  out.push(`<svg id="rwisCorridorSvg" xmlns="http://www.w3.org/2000/svg" width="${G.w}" height="${G.h}" viewBox="0 0 ${G.w} ${G.h}" data-map-detail="${detailedMap ? 'links' : 'ic'}" role="img" aria-label="광주대구선 ${metricLabel} 노선 지도">`);
   out.push(`<defs>
     <linearGradient id="rwPaper" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="${isLight ? '#eef5f4' : '#0b1829'}"/><stop offset="100%" stop-color="${isLight ? '#e2eeec' : '#081322'}"/>
@@ -591,7 +697,7 @@ function renderCorridorMap(enriched) {
     const q = G.map(pb.x, pb.y);
     const off = LABEL_OFFSET[node.name] || { dx: 0, dy: node.side > 0 ? -42 : 44 };
     const lx = Math.max(76, Math.min(G.w - 76, q.x + off.dx));
-    const ly = Math.max(G.rect.y + 30, Math.min(G.rect.y + G.rect.h - 32, q.y + off.dy));
+    const ly = Math.max(G.rect.y + 30, Math.min(G.rect.y + G.rect.h - 32, q.y + off.dy * Math.max(.72, G.compact)));
     const isTn = node.kind === 'tn';
     const isJc = node.kind === 'jc';
     const fontSize = isTn ? 17 : 22;
@@ -630,7 +736,7 @@ function renderCorridorMap(enriched) {
       const iconInfo = getKmaIconInfo(curH);
       const q = G.map(mapX(loc.lon), mapY(loc.lat));
       const px = Math.max(54, Math.min(G.w - 54, q.x + (loc.dx || 0)));
-      const py = Math.max(G.rect.y + 24, Math.min(G.rect.y + G.rect.h - 24, q.y + (loc.dy || 0)));
+      const py = Math.max(G.rect.y + 24, Math.min(G.rect.y + G.rect.h - 24, q.y + (loc.dy || 0) * Math.max(.68, G.compact)));
 
       const isWet = Boolean(curH.wet || Number(curH.rainMm) > 0 || Number(curH.snowCm) > 0);
       const isSnow = Number(curH.snowCm) > 0 || String(curH.pty) === '3' || String(curH.pty) === '2';
@@ -663,7 +769,8 @@ function renderCorridorMap(enriched) {
       const q = G.map(mapX(stn.lon), mapY(stn.lat));
       const dock = stn.dock || { cx: q.x, cy: q.y - 60, row: 'top' };
       const dcx = dock.cx;
-      const dcy = dock.cy;
+      const dcy = Math.max(G.rect.y + CARD_H / 2 + 5, Math.min(
+        G.rect.y + G.rect.h - CARD_H / 2 - 5, G.dockY(dock.cy)));
       const anchorY = dock.row === 'top' ? dcy + CARD_H / 2 : dcy - CARD_H / 2;
 
       const tr = Number.isFinite(obs?.roadTemp) ? obs.roadTemp : null;
@@ -752,48 +859,54 @@ function renderCorridorMap(enriched) {
   }
   out.push('</g>');
 
-  // 5. Highway Corridor Zones (Bidirectional or Single-Direction · 상향 주의·위험 구간 점멸 및 결측 회색 분리)
   out.push('<g class="corridor-zones">');
+  const directions = state.dir === 'both' ? ['E', 'S'] : [state.dir];
+  const markers = [];
+  const drawnLinks = new Set();
   for (const zone of enriched.zones) {
-    const rawPts = zonePoints(zone, G.base).map(p => G.map(p.x, p.y));
+    const points = zonePoints(zone, G.base).map(p => G.map(p.x, p.y));
     const bucket = state.metric === 'vir' ? zone.vir : zone.fsm;
     const selected = state.selectedZoneSuffix === zone.suffix;
-    const centerPath = polyPath(rawPts);
+    const centerPath = polyPath(points);
+    const linked = sourceLinks.get(zone.suffix);
+    const hasSummaryLane = directions.some(direction => !detailedMap || !linked?.[direction]);
 
-    // Outer casing
-    out.push(`<path d="${centerPath}" fill="none" stroke="${selected ? (isLight ? '#0f766e' : '#ffffff') : (isLight ? '#163138' : '#050d18')}" stroke-width="${selected ? 34 : 29}" stroke-linecap="round" stroke-linejoin="round" opacity="${selected ? '0.96' : '0.92'}"/>`);
-
-    if (state.dir === 'both') {
-      const topPts = offsetPolyline(rawPts, -6.5);  // 위: 대구방향 상행 (E)
-      const botPts = offsetPolyline(rawPts, 6.5);   // 아래: 광주방향 하행 (S)
-      const rawE = bucket.rawE;
-      const rawS = bucket.rawS;
-      const colE = rawE === null ? '#64748b' : (LEVEL_COLORS[rawE] || LEVEL_COLORS[0]);
-      const colS = rawS === null ? '#64748b' : (LEVEL_COLORS[rawS] || LEVEL_COLORS[0]);
-      const blinkE = rawE >= 3 ? ' class="rwis-zone-blink-danger"' : rawE === 2 ? ' class="rwis-zone-blink-caution"' : '';
-      const blinkS = rawS >= 3 ? ' class="rwis-zone-blink-danger"' : rawS === 2 ? ' class="rwis-zone-blink-caution"' : '';
-      if (rawE !== null && rawE >= 2) {
-        out.push(`<path${blinkE} d="${polyPath(topPts)}" fill="none" stroke="${colE}" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" opacity="0.34" filter="url(#rwGlow)"/>`);
-      }
-      if (rawS !== null && rawS >= 2) {
-        out.push(`<path${blinkS} d="${polyPath(botPts)}" fill="none" stroke="${colS}" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" opacity="0.34" filter="url(#rwGlow)"/>`);
-      }
-      out.push(`<path${blinkE} d="${polyPath(topPts)}" fill="none" stroke="${colE}" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round"/>`);
-      out.push(`<path${blinkS} d="${polyPath(botPts)}" fill="none" stroke="${colS}" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round"/>`);
-    } else {
-      const rawLv = state.dir === 'E' ? bucket.rawE : bucket.rawS;
-      const col = rawLv === null ? '#64748b' : (LEVEL_COLORS[rawLv] || LEVEL_COLORS[0]);
-      const blinkCls = rawLv >= 3 ? ' class="rwis-zone-blink-danger"' : rawLv === 2 ? ' class="rwis-zone-blink-caution"' : '';
-      if (rawLv !== null && rawLv >= 2) {
-        out.push(`<path${blinkCls} d="${centerPath}" fill="none" stroke="${col}" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" opacity="0.36" filter="url(#rwGlow)"/>`);
-      }
-      out.push(`<path${blinkCls} d="${centerPath}" fill="none" stroke="${col}" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>`);
+    const casing = selected ? (isLight ? '#0f766e' : '#ffffff') : (isLight ? '#163138' : '#050d18');
+    if (hasSummaryLane) {
+      out.push(`<path d="${centerPath}" fill="none" stroke="${casing}" stroke-width="${selected ? 34 : 29}" stroke-linecap="round" stroke-linejoin="round"/>`);
     }
 
-    // Invisible wide hit target for clicking a zone
-    out.push(`<path class="zone-hit" role="button" tabindex="0" aria-label="${esc(zone.name)} 구간 상세" data-zone="${esc(zone.suffix)}" d="${centerPath}" fill="none" stroke="transparent" stroke-width="40" stroke-linecap="round"><title>${esc(zone.name)} (${zone.startKm}–${zone.endKm}km) ${esc(zoneSourcesLabel(zone))}</title></path>`);
+    out.push(`<path class="zone-hit" role="button" tabindex="0" aria-label="${esc(zone.name)} 구간 상세" data-zone="${esc(zone.suffix)}" d="${centerPath}" fill="none" stroke="transparent" stroke-width="36" stroke-linecap="round"><title>${esc(zone.name)} (${zone.startKm}–${zone.endKm}km) ${esc(zoneSourcesLabel(zone))}</title></path>`);
+    for (const direction of directions) {
+      const detail = linked?.[direction];
+      const level = direction === 'E' ? bucket.rawE : bucket.rawS;
+      if (detail && detailedMap) {
+        out.push(...drawRwisLinkPaths(detail, direction, G, casing, selected, zone, isLight, drawnLinks));
+      } else {
+        const sideOffset = state.dir !== 'both' ? 0 : direction === 'E' ? -6.5 : 6.5;
+        const color = level === null ? '#64748b' : LEVEL_COLORS[level];
+        const blink = level >= 3 ? ' class="rwis-zone-blink-danger"' : level === 2 ? ' class="rwis-zone-blink-caution"' : '';
+        const path = polyPath(offsetPolyline(points, sideOffset));
+        if (level !== null && level >= 2) {
+          out.push(`<path${blink} d="${path}" fill="none" stroke="${color}" stroke-width="${sideOffset ? 15 : 24}" stroke-linecap="round" opacity="0.36" pointer-events="none" filter="url(#rwGlow)"/>`);
+          const midpoint = pointAtKm((zone.startKm + zone.endKm) / 2, G.base);
+          const q = G.map(midpoint.x, midpoint.y);
+          markers.push({ zone, direction, level, q, sideOffset });
+        }
+        out.push(`<path${blink} d="${path}" fill="none" stroke="${color}" stroke-width="${sideOffset ? 10.5 : 18}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`);
+      }
+    }
+
+
   }
   out.push('</g>');
+  for (const { zone, direction, level, q, sideOffset } of markers) {
+    const y = q.y + (sideOffset <= 0 ? -19 : 19);
+    out.push(`<g class="rwis-summary-marker" transform="translate(${n1(q.x)} ${n1(y)})" pointer-events="none">
+      <title>${esc(zone.name)} ${direction === 'E' ? '대구방향' : '광주방향'} ${LEVEL_NAME[level]} · IC–IC 요약</title>
+      <path d="M0 -9 9 7H-9Z" fill="${LEVEL_COLORS[level]}" stroke="#142238" stroke-width="2"/>
+    </g>`);
+  }
 
   // 6. Corridor Milepost Ticks (100, 110, 140, 150, 160, 170 — 가조IC 131.1k 인접 130k 생략 및 노선 법선 방향 이격)
   out.push('<g class="mileposts" aria-hidden="true">');
@@ -922,7 +1035,8 @@ function renderCorridorMap(enriched) {
     out.push(`<text x="${lx + 38}" y="${footY + 23}" fill="${isLight ? '#0b2427' : '#e2eefb'}" font-size="16" font-weight="800">${li.text}</text>`);
     lx += 146;
   }
-  out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="14" font-weight="650">방향 · 양방향(위: 대구방향 상행 / 아래: 광주방향 하행) · 이정 95.0–176.0km · 지명: 전북·경남·경북·대구 (함양·거창·합천·고령·달성군)</text>`);
+  const scaleLabel = detailedMap && sourceLinks.size ? '기상청 링크 · 이정은 지도 환산' : 'IC–IC 구간 요약';
+  out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="14" font-weight="650">${scaleLabel} · 양방향(위: 대구 / 아래: 광주) · 함양IC 95.0–옥포JC 176.0km</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(13개소) · CCTV 62지점</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 48}" text-anchor="end" fill="${isLight ? '#4f7477' : '#6f91b4'}" font-size="13.5" font-weight="600">구간 클릭: 상세 · IC/터널 클릭: 인근 실시간 CCTV 재생</text>`);
 
@@ -932,12 +1046,13 @@ function renderCorridorMap(enriched) {
   syncMobileBigMapLayout({ centerInitial: false, prevScrollLeft, prevScrollTop });
 
   // Wire map interactive clicks
-  stage.querySelectorAll('.zone-hit').forEach(el => {
-    el.addEventListener('click', () => openSectionDetail(el.dataset.zone, '.zone-hit'));
+  stage.querySelectorAll('.zone-hit, .rwis-link-hit').forEach(el => {
+    const showDetail = () => openSectionDetail(el.dataset.zone, '.zone-hit', null, el.dataset.link);
+    el.addEventListener('click', showDetail);
     el.addEventListener('keydown', event => {
       if (!['Enter', ' '].includes(event.key)) return;
       event.preventDefault();
-      el.click();
+      showDetail();
     });
   });
   stage.querySelectorAll('.node-hit').forEach(el => {
@@ -1212,11 +1327,33 @@ function renderSectionDetail(enriched) {
     zoneSourcesLabel(zone), observation('노면', obs.roadTemperature), observation('기온', obs.airTemperature),
     `노면 상태 ${obs.surfaceState || '자료 없음'} · 추이 6시간 실측 / 2시간 예측`
   ].map(text => Object.assign(document.createElement('li'), { textContent: text })));
+  const byDirection = currentRwisLinks(enriched).get(zone.suffix);
+  const directions = state.dir === 'both' ? ['E', 'S'] : [state.dir];
+  const details = directions.flatMap(direction => {
+    const entry = byDirection?.[direction];
+    return entry ? entry.links.filter(link => link.level > 0).map(link => ({ direction, slot: entry.slot, link })) : [];
+  });
+  details.sort((a, b) => Number(b.link.id === sectionDetail.linkId) - Number(a.link.id === sectionDetail.linkId)
+    || b.link.level - a.link.level);
+  const unknown = directions.filter(direction => !byDirection?.[direction])
+    .map(direction => direction === 'E' ? '대구방향' : '광주방향');
+  const notes = [];
+  if (details.length) notes.push('이정은 지도 환산값입니다. 출동 위치는 현장 이정표와 대조하세요.');
+  else if (unknown.length < directions.length) notes.push('수신한 세부 구간의 관심 이상 링크 없음');
+  if (unknown.length) notes.push(`${unknown.join('·')} 세부 링크 회차 확인 불가 · IC–IC 기준 표시`);
+  $('rwisSectionLinks').hidden = !notes.length;
+  $('rwisSectionLinksNote').textContent = notes.join(' · ');
+  $('rwisSectionLinkRows').replaceChildren(...details.map(({ direction, slot, link }) => {
+    const label = `${direction === 'E' ? '대구방향' : '광주방향'} ${LEVEL_NAME[link.level]} · ${linkMileageLabel(link, getBaseTrack())} · 링크 ${link.id} · ${formatKstHm(slot)} KST`;
+    return Object.assign(document.createElement('li'), {
+      textContent: label, className: link.id === sectionDetail.linkId ? 'is-selected-link' : ''
+    });
+  }));
 }
 
-function openSectionDetail(suffix, trigger, event = null) {
+function openSectionDetail(suffix, trigger, event = null, linkId = null) {
   if (!Object.hasOwn(ZONE_INTEGRATION_MAP, suffix)) return;
-  sectionDetail = { suffix, trigger, event };
+  sectionDetail = { suffix, trigger, event, linkId };
   state.selectedZoneSuffix = suffix;
   renderAll();
   const dialog = $('rwisSectionDetail');
@@ -1269,8 +1406,8 @@ const SHORT13_ROAD_LABELS = {
 };
 
 function formatObservedRain(mm) {
-  if (!Number.isFinite(mm)) return '—';
-  return mm < 0.1 ? '0 mm' : `${mm.toFixed(1)} mm`;
+  if (!Number.isFinite(mm) || mm < 0.1) return '—';
+  return `${Number(mm.toFixed(1))}mm`;
 }
 
 /* ───────────────────── 우측 KPI + 도로관측 + 13개소 단기예보 + CCTV ───────────────────── */
@@ -1410,29 +1547,32 @@ function renderSidePanel(enriched) {
         const observedDry = rainDetected === false && (!r.currentWeather || r.currentHour?.wet);
         const weatherLabel = rainDetected === true ? '강수' : observedDry ? '무강수' : r.currentWeather;
         const weatherIcon = rainDetected === true ? precipitationIcon : !observedDry && weatherLabel
-          ? renderKmaIconSvg(r.currentHour, 16) : '';
+          ? renderKmaIconSvg(r.currentHour, 14) : '';
         const weatherSource = rainDetected === true || observedDry ? 'AWS 강수 감지 센서' : '기상청 시간별 예보';
         const showRain = rainDetected === true && obs.obsRain15mMm >= 0.1;
         const rain = obs?.obsDayRainMm;
         const station = formatAwsSource(obs);
-        const future = r.precipEvents.length
-          ? `12h ${r.precipEvents.map(event => Number.isFinite(event.hour) ? `${event.hour}시 ${event.type}` : event.type).join(' · ')}`
-          : r.drySky ? `12h ${r.drySky}·무강수` : '12h 예보 일부 수신';
+        const dayRainLabel = Number.isFinite(rain) ? `당일 누적 강수량 ${rain.toFixed(1)}mm` : '당일 누적 강수 관측값 없음';
+        const eventLabels = r.precipEvents.map(event => Number.isFinite(event.hour) ? `${event.hour}시 ${event.type}` : event.type);
+        const future = eventLabels.length
+          ? `12h ${eventLabels[0]}${eventLabels.length > 1 ? ` 외 ${eventLabels.length - 1}` : ''}`
+          : r.drySky ? `12h ${r.drySky}·무강수` : '12h 일부 수신';
+        const fullFuture = eventLabels.length ? `12h ${eventLabels.join(' · ')}` : future;
         return `
           <div class="rwis-s13-card ${cls}">
             <div class="s13-top">
               <span class="s13-place"><span class="s13-cbar" style="background:${area.color}"></span><span class="s13-name">${esc(r.name)}</span> <span class="s13-grp">${esc(place)}</span></span>
               <span class="s13-current" title="${hasObservedTemp ? esc(station) : '기상청 AWS 최신 기온 관측값 없음'}">${esc(current)}</span>
-              <span class="s13-temps ${tempCls}" title="향후 12시간 예보 최고·최저">(최고 ${high} / 최저 ${low})</span>
+              <span class="s13-temps ${tempCls}" title="향후 12시간 예보 최고 ${high} / 최저 ${low}">↑${high} / ↓${low}</span>
             </div>
             <div class="s13-bottom">
-              <span class="s13-meta ${r.firstWet ? 'is-wet' : ''}">
-                ${weatherLabel ? `<span class="s13-weather-now" title="${weatherSource}">${weatherIcon}<span>현재 ${esc(weatherLabel)}</span></span>` : ''}
-                <span>(${esc(future)})</span>
+              <span class="s13-meta s13-outlook ${r.firstWet ? 'is-wet' : ''}">
+                ${weatherLabel ? `<span class="s13-weather-now" title="현재 ${esc(weatherLabel)} · ${weatherSource}">${weatherIcon}<span>${esc(weatherLabel)}</span></span>` : ''}
+                <span class="s13-future" title="${esc(fullFuture)}">${esc(future)}</span>
               </span>
-              <span class="s13-rain s13-meta${rain > 0 || showRain ? ' is-wet' : ''}" title="${esc(station)}">
-                ${showRain ? `<span title="현재 강수 감지 · 최근 15분 누적">현재 ${formatObservedRain(obs.obsRain15mMm)} (15분)</span>` : ''}
-                <span class="s13-day-rain" title="한국시간 0시부터의 일 누적 강수량">${precipitationIcon}<span>일누적 ${formatObservedRain(rain)}</span></span>
+              <span class="s13-rain s13-meta${rain > 0 || showRain ? ' is-wet' : ''}">
+                ${showRain ? `<span title="AWS 최근 15분 누적 강수량">15분 ${formatObservedRain(obs.obsRain15mMm)}</span>` : ''}
+                <span class="s13-day-rain" aria-label="${esc(dayRainLabel)}" title="${esc(dayRainLabel)} · ${esc(station)}">${precipitationIcon}<span>일 ${formatObservedRain(rain)}</span></span>
               </span>
             </div>
           </div>
@@ -1952,7 +2092,7 @@ function exportMapPng() {
   img.onload = () => {
     const canvas = document.createElement('canvas');
     canvas.width = 1920;
-    canvas.height = 1026;
+    canvas.height = Math.round(canvas.width * svg.viewBox.baseVal.height / svg.viewBox.baseVal.width);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     URL.revokeObjectURL(url);
@@ -2779,6 +2919,7 @@ function setMapBig(nextOn, { fromPopState = false } = {}) {
   toggle.setAttribute('aria-label', action);
   toggle.title = action;
   $('rwisMapBigLabel').textContent = state.mapBig ? '기본 보기' : '지도 크게';
+  refreshMapScene();
 
   if (state.mapBig) {
     requestAnimationFrame(() => {
@@ -2786,6 +2927,13 @@ function setMapBig(nextOn, { fromPopState = false } = {}) {
     });
   } else {
     syncMobileBigMapLayout({ centerInitial: false });
+  }
+}
+
+function refreshMapScene() {
+  const stage = $('rwisMapStage');
+  if (state.lastEnriched && state.mapRenderLayout !== `${sceneHeight(stage)}:${showDetailedRwisMap(stage)}`) {
+    renderCorridorMap(state.lastEnriched);
   }
 }
 
@@ -2803,6 +2951,7 @@ function setBigMapZoomAnchored(nextVal) {
   } else {
     state.mapZoom = Math.round(Math.min(4.5, Math.max(1.0, nextVal)) * 100) / 100;
   }
+  refreshMapScene();
   syncMobileBigMapLayout({ centerInitial: false });
   stage.scrollLeft = Math.max(0, Math.round(sizer.offsetWidth * ratioX - stage.clientWidth / 2));
   stage.scrollTop = Math.max(0, Math.round(sizer.offsetHeight * ratioY - stage.clientHeight / 2));
@@ -2834,12 +2983,14 @@ $('rwisZoomResetBtn')?.addEventListener('click', () => {
   } else {
     state.mapZoom = null;
     syncMobileBigMapLayout({ centerInitial: true });
+    refreshMapScene();
   }
 });
 
 $('rwisRotateMapBtn')?.addEventListener('click', () => {
   state.mapRotated = !state.mapRotated;
   state.mapRotZoom = 1.0;
+  refreshMapScene();
   syncMobileBigMapLayout({ centerInitial: true });
 });
 
@@ -2932,7 +3083,26 @@ $('rwisReloadBtn')?.addEventListener('click', () => {
 
 $('rwisPngBtn')?.addEventListener('click', exportMapPng);
 
-$('rwisTvBtn')?.addEventListener('click', () => {
+const tvMenu = $('rwisTvMenuBtn');
+const tvHeader = $('rwisToolbar');
+let resizeSceneFrame = 0;
+new ResizeObserver(() => {
+  cancelAnimationFrame(resizeSceneFrame);
+  resizeSceneFrame = requestAnimationFrame(refreshMapScene);
+}).observe($('rwisMapStage'));
+
+function setTvMenuOpen(open) {
+  document.body.classList.toggle('rwis-tv-menu-open', open);
+  tvMenu.setAttribute('aria-expanded', String(open));
+  tvMenu.textContent = open ? '메뉴 닫기' : 'TV 메뉴';
+}
+
+tvMenu.addEventListener('click', () => {
+  const open = tvMenu.getAttribute('aria-expanded') !== 'true';
+  setTvMenuOpen(open);
+  if (open) $('rwisTvBtn').focus({ preventScroll: true });
+});
+$('rwisTvBtn').addEventListener('click', () => {
   if (!document.fullscreenElement) {
     document.documentElement.requestFullscreen?.().catch(() => {});
   } else {
@@ -2940,8 +3110,14 @@ $('rwisTvBtn')?.addEventListener('click', () => {
   }
 });
 document.addEventListener('fullscreenchange', () => {
-  const lbl = $('rwisTvLabel');
-  if (lbl) lbl.textContent = document.fullscreenElement ? '전체화면 종료' : 'TV 전체화면';
+  const active = document.fullscreenElement === document.documentElement;
+  const focused = document.activeElement;
+  document.body.classList.toggle('rwis-tv-fullscreen', active);
+  tvMenu.hidden = !active;
+  setTvMenuOpen(false);
+  $('rwisTvLabel').textContent = active ? '전체화면 종료' : 'TV 전체화면';
+  if (active && tvHeader.contains(focused)) tvMenu.focus({ preventScroll: true });
+  if (!active && focused === tvMenu) $('rwisTvBtn').focus({ preventScroll: true });
 });
 
 $('rwisModalClose')?.addEventListener('click', closeCctvModal);

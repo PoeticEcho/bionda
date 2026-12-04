@@ -4032,8 +4032,12 @@ async function buildRwisPayload(env) {
   const zones = zoneDefs.map(({ id, zone, dir }) => {
     const conzone = conzones.get(id) || null;
     const links = conzone ? conzone.links : [];
-    const fsm = riskView(levelCounts(frLevels, links));
-    const vir = riskView(levelCounts(vrLevels, links));
+    const describeLinks = levels => ({
+      ...riskView(levelCounts(levels, links)),
+      linkGrades: links.map(link => [link, levels.get(link) ?? null]),
+    });
+    const fsm = describeLinks(frLevels);
+    const vir = describeLinks(vrLevels);
     return {
       id,
       suffix: zone.suffix,
@@ -4228,7 +4232,7 @@ function rwisCacheTtl(data) {
 }
 
 function readCachedRwis(env, refresh) {
-  return withCache('rwis:v3:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
+  return withCache('rwis:v4:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
 }
 
 async function handleStatus(url, env) {

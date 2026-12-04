@@ -1077,22 +1077,22 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
 .rwis-s13-card.is-wet {
   border-color: rgba(56, 189, 248, 0.55);
 }
-.s13-top {
-  display: flex;
+.s13-top, .s13-bottom {
+  display: grid;
   align-items: baseline;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  column-gap: 8px;
-  row-gap: 2px;
+  column-gap: 5px;
+  white-space: nowrap;
+}
+.s13-top {
+  grid-template-columns: minmax(0, 1fr) auto auto;
 }
 .s13-bottom {
-  display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 6px;
 }
 .s13-place {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .s13-cbar {
   display: inline-block;
@@ -1133,28 +1133,24 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
   font-weight: 700;
   color: #9bb7d4;
 }
-.s13-weather-now,
-.s13-day-rain {
-  display: inline-flex;
+.s13-outlook, .s13-rain, .s13-weather-now, .s13-day-rain {
+  display: flex;
   align-items: center;
-  gap: 3px;
-  vertical-align: middle;
+  gap: 4px;
 }
+.s13-outlook { min-width: 0; }
 .s13-weather-now {
+  flex: none;
   color: #bed2e8;
-  margin-inline-end: 3px;
 }
 .s13-weather-now .kma-sym,
-.s13-day-rain .kma-sym { flex: none; }
-.s13-rain {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  column-gap: 6px;
-  max-width: 145px;
-  font-variant-numeric: tabular-nums;
+.s13-day-rain .kma-sym { flex: none; width: 13px; height: 13px; }
+.s13-future {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.s13-rain > span { white-space: nowrap; }
+.s13-rain { font-variant-numeric: tabular-nums; }
 .s13-meta.is-overlap { color: #fda4af; }
 .s13-meta.is-wet { color: #7dd3fc; }
 
@@ -2176,4 +2172,56 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   .rwis-tool-emoji { display: none; }
   .rwis-map-toolbar .rwis-seg button { min-width: 32px; }
   .rwis-side-tab { min-width: 0; padding-inline: 3px; font-size: 11px; }
+}
+
+
+.rwis-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+#rwisTvMenuBtn {
+  padding: 0 5px;
+  color: var(--action-text);
+  background: var(--card-bg);
+  border-color: var(--border);
+  font: inherit;
+  font-weight: 750;
+}
+.rwis-tv-fullscreen:not(.rwis-tv-menu-open) #rwisToolbar { display: none; }
+.rwis-tv-fullscreen.rwis-tv-menu-open #rwisToolbar {
+  position: fixed;
+  inset: 0 0 auto;
+}
+#rwisSectionLinks h3 { margin: 10px 0 4px; font-size: .95rem; }
+#rwisSectionLinkRows { padding-inline-start: 1.2em; margin-block-start: 4px; }
+
+@media (min-width: 1321px) {
+  .rwis-map-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 10px;
+  }
+  .rwis-ctrl-group { flex-wrap: nowrap; }
+  .rwis-map-heading { column-gap: 6px; }
+  .rwis-map-heading h1 { font-size: clamp(16px, 1.06vw, 20px); }
+  .rwis-map-sub { font-size: 12px; }
+  .rwis-seg button, .rwis-tool-btn { font-size: 12px; padding-inline: 8px; }
+}
+@media (min-width: 1321px) and (max-width: 1599px) {
+  .rwis-map-toolbar { padding-inline: 8px; }
+  .rwis-ctrl-group { gap: 4px; }
+  .rwis-seg button, .rwis-tool-btn { font-size: 11px; padding-inline: 5px; }
+}
+
+.rwis-link-hit { cursor: pointer; }
+#rwisSectionLinkRows .is-selected-link { color: var(--action-text); font-weight: 800; }
+
+@media (min-width: 1321px) and (min-height: 860px) and (max-height: 995px) {
+  .rwis-tv-fullscreen .rwis-bulletin-grid { gap: 4px; }
+  .rwis-tv-fullscreen .rwis-bcard { padding-block: 4px; gap: 1px; }
+  .rwis-tv-fullscreen .rwis-bcard-detail { line-height: 1.15; }
+  .rwis-tv-fullscreen .rwis-s6-matrix > .rwis-s6-row { min-height: 26px; }
+  .rwis-tv-fullscreen .rwis-s6-row :is(.s6-name, .s6-aws, .s6-sum, .s6-cell) { padding-block: 1px; }
+  .rwis-tv-fullscreen .rwis-s6-row :is(.s6-c1, .s6-c2, .s6-geo-main, .s6-geo-sub, .s6-aws-slot) { line-height: 1.1; }
 }
