@@ -27,7 +27,7 @@ import {
   reportApiFailure
 } from './net-health.js';
 import { mountTvGuard } from './tv-guard.js';
-import { getActiveAlertChimeCount, mountIceAlertModal, startRepeatingAlertChime, stopAlertChime } from './ice-alert-modal.js';
+import { alertChimeRepeatCount, getActiveAlertChimeCount, mountIceAlertModal, startRepeatingAlertChime, stopAlertChime } from './ice-alert-modal.js';
 import {
   forecastArea, formatAwsSource, freshAwsObservation, renderForecastAwsRain, renderForecastObservation, watchAwsObservations
 } from './forecast-observations.js';
@@ -117,6 +117,14 @@ function loadRwisSoundEnabled() {
     return true;
   } catch {
     return true;
+  }
+}
+
+function loadRwisSoundRepeat(stored) {
+  try {
+    return alertChimeRepeatCount(JSON.parse((stored === undefined ? localStorage.getItem(SETTINGS_KEY) : stored) || 'null'));
+  } catch {
+    return alertChimeRepeatCount();
   }
 }
 
@@ -2153,7 +2161,7 @@ function updateVisibilityAlerts(zones) {
     visibilityNoticeTimer = setTimeout(() => { notice.hidden = true; }, 60000);
     tvGuard?.setAlertActive(true);
     if (loadRwisSoundEnabled() && !getActiveAlertChimeCount() && $('kecIceAlertBackdrop')?.hidden) {
-      startRepeatingAlertChime({ kind: 'warning', level, repeat: false, canPlay: loadRwisSoundEnabled });
+      startRepeatingAlertChime({ kind: 'warning', level, repeatCount: loadRwisSoundRepeat(), canPlay: loadRwisSoundEnabled });
     }
   };
   if (navigator.locks) navigator.locks.request(key, commit).catch(() => {});
@@ -3171,6 +3179,7 @@ function focusZoneFromIceAlert(item) {
 
 iceAlertModal = mountIceAlertModal({
   soundEnabled: loadRwisSoundEnabled,
+  soundRepeat: loadRwisSoundRepeat,
   onAcknowledge: () => renderAll(),
   onSelectItem: focusZoneFromIceAlert,
   onShow: () => $('bulletinDetails').close(),
@@ -3224,7 +3233,7 @@ if (policy.shouldFetchNow) {
 // 타 탭(도로기상 상황판 index.html / 단기예보 hourly.html)에서 설정 테마 또는 최신 분(tm1) 도로관측 수신 시 실시간 동기화
 window.addEventListener('storage', e => {
   if (e.key === SETTINGS_KEY) {
-    if (!loadRwisSoundEnabled()) stopAlertChime();
+    if (!loadRwisSoundEnabled() || loadRwisSoundRepeat(e.oldValue) !== loadRwisSoundRepeat()) stopAlertChime();
     applyRwisDarkMode(loadRwisDarkMode(), { persist: false, rerender: true });
     return;
   }

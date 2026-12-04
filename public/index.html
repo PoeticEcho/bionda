@@ -77,23 +77,7 @@
     </div>
 
     <!-- OVERVIEW SECTION -->
-    <details id="sharedAlertPanel" class="shared-alert-panel" hidden>
-      <summary><span data-alert-status></span><span class="shared-alert-history-label">경보·이력</span></summary>
-      <div class="shared-alert-content">
-        <strong>발효 경보</strong>
-        <ul data-alert-current></ul>
-        <strong>최근 24시간 종료 이력</strong>
-        <ul data-alert-ended></ul>
-      </div>
-    </details>
     <section id="overview" aria-label="관심지역 종합 상황판">
-      <details id="officialWarningNotices" class="official-warning-notices">
-        <summary>기상청 특보 통보 이력</summary>
-        <p>대설·호우·태풍 · 최근 24시간</p>
-        <ul></ul>
-        <a href="https://www.weather.go.kr/w/wnuri-fct2021/weather/warning.do" target="_blank" rel="noopener">기상청 특보 현황 ↗</a>
-      </details>
-      <p id="officialWarningNoticeStatus" class="official-warning-status" role="status"></p>
       <div id="overviewContainer" class="overview-container layout-stacked">
         <!-- 8-Region Cards Pane -->
         <div id="cardsPane" class="overview-cards-pane">
@@ -394,7 +378,7 @@
     </div>
     <div id="monitorStatus" class="settings-status-banner" aria-live="polite">
       <span class="status-dot active" id="wakeDot"></span>
-      <span id="statusSummaryText">👁️ 상시감시 작동 중 · 🔔 알림 소리 ON · 위험지역 우선 정렬</span>
+      <span id="statusSummaryText">👁️ 상시감시 · 🔔 알림 소리 3회 · 서→동 정렬</span>
     </div>
     <div class="settings-list">
       <div class="setting-row">
@@ -413,10 +397,15 @@
       </div>
       <div class="setting-row">
         <div>
-          <b>🔔 특보 발효·해제 알림 소리</b>
-          <small>변동 시 경고 차임벨 재생 <button type="button" id="testSoundBtn" class="inline-link-btn">[🔊 테스트]</button></small>
+          <label for="alertSoundCount"><b>🔔 주의·위험·특보 효과음</b></label>
+          <small>선택한 횟수만큼 재생 <button type="button" id="testSoundBtn" class="inline-link-btn">[🔊 테스트]</button></small>
         </div>
-        <button type="button" id="toggleSound" class="toggle-pill on" aria-pressed="true">켜짐 ON</button>
+        <select id="alertSoundCount" class="toggle-pill on">
+          <option value="0">꺼짐</option>
+          <option value="1">켜짐 (1회 반복)</option>
+          <option value="3" selected>켜짐 (3회 반복)</option>
+          <option value="10">켜짐 (10회 반복)</option>
+        </select>
       </div>
       <div class="setting-row">
         <div>
@@ -430,7 +419,7 @@
           <b>⚠️ 위험 지역 상단 우선 정렬</b>
           <small>특보·살얼음·강수 발생 지역 좌상단 배치</small>
         </div>
-        <button type="button" id="toggleSortRisk" class="toggle-pill on" aria-pressed="true">켜짐 ON</button>
+        <button type="button" id="toggleSortRisk" class="toggle-pill" aria-pressed="false">꺼짐 OFF</button>
       </div>
       <div class="setting-row">
         <div>
@@ -446,19 +435,8 @@
         </div>
         <button type="button" id="toggleActionCards" class="toggle-pill" aria-pressed="false">꺼짐 OFF</button>
       </div>
-      <div class="setting-row setting-row-col">
-        <div class="setting-row-head">
-          <div>
-            <b>🔌 실시간 기상청 백엔드 연동</b>
-            <small id="backendModeLabel">백엔드 연결 상태 확인 중…</small>
-          </div>
-          <span id="backendModeBadge" class="backend-pill">확인중</span>
-        </div>
-        <div class="api-base-bar">
-          <input id="apiBaseInput" type="url" placeholder="https://bionda.pages.dev (비워두면 자동)" aria-label="실시간 백엔드 서버 HTTPS 주소">
-          <button type="button" id="saveApiBaseBtn" class="minor-btn">연결</button>
-          <button type="button" id="resetApiBaseBtn" class="minor-btn">초기화</button>
-        </div>
+      <div class="setting-row">
+        <a class="briefing-guide" href="./diagnostics.html#backendConnection">데이터 진단 · 백엔드 연결 ↗</a>
       </div>
     </div>
   </aside>
@@ -483,7 +461,6 @@
     <div class="wrap footer-inner">
       <div class="footer-update">
         <span id="globalStamp" class="footer-item">자료 확인 중 · 5분마다 자동 갱신</span>
-        <span id="warningCollectionHealth" class="footer-item" role="status">특보 수신 확인 중</span>
       </div>
       <span class="footer-sources">출처 <a href="https://www.weather.go.kr" target="_blank" rel="noopener">기상청</a> · <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · 자체 살얼음 판정 모델</span>
       <span class="footer-ops-links">

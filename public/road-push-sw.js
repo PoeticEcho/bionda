@@ -10,7 +10,7 @@ function safePushPayload(message) {
   if (message.kind === 'test') return { ...message, path: './rwis.html' };
   if (!Number.isSafeInteger(message.at) || !Number.isSafeInteger(message.expiresAt) ||
       message.at > Date.now() || message.expiresAt <= Date.now()) return null;
-  if (message.kind === 'warning') return { ...message, path: './index.html#officialWarningNotices' };
+  if (message.kind === 'warning') return { ...message, path: './diagnostics.html#officialWarningNotices' };
   if (!['raised', 'reduced', 'cleared'].includes(message.kind) || !/^(160|170|180|190|200|210|220|230)$/.test(message.section) ||
       !Number.isInteger(message.from) || !Number.isInteger(message.level) || !pushLabels[message.from] || !pushLabels[message.level]) return null;
   if (message.kind === 'raised' && (message.level < 2 || message.level <= message.from)) return null;
@@ -39,8 +39,10 @@ self.addEventListener('notificationclick', event => {
   event.waitUntil((async () => {
     const scope = new URL(self.registration.scope);
     const dashboard = new URL('./rwis.html', scope);
-    const path = new URL(event.notification.data?.path || './rwis.html', scope);
-    const warnings = new URL('./index.html#officialWarningNotices', scope);
+    let path = new URL(event.notification.data?.path || './rwis.html', scope);
+    const warnings = new URL('./diagnostics.html#officialWarningNotices', scope);
+    const previousWarnings = new URL('./index.html#officialWarningNotices', scope);
+    if (path.href === previousWarnings.href) path = warnings;
     if (path.href !== warnings.href && (path.origin !== dashboard.origin || path.pathname !== dashboard.pathname)) return;
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const existing = open.find(client => client.url === path.href);

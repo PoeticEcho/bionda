@@ -1,6 +1,6 @@
 import * as forecastFreshnessModule from './forecast-freshness.js';
-import { warningHealthText } from './official-warning-notices.js';
-import { apiUrl } from './config.js';
+import { renderOfficialWarningNotices, warningHealthText } from './official-warning-notices.js';
+import { apiUrl, getApiBase, sanitizeApiBase, setApiBase } from './config.js';
 import { SHORT13_MAP_LOCATIONS } from './rwis-data.js';
 import { summarizeAlertCollector, summarizeRwisHealth } from './rwis-scope.js';
 import { mountIceAlertModal } from './ice-alert-modal.js';
@@ -215,6 +215,22 @@ if (typeof document !== 'undefined') {
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const modal = mountIceAlertModal();
+  const history = $('officialWarningNotices');
+  const backendForm = $('backendConnectionForm');
+  const backendInput = $('apiBaseInput');
+  const backendStatus = $('backendConnectionStatus');
+  const syncBackendForm = () => {
+    if (backendInput) backendInput.value = getApiBase();
+    if ($('diagJsonLink')) $('diagJsonLink').href = apiUrl('/api/data-health');
+  };
+  const openLinkedDetails = () => {
+    if (location.hash === '#backendConnection' && backendForm) $('backendConnection').open = true;
+    if (location.hash === '#officialWarningNotices' && history) history.open = true;
+  };
+  syncBackendForm();
+  openLinkedDetails();
+  window.addEventListener('hashchange', openLinkedDetails);
+
 
   // A cached pre-card document can load this module during a Pages rollout.
   if (!$('awsStatus')) {
@@ -359,6 +375,7 @@ if (typeof document !== 'undefined') {
       : `파이프라인별 건전성을 실시간 병렬 점검하는 중… (0/${total})`;
     $('diagCheckedAt').textContent = `점검 시작: ${fmtTime(new Date().toISOString())}`;
     renderCards(state);
+    if (backendStatus) backendStatus.textContent = '서버 연결 확인 중…';
 
     let doneCount = 0;
     const stepDone = () => {
@@ -418,6 +435,17 @@ if (typeof document !== 'undefined') {
     const forceQs = force ? '&force=1' : '';
     const tasks = [
       alertTask(),
+      ...(history ? [
+        fetchJsonDiag(apiUrl('/api/alert-collection/warning-notices'), { timeoutMs: 5000, retries: 0 })
+          .then(value => {
+            if (gen !== activeRunGen) return;
+            if (value?.ok !== true || !Array.isArray(value.events)) throw new Error('특보 통보 이력 미수신');
+            renderOfficialWarningNotices(history, value);
+          })
+          .catch(() => {
+            if (gen === activeRunGen) history.querySelector('summary').textContent = '기상청 특보 통보 이력 · 수신 지연';
+          })
+      ] : []),
       // 1) 도로기상관측 (1분)
       fetchJsonDiag(apiUrl(`/api/road-obs?line=14${forceQs}`), { timeoutMs: 16000, retries: 1, force })
         .then(v => { state.roadObs = evaluateRoadObsHealth(v, Date.now()); })
@@ -454,6 +482,12 @@ if (typeof document !== 'undefined') {
           const hVal = hRes.status === 'fulfilled' ? hRes.value : null;
           const wVal = wRes.status === 'fulfilled' ? wRes.value : { ok: false, error: wRes.reason?.message || '특보 지연' };
           state.warnings = evaluateWarningsHealth(hVal, wVal);
+          if (gen === activeRunGen && backendStatus) {
+            const base = getApiBase() || '동일 서버 /api';
+            backendStatus.textContent = hVal?.status === 'ok'
+              ? `서버 연결 확인 · ${base}`
+              : `서버 연결 확인 실패 · ${base}`;
+          }
         })
         .finally(stepDone),
 
@@ -492,6 +526,22 @@ if (typeof document !== 'undefined') {
       }
     }
   }
+
+  const changeBackend = value => {
+    setApiBase(value);
+    syncBackendForm();
+    runDiagnostics(false);
+  };
+  backendForm?.addEventListener('submit', event => {
+    event.preventDefault();
+    const address = backendInput.value.trim();
+    if (address && !sanitizeApiBase(address)) {
+      backendStatus.textContent = 'HTTPS 주소 또는 localhost를 입력하세요.';
+      return;
+    }
+    changeBackend(address);
+  });
+  $('resetApiBaseBtn')?.addEventListener('click', () => changeBackend(''));
 
   $('btnDiagRefresh')?.addEventListener('click', () => runDiagnostics(false));
   $('btnDiagForce')?.addEventListener('click', () => runDiagnostics(true));

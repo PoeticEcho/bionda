@@ -2288,34 +2288,6 @@ body.dark-mode .wrn-item-card strong { color: #ff8e7d; }
   background: #175c4c;
   color: #fff;
 }
-.setting-row-col {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-}
-.setting-row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.backend-pill {
-  flex-shrink: 0;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 800;
-  background: #e3eae7;
-  color: #425a57;
-}
-.backend-pill.is-live {
-  background: rgba(16, 185, 129, 0.16);
-  color: #0e7c58;
-}
-.backend-pill.is-snapshot {
-  background: rgba(245, 158, 11, 0.16);
-  color: #a15c07;
-}
 .api-base-bar {
   display: flex;
   gap: 5px;
@@ -2331,7 +2303,7 @@ body.dark-mode .wrn-item-card strong { color: #ff8e7d; }
   background: var(--bg);
   color: var(--ink);
 }
-.api-base-bar .minor-btn {
+.api-base-bar .ops-btn {
   flex: 0 0 auto;
   padding: 5px 10px;
   font-size: 11px;
@@ -2417,9 +2389,7 @@ body > main:is(.wrap, .hourly-wrap) { width: 100%; }
 .footer-inner a { color: inherit; font: inherit; text-decoration: none; text-underline-offset: 2px; }
 .rwis:hover, .media a:hover, .footer-inner a:hover { text-decoration: underline; }
 .footer-item::before, .footer-inner .briefing-guide::before { content: "▪ "; }
-.footer-update { display: grid; flex-basis: 100%; gap: 2px; }
-#warningCollectionHealth.is-delayed { color: #955009; font-weight: 750; }
-.dark-mode #warningCollectionHealth.is-delayed { color: #fbbf72; }
+.footer-update { flex-basis: 100%; min-width: 0; }
 .briefing-guide { white-space: nowrap; }
 
 /* Dialogs */
@@ -2659,9 +2629,6 @@ body.dark-mode .tl-slot { background: #1a3034; color: #b9d1cd; }
 body.dark-mode .icehour { background: rgba(255, 255, 255, 0.05); }
 body.dark-mode .icehour[data-rank="1"] { background: #362211; color: #fdba74; border-color: #ea580c; }
 body.dark-mode .icehour[data-rank="2"] { background: #421c19; color: #fca5a5; border-color: #dc2626; }
-body.dark-mode .backend-pill { background: rgba(255, 255, 255, 0.08); color: #b9d1cd; }
-body.dark-mode .backend-pill.is-live { background: #164438; color: #86efac; }
-body.dark-mode .backend-pill.is-snapshot { background: #3b2a10; color: #fcd34d; }
 
 .map-stage {
   position: relative;
