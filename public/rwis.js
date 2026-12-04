@@ -2161,7 +2161,7 @@ function updateVisibilityAlerts(zones) {
     visibilityNoticeTimer = setTimeout(() => { notice.hidden = true; }, 60000);
     tvGuard?.setAlertActive(true);
     if (loadRwisSoundEnabled() && !getActiveAlertChimeCount() && $('kecIceAlertBackdrop')?.hidden) {
-      startRepeatingAlertChime({ kind: 'warning', level, repeatCount: loadRwisSoundRepeat(), canPlay: loadRwisSoundEnabled });
+      startRepeatingAlertChime({ kind: 'warning', level, repeat: false, canPlay: loadRwisSoundEnabled });
     }
   };
   if (navigator.locks) navigator.locks.request(key, commit).catch(() => {});

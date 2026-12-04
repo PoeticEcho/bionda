@@ -310,13 +310,13 @@ function getEffectiveRecord(p) {
   return { ...baseRec, roadRisk: baseRec.roadRisk || findPlaceRoadRisk(p) };
 }
 
-// 설정에 따라 특보·위험 차임벨과 시험음을 같은 횟수로 재생한다.
-export function playAlertTone(type = 'warning') {
+export function playAlertTone(type = 'warning', { repeat = false } = {}) {
   if (!settings.sound && type !== 'test') return;
   const isTest = type === 'test';
   startRepeatingAlertChime({
     kind: type === 'clear' ? 'clear' : 'warning',
     level: 2,
+    repeat,
     repeatCount: settings.sound ? settings.soundRepeat : 1,
     canPlay: () => isTest || settings.sound
   });
@@ -403,7 +403,7 @@ function checkRiskDiffs() {
         `${p.name}(${p.site || ''}) · ${topObj.title} 발효 (${topObj.effectiveText})  해제예정: ${topObj.expiresText}${iceNote}`,
         false
       );
-      playAlertTone('warning');
+      playAlertTone('warning', { repeat: true });
       break;
     } else if (!wrnTop && prevWrn && !officialType(prevWrn)) {
       showAlertToast(p, '특보 현황 변경', `${p.name}(${p.site || ''}) · ${prevWrn} 현황 목록에서 제외 · 공식 해제 확인 전`, true);
@@ -593,7 +593,7 @@ function checkRoadRiskEscalations(payload) {
         const badge = item.iceLevel === 3 ? '🚨 살얼음 위험(3단계) 격상' : '⚠️ 살얼음 주의(2단계) 격상';
         if (!item.inBranch) {
           showAlertToast(item.linkedPlace, `[선행감시] ${badge}`, `${item.label} · ${prev.iceLevel}단계(${fromLbl}) → ${item.iceLevel}단계 [${toLbl}] 격상`, false);
-          playAlertTone('warning');
+          playAlertTone('warning', { repeat: true });
         }
         const stationId = String(item.id).replace(/^stn:/, '');
         const sections = Object.keys(ZONE_INTEGRATION_MAP).filter(id => ZONE_INTEGRATION_MAP[id].stnIds.includes(stationId));
@@ -2656,7 +2656,7 @@ $('alertSoundCount').onchange = event => {
 };
 $('testSoundBtn').onclick = e => {
   e.stopPropagation();
-  playAlertTone('test');
+  playAlertTone('test', { repeat: true });
 };
 $('toggleWakeLock').onclick = () => {
   settings.wakeLock = !settings.wakeLock;
@@ -3016,7 +3016,7 @@ startOfficialWarningNotices(null, {
     const cleared = events.every(event => ['해제', '변경해제'].includes(event.action) && event.effectiveAt <= Date.now());
     const count = events.length > 1 ? ` 외 ${events.length - 1}건` : '';
     showAlertToast(null, '기상청 특보 통보', `${latest.region} ${warningNoticeTitle(latest)}${count}`, cleared);
-    playAlertTone(cleared ? 'clear' : 'warning');
+    playAlertTone(cleared ? 'clear' : 'warning', { repeat: true });
   }
 });
 // 화면 캐시가 최신이라 일반 갱신을 미뤄도 경보는 즉시 조회한다.
