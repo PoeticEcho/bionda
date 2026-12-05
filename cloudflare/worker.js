@@ -1419,6 +1419,32 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
   });
 }
 
+async function readWarningRows(url, channel, parse) {
+  const start = performance.now();
+  const timing = { channel, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
+  try {
+    const response = await fetchWithTimeout(url.toString(), {}, 6500);
+    timing.headersMs = Math.round(performance.now() - start);
+    timing.status = response.status;
+    timing.phase = 'http';
+    if (!response.ok) throw upstreamAlertError(response, channel);
+    timing.phase = 'body';
+    const bytes = await response.arrayBuffer();
+    timing.bodyMs = Math.max(0, Math.round(performance.now() - start) - timing.headersMs);
+    timing.phase = 'parse';
+    const rows = parse(new TextDecoder('euc-kr').decode(bytes));
+    timing.phase = 'complete';
+    Object.defineProperty(rows, 'warningTiming', { value: timing });
+    return rows;
+  } catch (error) {
+    timing.timeout = ['AbortError', 'TimeoutError'].includes(error.name);
+    Object.defineProperty(error, 'warningTiming', { value: timing });
+    throw error;
+  } finally {
+    timing.totalMs = Math.round(performance.now() - start);
+  }
+}
+
 async function fetchWarningCollectionSnapshot(env, historicalSlot) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
@@ -1429,12 +1455,11 @@ async function fetchWarningCollectionSnapshot(env, historicalSlot) {
   u.searchParams.set('disp', '0');
   u.searchParams.set('help', '2');
   u.searchParams.set('authKey', deEncodedKey(key));
-  const r = await fetchWithTimeout(u.toString(), {}, 6500);
-  if (!r.ok) throw upstreamAlertError(r, '기상청 특보 현황');
-  const bytes = new Uint8Array(await r.arrayBuffer());
-  const text = new TextDecoder('euc-kr').decode(bytes);
-  const parsed = parseWrnNowSnapshot(text, historicalSlot);
-  if (tm && parsed.some(row => row.tmFc > tm)) throw new Error('대상 회차 이후의 특보 발표 수신');
+  const parsed = await readWarningRows(u, tm ? 'warnings-backfill' : 'warnings-current', text => {
+    const rows = parseWrnNowSnapshot(text, historicalSlot);
+    if (tm && rows.some(row => row.tmFc > tm)) throw new Error('대상 회차 이후의 특보 발표 수신');
+    return rows;
+  });
   Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
   return parsed;
 }
@@ -1529,16 +1554,14 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
-async function fetchOfficialWarningNotices(env, from, until) {
+async function fetchOfficialWarningNotices(env, from, until, backfill = false) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php');
   const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
   u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
     disp: '0', help: '2', authKey: deEncodedKey(key) });
-  const response = await fetchWithTimeout(u.toString(), {}, 6500);
-  if (!response.ok) throw upstreamAlertError(response, '기상청 특보 통보자료');
-  return parseWarningNotices(new TextDecoder('euc-kr').decode(await response.arrayBuffer()));
+  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices);
 }
 
 function collectionSources(env) {
@@ -1547,7 +1570,7 @@ function collectionSources(env) {
     { checkPublication: !late });
   return {
     warnings: (slot, late) => fetchWarningCollectionSnapshot(env, late ? slot : undefined),
-    officialWarnings: (from, until) => fetchOfficialWarningNotices(env, from, until),
+    officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)

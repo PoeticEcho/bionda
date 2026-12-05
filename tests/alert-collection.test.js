@@ -501,6 +501,10 @@ test('특보 공백은 정확 회차로 한 번만 복구하고 현재 특보와
   collector = new AlertCollection(ctx, sources);
   await tick(4);
   await Promise.all([tick(5), tick(5)]);
+  assert.deepEqual(calls, [start], '5분 간격 이전에는 백필을 재실행하지 않음');
+  await tick(6);
+  await tick(8);
+  await Promise.all([tick(9), tick(9)]);
   assert.deepEqual(calls, [start, start]);
   assert.equal(collector.warningHealth(now).status, 'healthy');
   assert.deepEqual(collector.head('warnings').active, {});
@@ -603,8 +607,13 @@ test('신규 특보 공백과 이전 적체를 번갈아 복구한다', { skip: 
   await collector.collect('warnings', now);
   now += minute;
   await collector.collect('warnings', now);
+  assert.deepEqual(attempts, [recent]);
+  now = current + 6 * minute;
+  await collector.collect('warnings', now);
+  now += minute;
+  await collector.collect('warnings', now);
   assert.deepEqual(attempts, [recent, older]);
-  assert.equal(collector.head('warnings').lastCompleteSlot, current);
+  assert.equal(collector.head('warnings').lastCompleteSlot, current + 6 * minute);
 });
 
 test('VIR은 독립 회차로 수집되고 불완전한 하향으로 발효 등급을 해제하지 않는다', { skip: !DatabaseSync }, async t => {
@@ -693,4 +702,39 @@ test('FSM은 정시 발행 대기 중에도 미완료 회차를 제한적으로 
   assert.equal(view.zones['200'].level, null);
   const h = await (await collector.fetch(new Request('https://test/history?source=fsm&type=event'))).json();
   assert.equal(h.items.filter(row => row.kind === 'historical_transition' && row.data.key.startsWith('200:')).length, 2);
+});
+
+test('통보문 장애는 현재 30분을 먼저 복구하고 과거 구간은 5분당 한 번만 조회한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const minute = 60000;
+  let now = Date.parse('2026-12-05T18:30:00+09:00');
+  t.mock.method(Date, 'now', () => now);
+  const old = now - 67 * minute;
+  const recent = now - 12 * minute;
+  const calls = [];
+  const deliveries = [];
+  const collector = new AlertCollection(sqliteContext(), {
+    officialWarnings(from, until, late) {
+      calls.push({ from, until, late });
+      return [{ key: 'old', announcedAt: old }, { key: 'recent', announcedAt: recent }]
+        .filter(row => row.announcedAt >= from && row.announcedAt <= until);
+    }
+  });
+  collector.roadPush = { observeWarning: event => deliveries.push(event.key) };
+  collector.saveHead('official-warning-notices', { active: {}, lastReceivedAt: now - 95 * minute });
+  await Promise.all([collector.collectWarningNotices(now), collector.collectWarningNotices(now)]);
+  assert.deepEqual(calls, [
+    { from: now - 30 * minute, until: now, late: undefined },
+    { from: now - 60 * minute, until: now - 30 * minute, late: true },
+  ]);
+  now += minute;
+  await collector.collectWarningNotices(now);
+  assert.equal(calls.length, 3);
+  now += 4 * minute;
+  await collector.collectWarningNotices(now);
+  assert.equal(calls.filter(call => call.late).length, 2);
+  const data = await (await collector.fetch(new Request('https://test/warning-notices'))).json();
+  assert.deepEqual(data.events.map(event => event.key).sort(), ['old', 'recent']);
+  assert.deepEqual(deliveries, ['recent']);
+  assert.equal(data.status, 'complete');
 });
