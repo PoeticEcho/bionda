@@ -1,6 +1,6 @@
 import { webPushCoversIce } from './road-push-ui.js';
 import { sharedAlertTimes, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
-import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js';
+import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=device-alerts';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
 import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
@@ -2918,8 +2918,8 @@ function notificationState() {
     : perm === 'denied'
     ? '브라우저 사이트 설정에서 알림 차단을 해제하세요'
     : isOn
-    ? '기기 위험·특보 알림 ON (클릭하여 끄기)'
-    : '기기 위험·특보 알림 OFF (클릭하여 켜기)';
+    ? '화면을 열어 둔 동안 기기 위험·특보 알림 ON (클릭하여 끄기)'
+    : '화면을 열어 둔 동안 기기 위험·특보 알림 OFF (클릭하여 켜기)';
 }
 $('notify').onclick = async () => {
   if (!('Notification' in window)) {
@@ -3016,6 +3016,7 @@ startSharedAlertFeed(({ report, mode, delayed }) => {
 });
 route();
 startOfficialWarningNotices(null, {
+  deviceAlerts: true,
   onStatus: ready => { officialWarningFeedReady = ready; },
   onNotice: events => {
     const latest = events[0];
