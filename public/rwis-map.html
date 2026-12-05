@@ -26,9 +26,9 @@
   <link rel="apple-touch-icon" href="./rwis-map-touch-icon.png" sizes="180x180">
   <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="./rwis-map.css?v=test-alert">
+  <link rel="stylesheet" href="./rwis-map.css?v=shared-web-alerts">
   <script src="./vendor/leaflet/leaflet.js" defer></script>
-  <script src="./rwis-map.js?v=test-alert" type="module"></script>
+  <script src="./rwis-map.js?v=shared-web-alerts" type="module"></script>
 </head>
 <body class="dark-mode">
   <header class="map-header">
@@ -54,7 +54,7 @@
   <main class="map-layout">
     <section class="map-frame" aria-label="지사별 고속도로 지도">
       <div id="map" aria-label="고속도로 노선과 이정"></div>
-      <select id="quick-branch" aria-label="지사·본부 변경" disabled></select>
+      <select id="quick-branch" aria-label="지도에서 볼 지사·본부" disabled></select>
       <div id="legend-control" class="map-legend-control">
         <button id="legend-toggle" class="map-control" type="button" aria-controls="map-legend" aria-expanded="true">범례</button>
         <div id="map-legend" class="map-legend" aria-label="살얼음 등급 범례">
@@ -102,26 +102,40 @@
       <h2 id="settings-title">지도 설정</h2>
       <form method="dialog"><button class="map-control" type="submit">닫기</button></form>
     </div>
-    <details name="rwis-settings" open>
+    <div class="settings-alert-summary" role="status">
+      <strong id="alert-state">알림 OFF</strong>
+      <span id="alert-scope">알림 대상 고령지사</span>
+    </div>
+    <details id="alert-scope-settings" name="rwis-settings">
       <summary>지사 설정</summary>
       <div class="settings-content">
-        <label for="branch">지도 범위</label>
-        <select id="branch" disabled></select>
+        <label for="alert-branch">알림 받을 지사·본부</label>
+        <select id="alert-branch" disabled></select>
         <div class="watch-actions">
-          <button id="watch-branch" type="button" disabled>이 지사 저장</button>
-          <button id="open-watched" type="button" hidden>저장 지사 보기</button>
+          <button id="watch-branch" type="button" disabled>알림 대상 저장</button>
+          <button id="open-watched" type="button" hidden>알림 대상 지도 보기</button>
         </div>
-        <p id="watch-status" role="status"></p>
+        <p id="watch-status" role="status">지도에서 둘러본 범위는 알림 대상에 자동 저장되지 않습니다.</p>
       </div>
     </details>
-    <details name="rwis-settings">
+    <details id="browser-alert-settings" name="rwis-settings" open>
       <summary>알림 설정</summary>
       <div class="settings-content">
+        <p id="browser-status" role="status"></p>
+        <fieldset class="map-alert-categories">
+          <legend>받을 알림</legend>
+          <label><input type="checkbox" value="ice" checked> 도로살얼음</label>
+          <label><input type="checkbox" value="warning" checked> 재난 특보</label>
+        </fieldset>
+        <p id="map-category-status" role="status"></p>
+        <p id="alert-target-note" hidden></p>
         <div class="watch-actions">
           <button id="browser-alert" type="button" aria-describedby="browser-status" disabled>알림 켜기</button>
+          <button id="change-alert-scope" type="button" hidden>알림 대상 변경</button>
+          <button id="save-alert-categories" type="button" disabled>알림 종류 저장</button>
           <button id="test-alert" type="button" aria-describedby="browser-status test-alert-status" disabled>테스트 알림 보내기</button>
         </div>
-        <p id="browser-status" role="status"></p>
+        <p id="map-alert-feedback" role="status" hidden></p>
         <p id="test-alert-status" role="status"></p>
       </div>
     </details>

@@ -10,9 +10,9 @@
   <meta property="og:description" content="광주대구선 8개 구간 도로살얼음·가시거리, 실측 노면온도(TR1), 13개 읍면동 단기예보 및 62지점 CCTV 통합 관제">
   <meta property="og:image" content="https://bionda.pages.dev/og-image.jpg">
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 13개소 예보) | 날씨봇 × 비온다?</title>
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=map-nav">
+  <link rel="stylesheet" href="./rwis.css?v=shared-web-alerts">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -37,7 +37,7 @@
         <a class="page-tab" href="./rwis-map"><span class="pt-ico" aria-hidden="true">🗺</span><span class="pt-txt">지사별 지도</span></a>
       </nav>
       <div class="header-actions">
-        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" aria-haspopup="dialog">웹알람 <span class="web-alert-state">OFF</span></button>
+        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" data-default-scope="goryeong" aria-haspopup="dialog">웹알림 <span class="web-alert-state">OFF</span></button>
         <button id="rwisReloadBtn" type="button" class="rwis-stamp-pill" aria-live="polite" title="클릭 시 새로고침 · 5분 내 2회 이상 클릭 시 서버·엣지 캐시를 우회해 RWIS·노면·예보·CCTV 원천 자료를 즉시 강제 수신합니다">
           <span class="dot-live" aria-hidden="true"></span>
           <span id="rwisStampText">수신 중…</span>
@@ -308,7 +308,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=warning-clear"></script>
-  <script type="module" src="./road-push-ui.js"></script>
+  <script type="module" src="./rwis.js?v=shared-web-alerts"></script>
+  <script type="module" src="./road-push-ui.js?v=shared-web-alerts"></script>
 </body>
 </html>

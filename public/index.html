@@ -16,7 +16,7 @@
   <meta name="twitter:description" content="비·눈 예측, 특보, 살얼음, 도로위험 한눈에 확인">
   <meta name="twitter:image" content="https://poeticecho.github.io/etc/bionda/og-image.jpg">
   <title>날씨봇 × 비온다? | 관심지역 상시 기상·도로살얼음 모니터</title>
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./hero-scenes.css">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
@@ -43,7 +43,7 @@
         </a>
       </nav>
       <div class="header-actions">
-        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" aria-haspopup="dialog">웹알람 <span class="web-alert-state">OFF</span></button>
+        <button type="button" id="roadPushSettings" class="hdr-btn road-push-settings" aria-haspopup="dialog">웹알림 <span class="web-alert-state">OFF</span></button>
         <button id="reloadAll" type="button" class="hdr-stamp-pill" aria-live="polite" title="클릭 시 새로고침 · 5분 내 2회 이상 클릭 시 서버·엣지 캐시를 우회해 현재 원천 자료를 즉시 강제 수신합니다">
           <span class="dot-live" aria-hidden="true"></span>
           <span id="indexStampText" class="hdr-stamp-txt">수신 중…</span>
@@ -348,7 +348,7 @@
             <div class="head">
               <h2>🚨 기상특보 발효 및 해제 예정 현황</h2>
               <div class="wrn-head-pills">
-                <button id="notify" type="button" class="notify-pill" title="브라우저 기기 알림 ON/OFF 전환">🔕 알림 OFF</button>
+                <button id="notify" type="button" class="notify-pill" aria-haspopup="dialog" title="웹알림 설정">🔕 특보 알림 OFF</button>
                 <span class="pill" id="detailWrnCount">조회 중</span>
               </div>
             </div>
@@ -501,6 +501,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="./app.js?v=warning-clear"></script>
+  <script type="module" src="./app.js?v=shared-web-alerts"></script>
 </body>
 </html>

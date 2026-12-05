@@ -40,17 +40,21 @@ export function renderOfficialWarningNotices(container, report) {
   }));
 }
 
-function deviceWarningEnabled() {
+function deviceWarningEnabled(deviceAlerts) {
   if (globalThis.Notification?.permission !== 'granted') return false;
-  const settings = JSON.parse(localStorage.getItem('weather-watch:settings:v2') || '{}');
-  if (settings?.desktopNotify === false) return false;
+  if (typeof deviceAlerts === 'function') {
+    if (!deviceAlerts()) return false;
+  } else {
+    const settings = JSON.parse(localStorage.getItem('weather-watch:settings:v2') || '{}');
+    if (!deviceAlerts || settings?.desktopNotify === false) return false;
+  }
   const push = JSON.parse(localStorage.getItem('bionda:push:active:v1') || '{}');
   const now = Date.now();
   return !(push?.enabled && push.categories?.includes('warning') && push.verifiedUntil > now &&
     (!push.endsAt || push.endsAt > now));
 }
 
-async function showDeviceWarning(notices) {
+async function showDeviceWarning(notices, deviceAlerts) {
   const latest = notices[0];
   const title = latest.region + ' ' + warningNoticeTitle(latest);
   const count = notices.length > 1 ? ` · 다른 통보 ${notices.length - 1}건` : '';
@@ -60,17 +64,17 @@ async function showDeviceWarning(notices) {
     icon: './apple-touch-icon.png', tag: 'bionda-warning-' + String(latest.key || latest.id).replaceAll('|', '-'),
     timestamp: latest.announcedAt, data: { path } };
   try {
-    if (!deviceWarningEnabled()) return;
+    if (!deviceWarningEnabled(deviceAlerts)) return;
     const worker = navigator.serviceWorker;
     if (worker) {
       const registration = await worker.register(new URL('./road-push-sw.js', import.meta.url));
       const active = registration.active ? registration : await worker.ready;
-      if (deviceWarningEnabled()) await active.showNotification(title, options);
+      if (deviceWarningEnabled(deviceAlerts)) await active.showNotification(title, options);
       return;
     }
   } catch { /* Fall back to the page notification API on supported browsers. */ }
   try {
-    if (!deviceWarningEnabled()) return;
+    if (!deviceWarningEnabled(deviceAlerts)) return;
     const notification = new Notification(title, options);
     notification.onclick = () => { location.href = path; };
   } catch { /* In-page alerts remain available when the device declines a notification. */ }
@@ -125,8 +129,8 @@ export function startOfficialWarningNotices(container, {
           if (deviceAlerts) {
             const releases = notices.filter(isWarningNoticeClear);
             const updates = notices.filter(event => !isWarningNoticeClear(event));
-            if (updates.length) void showDeviceWarning(updates);
-            if (releases.length) void showDeviceWarning(releases);
+            if (updates.length) void showDeviceWarning(updates, deviceAlerts);
+            if (releases.length) void showDeviceWarning(releases, deviceAlerts);
           }
           onNotice(notices);
         }
