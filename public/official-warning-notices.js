@@ -82,7 +82,9 @@ export function startOfficialWarningNotices(container, {
           : report.events.filter(event => event.id > cursor);
         cursor = Math.max(cursor ?? 0, report.cursor);
         try { localStorage.setItem(cursorKey, String(cursor)); } catch {}
-        const notices = fresh.filter(event => !isReplacedWarningNotice(event, fresh));
+        const now = Date.now();
+        const notices = fresh.filter(event => Number.isFinite(event.announcedAt) && event.announcedAt <= now &&
+          now - event.announcedAt < 30 * MINUTE && !isReplacedWarningNotice(event, fresh));
         if (notices.length) onNotice(notices);
       };
       if (navigator.locks) await navigator.locks.request(cursorKey, notify);
