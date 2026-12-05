@@ -37,6 +37,8 @@ const humidityToggle = document.querySelector('#show-humidity');
 const observationsStatus = document.querySelector('#observations-status');
 const browserAlert = document.querySelector('#browser-alert');
 const browserStatus = document.querySelector('#browser-status');
+const testAlert = document.querySelector('#test-alert');
+const testAlertStatus = document.querySelector('#test-alert-status');
 const riskAction = {
   2: '주의 구간의 위치·온도·노면 상태를 확인해 주세요.',
   3: '위험 구간의 제설제 살포를 시작해 주세요.',
@@ -45,6 +47,7 @@ let watching = readStored(storedWatch);
 let browserAlertsPreference = readStored(storedBrowserAlerts);
 let visibleBranch = null;
 let notificationReady = null;
+let testingAlert = false;
 let refreshing = null;
 let network = {};
 let scope;
@@ -416,6 +419,7 @@ function updateBrowserStatus() {
   const enabled = browserAlertsOn();
   browserAlert.textContent = enabled ? '알림 끄기' : '알림 켜기';
   browserAlert.disabled = !enabled && (!eligible || !supported);
+  testAlert.disabled = testingAlert || !saved || !enabled || permission !== 'granted';
   browserStatus.textContent = !saved ? '지사 설정에서 알림 받을 지사를 먼저 저장하세요.'
     : !eligible ? saved.name + '의 RWIS 위험등급 자료가 없습니다.'
     : permission === 'unsupported' ? '이 브라우저는 기기 알림을 지원하지 않습니다.'
@@ -446,6 +450,7 @@ openSettings.addEventListener('click', () => {
   settings.showModal();
 });
 browserAlert.addEventListener('click', toggleBrowserAlerts);
+testAlert.addEventListener('click', sendTestAlert);
 function syncBrowserPermission() {
   updateBrowserStatus();
   if (browserAlertsOn() && notificationsGranted()) checkWatch();
@@ -740,6 +745,68 @@ function formatTemperatures({ count, roadMin, airMin }) {
   return '관측 최저 노면 ' + format(roadMin) + ' · 기온 ' + format(airMin);
 }
 
+async function describeRiskNotification(branch, observed, level) {
+  const sections = observed.filter(section => section.grade >= 2).sort((a, b) => b.grade - a.grade);
+  const title = '⚠️' + branch.name + ' 도로살얼음 ' + riskNames[level] + ' 알림 ❄️';
+  const observations = await readObservations();
+  const stations = scopedObservations(observations, sections);
+  const [warning, precipitation] = await Promise.all([
+    localWarning(stations), currentPrecipitation(stations, sections),
+  ]);
+  const temperatures = formatTemperatures(temperatureSummary(sections, observations));
+  const weather = warning || '🌡' + temperatures + (precipitation ? ' (' + precipitation + ')' : '');
+  return { title, lines: ['🛣' + notificationLocations(sections), weather] };
+}
+
+function showBranchNotification(registration, branch, title, body, test = false) {
+  return registration.showNotification(title, {
+    body, icon: './apple-touch-icon.png', tag: (test ? 'rwis-map-test-' : 'rwis-map-') + branch.id, renotify: true,
+    data: { path: './rwis-map#' + branch.id },
+  });
+}
+
+async function sendTestAlert() {
+  const branch = branches.find(item => item.id === watching);
+  const canNotify = () => branch && watching === branch.id && browserAlertsOn() && notificationsGranted();
+  if (testingAlert || !canNotify()) return;
+  testingAlert = true;
+  updateBrowserStatus();
+  testAlertStatus.textContent = '테스트 알림을 준비하는 중입니다.';
+  try {
+    const sample = riskAvailable && freshRisk(snapshot) ? snapshot : null;
+    const observed = sample ? readSections(network, [branch.id], sample.levels) : [];
+    const level = Math.max(-1, ...observed.map(section => section.grade ?? -1));
+    let title = branch.name + ' 도로살얼음 알림';
+    let summary = '현재 주의·위험 구간이 없습니다.';
+    let lines = [];
+    if (level >= 2) {
+      ({ title, lines } = await describeRiskNotification(branch, observed, level));
+      summary = '현재 ' + riskNames[level] + ' 단계';
+    } else if (level < 0 || observed.some(section => section.grade === null || !section.complete)) {
+      summary = '자료 미수신 또는 지연으로 현재 주의·위험 여부를 확인할 수 없습니다.';
+    }
+    const registration = await getNotificationRegistration();
+    if (!canNotify()) {
+      testAlertStatus.textContent = '설정이 바뀌었습니다. 지사와 알림 권한을 확인해 주세요.';
+      return;
+    }
+    if (sample && !freshRisk(sample)) {
+      title = branch.name + ' 도로살얼음 알림';
+      summary = '자료가 지연돼 현재 주의·위험 여부를 확인할 수 없습니다.';
+      lines = [];
+    }
+    const basis = sample ? ' · 기상청 ' + formatUpdate(Date.parse(sample.tmKst)) + ' 기준' : '';
+    await showBranchNotification(registration, branch, '[테스트] ' + title,
+      [summary + basis, ...lines, '수신 확인용 테스트 알림입니다.'].join('\n'), true);
+    testAlertStatus.textContent = summary + ' · 기기 알림에서 [테스트]를 확인해 주세요.';
+  } catch {
+    testAlertStatus.textContent = '테스트 알림을 표시하지 못했습니다. 브라우저와 기기의 알림 설정을 확인해 주세요.';
+  } finally {
+    testingAlert = false;
+    updateBrowserStatus();
+  }
+}
+
 async function notifyWatch() {
   const branch = branches.find(item => item.id === watching);
   const canNotify = () => watching === branch?.id && browserAlertsOn() && notificationsGranted();
@@ -757,18 +824,10 @@ async function notifyWatch() {
     return;
   }
 
-  const sections = observed.filter(section => section.grade >= 2).sort((a, b) => b.grade - a.grade);
-  const title = '⚠️' + branch.name + ' 도로살얼음 ' + riskNames[alert] + ' 알림 ❄️';
-  const observations = await readObservations();
-  const stations = scopedObservations(observations, sections);
-  const [warning, precipitation] = await Promise.all([
-    localWarning(stations), currentPrecipitation(stations, sections),
-  ]);
+  const { title, lines } = await describeRiskNotification(branch, observed, alert);
   if (!canNotify()) return;
-  const temperatures = formatTemperatures(temperatureSummary(sections, observations));
-  const weather = warning || '🌡' + temperatures + (precipitation ? ' (' + precipitation + ')' : '');
   const action = alert === 3 ? '❗️위험 구간에 즉시 살포작업을 수행하세요' : '✔️주의 구간의 위치·온도·노면 상태를 확인하세요';
-  const body = ['🛣' + notificationLocations(sections), weather, action].join('\n');
+  const body = [...lines, action].join('\n');
 
   if (branch !== visibleBranch && alert >= Number(hud.dataset.level || 0)) {
     hud.dataset.level = alert;
@@ -781,10 +840,7 @@ async function notifyWatch() {
     const latest = readStored(storedEpisode);
     if (latest?.branch === branch.id && latest.time >= time) return;
     store(storedEpisode, nextEpisode);
-    await registration.showNotification(title, {
-      body, icon: './apple-touch-icon.png', tag: 'rwis-map-' + branch.id, renotify: true,
-      data: { path: './rwis-map#' + branch.id },
-    });
+    await showBranchNotification(registration, branch, title, body);
   } catch {}
 }
 
