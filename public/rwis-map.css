@@ -62,7 +62,7 @@ button.span-item:hover { border-color: var(--accent); }
 .map-source a { margin-right: 12px; }
 .legend-key { display: inline-block; width: 16px; border-top: 3px solid #555960; border-radius: 2px; vertical-align: middle; }
 .legend-key.fallback { margin-left: 8px; border-color: #555960; border-top-style: dashed; }
-.map-milepost { z-index: 1 !important; width: max-content !important; height: auto !important; padding: 2px 5px; border: 1px solid #527a73; border-radius: 4px; background: #143d39; color: #fff; font-size: 11px; font-weight: 800; white-space: nowrap; pointer-events: none !important; }
+.map-milepost { z-index: 1 !important; width: max-content !important; height: 21px !important; line-height: 15px; padding: 2px 5px; border: 1px solid #527a73; border-radius: 4px; background: #143d39; color: #fff; font-size: 11px; font-weight: 800; white-space: nowrap; pointer-events: none !important; }
 @media (max-width: 520px) {
   .map-header { gap: 8px; padding-inline: 10px; }
   .map-brand span, h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -84,6 +84,9 @@ button.span-item:hover { border-color: var(--accent); }
 .risk-legend span:nth-child(4)::before { border-color: #f52646; }
 .risk-legend span:nth-child(5)::before { border-color: #555960; }
 .watch-controls { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-.map-junction-dot { box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; background: #215777; box-shadow: 0 0 0 1px #203748; }
-.map-junction-dot.is-jc { background: #623c88; }
-.map-junction-label { width: max-content !important; height: auto !important; padding: 2px 5px; border: 1px solid #587281; border-radius: 4px; background: #fff; color: #142637; font-size: 11px; font-weight: 800; white-space: nowrap; pointer-events: none !important; }
+.map-junction-label { width: max-content !important; height: 21px !important; line-height: 15px; padding: 2px 5px; border: 1px solid #587281; border-radius: 4px; background: #fff; color: #142637; font-size: 11px; font-weight: 800; white-space: nowrap; cursor: pointer; }
+.map-junction-label::before { display: inline-block; content: ""; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: #215777; vertical-align: 1px; }
+.map-junction-label.is-jc::before { background: #623c88; }
+.leaflet-zoom-anim .map-junction-label,
+.leaflet-zoom-anim .map-milepost,
+.leaflet-zoom-anim .leaflet-junction-leaders-pane { visibility: hidden; }

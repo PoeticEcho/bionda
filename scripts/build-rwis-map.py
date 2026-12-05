@@ -66,7 +66,7 @@ def resolve_span(span, branch, counts, db):
     def clip(km):
         return position(points, max(points[0][0], min(km, points[-1][0])))
 
-    marks = sorted({low, high, *range(math.ceil(low / 5) * 5, math.ceil(high), 5)})
+    marks = sorted({low, high, *range(math.ceil(low), math.ceil(high))})
     return {
         "route": route, "fromKm": start, "toKm": end,
         "line": [clip(low), *[[round(lat, 5), round(lon, 5)] for km, lat, lon in points if low < km < high], clip(high)],
