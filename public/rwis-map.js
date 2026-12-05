@@ -38,7 +38,7 @@ const formatKm = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
 const km = value => formatKm.format(value) + ' km';
 
 const map = L.map('map', { maxZoom: 19, preferCanvas: true }).setView([36.1, 127.9], 7);
-L.tileLayer('https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', {
+L.tileLayer('./api/rwis-map-tile/{z}/{x}/{y}', {
   maxNativeZoom: 19,
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
 }).on('tileerror', () => { tileStatus.hidden = false; })

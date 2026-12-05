@@ -1027,7 +1027,7 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data: blob: https://*.weather.go.kr https://*.hscdn.com https://basemaps.cartocdn.com; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; media-src 'self' blob: https: http:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; frame-src https://embed.windy.com https://*.windy.com https://www.roadplus.co.kr https://*.roadplus.co.kr; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    "default-src 'self'; img-src 'self' data: blob: https://*.weather.go.kr https://*.hscdn.com; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; media-src 'self' blob: https: http:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; frame-src https://embed.windy.com https://*.windy.com https://www.roadplus.co.kr https://*.roadplus.co.kr; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
   );
   if (req.method === 'OPTIONS') {
     const requestUrl = new URL(req.url, 'http://localhost');
@@ -1046,6 +1046,13 @@ const server = http.createServer(async (req, res) => {
     applyApiCors(req, res);
     const ip = getClientIp(req);
     if (!allow(ip)) return sendJson(res, 429, { error: '요청이 너무 많습니다. 잠시 후 다시 이용해 주세요.' });
+
+    if (pathname.startsWith('/api/rwis-map-tile/')) {
+      const { serveCartoTile } = await import('./lib/carto-tiles.mjs');
+      const response = await serveCartoTile(new Request(requestUrl, { method: req.method }), process.env);
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      return res.end(req.method === 'HEAD' ? undefined : Buffer.from(await response.arrayBuffer()));
+    }
 
     if (pathname === '/api/rwis' || pathname.startsWith('/api/rwis/')) {
       try {

@@ -8,6 +8,7 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const freshnessSrc = fs.readFileSync(path.join(ROOT, 'public', 'forecast-freshness.js'), 'utf8');
 const coreSrc = fs.readFileSync(path.join(ROOT, 'lib', 'bionda-core.js'), 'utf8');
+const cartoSrc = fs.readFileSync(path.join(ROOT, 'lib', 'carto-tiles.mjs'), 'utf8');
 const cctvSrc = fs.readFileSync(path.join(ROOT, 'lib', 'cctv-its.js'), 'utf8');
 const rwisSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'rwis-worker.js'), 'utf8');
 const scopeSrc = fs.readFileSync(path.join(ROOT, 'public', 'rwis-scope.js'), 'utf8');
@@ -30,6 +31,7 @@ const awsRefreshBlock = awsRefreshSrc.replace(/^import .*;\n/gm, '');
 const workerClean = workerSrc
   .replace("import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';", '')
   .replace('export { AwsRefresh };', '')
+  .replace("import { CARTO_TILE_PATH, serveCartoTile } from '../lib/carto-tiles.mjs';", '')
   .replace("import { RoadPushStore } from './road-push-store.js';", '')
   .replace("import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';", '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/bionda-core\.js['"];\s*/, '')
@@ -41,5 +43,5 @@ const outDir = path.join(ROOT, 'dist');
 fs.mkdirSync(outDir, { recursive: true });
 const outFile = path.join(outDir, 'bionda-worker.standalone.js');
 const banner = `// Auto-generated standalone single-file Cloudflare Worker bundle\n// Build: npm run build:worker\n\n`;
-fs.writeFileSync(outFile, banner + freshnessSrc + '\n' + coreClean + '\n' + cctvClean + '\n' + rwisBlock + '\n' + collectionBlock + '\n' + awsRefreshBlock + '\n' + workerClean, 'utf8');
+fs.writeFileSync(outFile, banner + freshnessSrc + '\n' + coreClean + '\n' + cartoSrc.replace(/^export /gm, '') + '\n' + cctvClean + '\n' + rwisBlock + '\n' + collectionBlock + '\n' + awsRefreshBlock + '\n' + workerClean, 'utf8');
 console.log(`[생성 완료] ${path.relative(ROOT, outFile)} (${fs.statSync(outFile).size} bytes)`);

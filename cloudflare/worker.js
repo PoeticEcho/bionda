@@ -73,6 +73,7 @@ import {
 } from '../lib/cctv-its.js';
 import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from './rwis-worker.js';
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
+import { CARTO_TILE_PATH, serveCartoTile } from '../lib/carto-tiles.mjs';
 import { RoadPushStore } from './road-push-store.js';
 import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';
 import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';
@@ -1594,6 +1595,7 @@ export default {
   async fetch(request, env = {}, ctx = null) {
     const requestUrl = new URL(request.url);
     const pathname = requestUrl.pathname;
+    if (pathname.startsWith(CARTO_TILE_PATH)) return serveCartoTile(request, env, ctx);
     if (pathname.startsWith('/api/push/')) {
       const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
       const origin = request.headers.get('Origin');
