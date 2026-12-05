@@ -43,7 +43,11 @@ self.addEventListener('notificationclick', event => {
     const warnings = new URL('./diagnostics.html#officialWarningNotices', scope);
     const previousWarnings = new URL('./index.html#officialWarningNotices', scope);
     if (path.href === previousWarnings.href) path = warnings;
-    if (path.href !== warnings.href && (path.origin !== dashboard.origin || path.pathname !== dashboard.pathname)) return;
+    const branchMap = new URL('./rwis-map', scope);
+    const isBranchMap = path.origin === branchMap.origin && path.pathname === branchMap.pathname &&
+      /^#[a-z0-9-]{1,48}$/.test(path.hash) && !path.search;
+    if (!isBranchMap && path.href !== warnings.href &&
+        (path.origin !== dashboard.origin || path.pathname !== dashboard.pathname)) return;
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const existing = open.find(client => client.url === path.href);
     if (existing) await existing.focus();

@@ -1,4 +1,16 @@
-'use strict';
+import { freshZip, matchZip, riskNames, supportsZip } from './rwis-map-risk.js';
+
+const storedWatch = 'bionda.rwis-map.watch';
+const storedEpisode = 'bionda.rwis-map.risk';
+const watchButton = document.querySelector('#watch-branch');
+const watchedButton = document.querySelector('#open-watched');
+const watchStatus = document.querySelector('#watch-status');
+const riskStatus = document.querySelector('#risk-status');
+const riskAlert = document.querySelector('#risk-alert');
+let watching = readStored(storedWatch);
+let visibleBranch = null;
+let notificationReady = null;
+let refreshing = null;
 
 const select = document.querySelector('#branch');
 const statusText = document.querySelector('#status');
@@ -19,6 +31,7 @@ L.tileLayer('https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', {
 const lines = L.featureGroup().addTo(map);
 const marks = L.layerGroup().addTo(map);
 const facilities = L.layerGroup().addTo(map);
+const riskMarkers = L.layerGroup().addTo(map);
 const controls = ['mileposts', 'cameras', 'connections', 'facilities'].map(id => document.getElementById(id));
 let branches = [];
 let detail = null;
@@ -125,25 +138,171 @@ function drawBranch(data) {
   drawFacilities();
 }
 
+function readStored(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+
+function store(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+
+function updateWatch() {
+  const saved = branches.find(branch => branch.id === watching);
+  watchButton.disabled = !detail;
+  watchButton.textContent = saved?.id === visibleBranch?.id ? '저장 해제'
+    : supportsZip(detail) ? '이 지사 저장 · 알림 켜기' : '이 지사 저장';
+  watchedButton.hidden = !saved || saved.id === visibleBranch?.id;
+  watchedButton.textContent = saved ? saved.name + ' 보기' : '저장 지사 보기';
+  watchStatus.textContent = saved
+    ? saved.name + ' 저장됨 · 지원 자료가 있는 지사는 지도를 열어 둔 동안 주의·위험 알림'
+    : '지도를 열어 둔 동안 저장 지사의 주의·위험을 알려드립니다.';
+}
+
+function showRisk(branch, snapshot, result, message = '') {
+  if (branch !== visibleBranch || !detail) return;
+  riskMarkers.clearLayers();
+  delete riskStatus.dataset.level;
+  if (!snapshot || !result || result.max === null) {
+    riskStatus.textContent = message || '살얼음 ZIP · 관할 노선과 일치하는 유효 자료 없음';
+    return;
+  }
+  const time = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(new Date(snapshot.tmKst));
+  riskStatus.dataset.level = result.max;
+  riskStatus.textContent = '012호선 ZIP 분석 · 수신 지점 최고 ' + riskNames[result.max] +
+    ' · ' + time + ' KST' + (result.warnings.length ? ' · 주의·위험 ' + result.warnings.length + '지점' : '');
+  for (const point of result.warnings) {
+    const label = riskNames[point.level] + ' · 약 ' + km(point.km) + ' · ' + point.span.road;
+    L.circleMarker([point.lat, point.lon], {
+      radius: point.level === 3 ? 7 : 5, color: '#fff', weight: 1.5, fillOpacity: 1,
+      fillColor: point.level === 3 ? '#ba2923' : '#ca650c'
+    }).bindPopup(node('span', label)).addTo(riskMarkers);
+  }
+}
+
+async function notifyWatch(branch, snapshot, result) {
+  if (watching !== branch.id || result.max === null) return;
+  const time = Date.parse(snapshot.tmKst);
+  const previous = readStored(storedEpisode);
+  if (previous?.branch === branch.id && time < previous.time) return;
+  const previousLevel = previous?.branch === branch.id ? previous.level : 0;
+  const title = branch.name + ' 도로살얼음 ' + riskNames[result.max];
+  const body = '012호선 주의·위험 ' + result.warnings.length + '지점';
+  riskAlert.hidden = result.max < 2;
+  riskAlert.textContent = result.max >= 2 ? title + ' · ' + body : '';
+  if (previous?.branch === branch.id && previous.time === time) return;
+  store(storedEpisode, { branch: branch.id, level: result.max, time });
+  if (result.max < 2 || result.max <= previousLevel || !notificationsGranted()) return;
+  try {
+    const registration = await getNotificationRegistration();
+    if (watching !== branch.id) return;
+    await registration.showNotification(title, {
+      body, icon: './apple-touch-icon.png', tag: 'rwis-map-' + branch.id,
+      data: { path: './rwis-map#' + branch.id },
+    });
+  } catch {}
+}
+
+function notificationsGranted() {
+  return 'Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator;
+}
+
+function getNotificationRegistration() {
+  notificationReady ??= navigator.serviceWorker.register('./road-push-sw.js').then(async registration => {
+    if (registration.active) return registration;
+    return navigator.serviceWorker.ready;
+  }).catch(error => {
+    notificationReady = null;
+    throw error;
+  });
+  return notificationReady;
+}
+
+async function refreshRisk() {
+  const branch = visibleBranch;
+  const viewed = detail;
+  if (!viewed || !branch) return;
+  const saved = branches.find(item => item.id === watching);
+  const watchedData = !saved || saved === branch ? viewed : await load(saved.id).catch(() => null);
+  if (branch !== visibleBranch || viewed !== detail) return;
+  const enabled = supportsZip(viewed);
+  if (!enabled) showRisk(branch, null, null, '살얼음 ZIP · 이 지사 지원 자료 없음');
+  if (!enabled && !(saved && supportsZip(watchedData))) return;
+  try {
+    if (!refreshing) {
+      refreshing = fetch('./api/road-risk?roadNum=012&view=links', { signal: AbortSignal.timeout(16000) })
+        .then(response => response.ok ? response.json() : null)
+        .finally(() => { refreshing = null; });
+    }
+    const snapshot = await refreshing;
+    if (!freshZip(snapshot)) {
+      if (enabled) showRisk(branch, null, null, '살얼음 ZIP · 최신 자료 미수신');
+      riskAlert.hidden = true;
+      return;
+    }
+    const result = enabled ? matchZip(viewed, snapshot.links) : null;
+    if (enabled) showRisk(branch, snapshot, result);
+    if (saved && supportsZip(watchedData)) {
+      const observed = saved === branch ? result : matchZip(watchedData, snapshot.links);
+      const notify = () => notifyWatch(saved, snapshot, observed);
+      if (navigator.locks) await navigator.locks.request(storedEpisode, notify);
+      else await notify();
+    }
+  } catch {
+    if (enabled) showRisk(branch, null, null, '살얼음 ZIP · 일시적으로 확인할 수 없음');
+    riskAlert.hidden = true;
+  }
+}
+
+watchButton.addEventListener('click', async () => {
+  if (!visibleBranch || !detail) return;
+  watching = watching === visibleBranch.id ? null : visibleBranch.id;
+  store(storedWatch, watching);
+  store(storedEpisode, null);
+  riskAlert.hidden = true;
+  updateWatch();
+  if (watching && supportsZip(detail) && 'Notification' in window && Notification.permission === 'default') {
+    try { await Notification.requestPermission(); } catch {}
+  }
+  refreshRisk();
+});
+watchedButton.addEventListener('click', () => { location.hash = watching; });
+window.addEventListener('storage', event => {
+  if (event.key !== storedWatch) return;
+  watching = readStored(storedWatch);
+  riskAlert.hidden = true;
+  updateWatch();
+  refreshRisk();
+});
+setInterval(refreshRisk, 60000);
+
 async function showBranch() {
   const requested = location.hash.slice(1);
-  const branch = branches.find(entry => entry.id === requested) || branches.find(entry => entry.id === 'goryeong') || branches[0];
+  const branch = branches.find(entry => entry.id === requested) || branches.find(entry => entry.id === watching) ||
+    branches.find(entry => entry.id === 'goryeong') || branches[0];
   const currentRequest = ++requestId;
+  visibleBranch = branch;
   select.value = branch.id;
   document.querySelector('#headquarters').textContent = branch.headquarters;
   document.querySelector('#branch-name').textContent = branch.name;
   document.title = branch.name + ' RWIS 지도 | 비온다?';
   statusText.textContent = '관할 구간을 불러오는 중입니다.';
   detail = null;
+  delete riskStatus.dataset.level;
+  riskStatus.textContent = '';
+  updateWatch();
   fitButton.disabled = true;
   spanList.replaceChildren();
   controls.slice(1).forEach(control => { document.getElementById(control.id + '-count').textContent = ''; });
-  for (const layer of [lines, marks, facilities]) layer.clearLayers();
+  for (const layer of [lines, marks, facilities, riskMarkers]) layer.clearLayers();
   try {
     const data = await load(branch.id);
     if (currentRequest !== requestId) return;
     detail = data;
     drawBranch(data);
+    updateWatch();
+    refreshRisk();
     const total = data.spans.reduce((sum, span) => sum + span.km, 0);
     const missing = data.spans.filter(span => !span.line && !data.fallback.some(item => item.road === span.road)).length;
     statusText.textContent = data.spans.length

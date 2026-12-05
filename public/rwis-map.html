@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="./rwis-map.css">
   <script src="./vendor/leaflet/leaflet.js" defer></script>
-  <script src="./rwis-map.js" defer></script>
+  <script src="./rwis-map.js" type="module"></script>
 </head>
 <body class="dark-mode">
   <header class="map-header">
@@ -34,10 +34,19 @@
           <label><input id="facilities" type="checkbox"> 시설물 <span id="facilities-count"></span></label>
         </div>
       </div>
+      <section class="watch-controls" aria-label="지사 알림">
+        <div class="watch-actions">
+          <button id="watch-branch" type="button" disabled>이 지사 알림 켜기</button>
+          <button id="open-watched" type="button" hidden>저장 지사 보기</button>
+        </div>
+        <p id="watch-status" role="status">지도를 열어 둔 동안 주의·위험을 알려드립니다.</p>
+        <div id="risk-alert" role="alert" hidden></div>
+      </section>
       <section class="branch-summary" aria-labelledby="branch-name">
         <p id="headquarters" class="headquarters"></p>
         <h2 id="branch-name">관할 구간</h2>
         <p id="status" role="status">지사 정보를 불러오는 중입니다.</p>
+        <p id="risk-status" aria-live="polite"></p>
         <p id="tile-status" role="status" hidden>배경 지도를 불러올 수 없습니다.</p>
         <ul id="spans" class="span-list"></ul>
       </section>

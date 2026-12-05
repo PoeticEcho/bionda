@@ -7084,6 +7084,12 @@ async function fetchRoadRisk(env, roadNum = '012', bypassCache = false) {
           frgRows,
           fogRows
         });
+        // Keep the map view with the same ZIP cache entry without changing the existing JSON shape.
+        Object.defineProperty(payload, 'mapLinks', { value: frgMeta && frgRows.length ? {
+          tmKst: frgMeta.tmKst,
+          updatedAt: payload.updatedAt,
+          links: frgRows.map(row => [row.lat, row.lon, row.level])
+        } : null });
         setCached(cacheKey, payload, 4 * 60000);
         setCached(staleKey, payload, 25 * 60000);
         return payload;
@@ -7986,9 +7992,20 @@ export default {
       if (!getRoadKey(env)) {
         return jsonResponse(request, env, 503, { code: 'ROAD_KEY_MISSING', error: '도로 위험기상정보 API 키가 설정되지 않았습니다.' });
       }
+      const linksView = requestUrl.searchParams.get('view') === 'links';
       const roadNum = requestUrl.searchParams.get('roadNum') || '012';
+      if (linksView && roadNum !== '012') return jsonResponse(request, env, 400, { error: '지도 ZIP 지원 노선: 012' });
       try {
         const value = await fetchRoadRisk(env, roadNum, bypassNow);
+        if (linksView) {
+          const data = value.mapLinks;
+          const headers = { 'Cache-Control': data ? 'public, max-age=45, s-maxage=60' : 'no-store' };
+          const payload = data ? { ok: true, ...data } : { ok: false, code: 'FRG_UNAVAILABLE' };
+          const status = data ? 200 : 503;
+          const response = jsonResponse(request, env, status, payload, headers);
+          if (data && !bypassNow) putEdgeCache(ctx, cacheKeyReq, response);
+          return response;
+        }
         const latRaw = requestUrl.searchParams.get('lat');
         const lonRaw = requestUrl.searchParams.get('lon');
         let out = value;
