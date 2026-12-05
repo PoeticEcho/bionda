@@ -175,3 +175,29 @@ test('retired assets return a real 404 without the HTML fallback', async () => {
   }
   assert.equal(share.onRequest({ params: { asset: 'other.png' }, next }).status, 200);
 });
+
+test('Pages 정적 예보의 GET·HEAD는 발표시각을 유지하고 조회 시점의 신선도를 계산한다', async t => {
+  const { onRequest } = await import('../functions/api/[[path]].js');
+  t.mock.method(Date, 'now', () => Date.parse(snapshot.updatedAt) + 9 * 3600000);
+  const invoke = method => onRequest({
+    request: new Request('https://bionda.pages.dev/api/short-term-12.json?roster=13',
+      { method, headers: { 'If-None-Match': '"legacy"' } }),
+    env: {},
+    next: request => {
+      assert.equal(request.method, 'GET');
+      assert.equal(request.headers.has('If-None-Match'), false);
+      return Response.json(snapshot, { headers: { ETag: '"legacy"' } });
+    }
+  });
+  const response = await invoke('GET');
+  const payload = await response.json();
+  assert.equal(payload.updatedAt, snapshot.updatedAt);
+  assert.equal(payload.sources.shortBase, snapshot.sources.shortBase);
+  assert.equal(payload.sources.freshness.status, 'stale');
+  assert.equal(payload.sources.freshness.ageMinutes, 540);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(response.headers.has('etag'), false);
+  const head = await invoke('HEAD');
+  assert.equal(head.headers.get('Cache-Control'), 'no-store');
+  assert.equal(await head.text(), '');
+});

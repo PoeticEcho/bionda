@@ -295,6 +295,10 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     await listeners.get('visibilitychange')();
     await listeners.get('visibilitychange')();
     assert.deepEqual(events, [9]);
+    now += 35 * 60000;
+    report = { ...current(), cursor: 10, events: [event(10, startedAt + 60000)] };
+    await listeners.get('visibilitychange')();
+    assert.deepEqual(events, [9], '이미 만료된 통보의 백필은 브라우저 알림을 재생하지 않는다');
   }
   cursorStore.clear();
   events.length = 0;

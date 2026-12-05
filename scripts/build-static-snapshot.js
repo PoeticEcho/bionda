@@ -8,7 +8,7 @@
  */
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { baseShort, isoKst } = require('../lib/bionda-core');
+const { baseShort, isoKst, getForecastFreshness, canPromoteForecastSnapshot } = require('../lib/bionda-core');
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://bionda.pages.dev';
 const SHORT_TERM_ENDPOINT_PATH = '/api/short-term-12?roster=13&force=1';
@@ -172,6 +172,22 @@ async function main(argv = process.argv.slice(2)) {
       }
       const { clean, jsonStr, completeRegions } = sanitizeShortTermSnapshot(short12, secrets);
       const outPath = path.join(outDir, 'short-term-12.json');
+      const previous = await fs.readFile(outPath, 'utf8').then(JSON.parse).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      const freshness = getForecastFreshness(clean);
+      const edition = ['shortBase', 'ultraBase', 'vsrt10mBase'];
+      const unchanged = previous && edition.every(key =>
+        (previous.sources?.[key] ?? null) === (clean.sources?.[key] ?? null));
+      if (unchanged || freshness.status !== 'fresh' || freshness.servedFromLastGood ||
+          !canPromoteForecastSnapshot(clean, previous)) {
+        const reason = unchanged ? '동일 회차' : '최신 완전 회차 미확보';
+        console.warn(`[스냅샷 유지] ${reason} (${completeRegions}/13곳, ` +
+          `shortBase=${clean.sources?.shortBase || '—'}, ultraBase=${clean.sources?.ultraBase || '—'}, ` +
+          `freshness=${freshness.status}, 저장=아니오)`);
+        return;
+      }
       await fs.writeFile(outPath, jsonStr + '\n', 'utf8');
       const k12 = clean.windowKPIs?.h12 || {};
       console.log(

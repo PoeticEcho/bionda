@@ -178,7 +178,8 @@ test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 �
   // 스냅샷의 첫 번째 시간으로부터 +2시간 경과한 시점 시뮬레이션
   const firstHourMs = Date.parse(snapshot.regions[0].hours[0].time);
   const baseNowMs = firstHourMs + 2 * 3600000 + 10 * 60000; // HH+2:10 KST
-  Date.now = () => baseNowMs;
+  let simulatedNow = baseNowMs;
+  Date.now = () => simulatedNow;
 
   // 1) alignShortTermSnapshotToNow & alignClientHourlyPayload 검증 (지난 2시간 제거 + 요약 재계산)
   const seededSnap = { ...snapshot, updatedAt: new Date(firstHourMs + 5 * 60000).toISOString() };
@@ -214,7 +215,9 @@ test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 �
   });
 
   let upstreamCalls = 0;
-  let currentShortBase = '2026-11-27T08:00:00+09:00';
+  const editionAt = now => core.getForecastFreshness(snapshot, now).products.short.expected;
+  const firstEdition = editionAt(simulatedNow);
+  let currentShortBase = firstEdition;
   const waitUntilPromises = [];
 
   const makeCtx = (url, headers = {}) => ({
@@ -226,7 +229,8 @@ test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 �
           const updated = {
             ...seededSnap,
             updatedAt: new Date(Date.now()).toISOString(),
-            sources: { ...seededSnap.sources, shortBase: currentShortBase }
+            sources: { ...seededSnap.sources, shortBase: currentShortBase, vsrt10mBase: null,
+              ultraBase: new Date(simulatedNow - 20 * 60000).toISOString() }
           };
           return Response.json(updated);
         }
@@ -249,12 +253,14 @@ test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 �
 
     // Step C: :35 / 정시 경계 경과로 Fresh 캐시 만료 시뮬레이션 + 새 발표회차(11:00) 개방
     dropFresh = true;
-    currentShortBase = '2026-11-27T11:00:00+09:00';
+    simulatedNow = Date.parse(firstEdition) + 3 * 3600000 + 12 * 60000;
+    currentShortBase = editionAt(simulatedNow);
     const res3 = await onRequest(makeCtx('https://bionda.pages.dev/api/short-term-12?roster=13'));
     assert.equal(res3.headers.get('x-bionda-cache'), 'HIT-LAST-GOOD-SWR', 'Fresh 만료 시에도 대기 없이 공유 Last-Good 스냅샷 즉시 반환');
     const body3 = await res3.json();
     assert.equal(body3.sources.servedFromLastGood, true);
-    assert.equal(body3.sources.shortBase, '2026-11-27T08:00:00+09:00');
+    assert.equal(body3.sources.shortBase, firstEdition);
+    assert.equal(body3.sources.freshness.stale, true);
 
     // waitUntil 백그라운드 갱신이 완료되면 Fresh + Last-Good 모두 11:00 회차로 자동 교체됨
     await Promise.all(waitUntilPromises);
@@ -262,17 +268,18 @@ test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 �
     const res4 = await onRequest(makeCtx('https://bionda.pages.dev/api/short-term-12?roster=13'));
     assert.equal(res4.headers.get('x-bionda-cache'), 'HIT-FRESH');
     const body4 = await res4.json();
-    assert.equal(body4.sources.shortBase, '2026-11-27T11:00:00+09:00');
+    assert.equal(body4.sources.shortBase, currentShortBase);
     assert.equal(body4.sources.servedFromLastGood, false);
 
     // Step D: 야간 아카이브 봇(Bionda-Night-Weather)은 Fresh 만료 시 Last-Good 대신 실시간 원천을 직접 대기
     dropFresh = true;
-    currentShortBase = '2026-11-27T14:00:00+09:00';
+    simulatedNow += 3 * 3600000;
+    currentShortBase = editionAt(simulatedNow);
     const resBot = await onRequest(makeCtx('https://bionda.pages.dev/api/short-term-12?roster=13', {
       'User-Agent': 'Bionda-Night-Weather/1.0 (+https://bionda.pages.dev/llms.txt)'
     }));
     const bodyBot = await resBot.json();
-    assert.equal(bodyBot.sources.shortBase, '2026-11-27T14:00:00+09:00');
+    assert.equal(bodyBot.sources.shortBase, currentShortBase);
   } finally {
     if (cachesDescriptor) Object.defineProperty(globalThis, 'caches', cachesDescriptor);
     else delete globalThis.caches;
