@@ -800,7 +800,9 @@ test('STEP 2 도로위험(012): null(정보 없음) vs 0(안전) 엄격 분리, 
 
   const env = { KMA_SERVICE_KEY: 'worker-secret-test-key', ROAD_LINE_CODE: '14' };
   const beforeFetch = global.fetch;
+  let zipRequests = 0;
   global.fetch = async () => {
+    zipRequests++;
     const zipBuf = makeTestZip([
       { name: 'RWS/PRODUCT/FRG/202611/26/R012_1KM_FRG_202611260625.csv', content: frgCsv, deflate: false },
       { name: 'RWS/PRODUCT/FOG/202611/26/R012_1KM_FOG_202611260600.csv', content: fogCsv, deflate: true }
@@ -814,6 +816,14 @@ test('STEP 2 도로위험(012): null(정보 없음) vs 0(안전) 엄격 분리, 
     const cc = String(res.headers.get('cache-control') || '');
     assert.ok(cc.includes('max-age=120') && cc.includes('s-maxage=210'), '5분 주기 API허브에 맞춘 단축 Edge 캐시');
     const rr = await res.json();
+    assert.equal(Object.hasOwn(rr, 'mapLinks'), false);
+    const mapResponse = await worker.fetch(new Request('https://bionda.pages.dev/api/road-risk?roadNum=012&view=links'), env);
+    assert.equal(mapResponse.status, 200);
+    const map = await mapResponse.json();
+    assert.equal(map.tmKst, rr.sources.frgTmKst);
+    assert.deepEqual(map.links.map(([, , level]) => level), [3, 2, 0, null]);
+    assert.equal(zipRequests, 1, '상황판 요약과 지도 링크가 동일한 ZIP 다운로드를 공유한다');
+
 
     // A) FRG(15:25 KST) vs FOG(15:00 KST) 파일별 실제 생성시각 분리 검증
     assert.equal(rr.sources.frgTmUtc, '202611260625');

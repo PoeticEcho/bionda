@@ -48,3 +48,14 @@ button.span-item:hover { border-color: var(--accent); }
   .branch-controls { order: -1; padding: 10px 12px; background: var(--card-bg); }
   .branch-summary, .map-source { padding: 14px; background: var(--card-bg); }
 }
+.watch-controls { padding: 12px 20px; border-bottom: 1px solid var(--border); }
+.watch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.watch-actions button { padding: 7px 10px; border-radius: var(--control-radius); background: var(--header-bg); border: 1px solid #4c706c; cursor: pointer; font-size: 13px; }
+.watch-actions button:disabled { cursor: default; opacity: .65; }
+#watch-status, #risk-status { color: var(--muted); margin: 6px 0 0; font-size: 13px; line-height: 1.55; }
+#risk-alert { background: #633715; color: #fff0cc; padding: 8px 10px; border-radius: var(--control-radius); margin-top: 8px; font-size: 13px; }
+#risk-status[data-level="2"] { color: #ffc47d; }
+#risk-status[data-level="3"] { color: #ff9c97; }
+@media (max-width: 720px) {
+  .watch-controls { padding: 10px 12px; }
+}
