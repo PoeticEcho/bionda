@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="./rwis-map.css?v=station-status">
   <script src="./vendor/leaflet/leaflet.js" defer></script>
-  <script src="./rwis-map.js?v=station-status" type="module"></script>
+  <script src="./rwis-map.js?v=alert-toggle" type="module"></script>
 </head>
 <body class="dark-mode">
   <header class="map-header">
@@ -99,7 +99,7 @@
     <details name="rwis-settings">
       <summary>알림 설정</summary>
       <div class="settings-content">
-        <div class="watch-actions"><button id="browser-alert" type="button" disabled>브라우저 알림 허용</button></div>
+        <div class="watch-actions"><button id="browser-alert" type="button" aria-describedby="browser-status" disabled>알림 켜기</button></div>
         <p id="browser-status" role="status"></p>
       </div>
     </details>
