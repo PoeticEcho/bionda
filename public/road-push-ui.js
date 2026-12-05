@@ -1,5 +1,5 @@
 import { RWIS_SECTIONS, WEB_ALERT_CATEGORIES, warningNoticeTitle } from './rwis-scope.js';
-import { startOfficialWarningNotices } from './official-warning-notices.js?v=shared-web-alerts';
+import { startOfficialWarningNotices } from './official-warning-notices.js?v=warning-details';
 import {
   browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, loadRwisAlertBranches, readRwisAlertSettings,
   requestRwisAlertPermission, rwisAlertScope, saveRwisAlertSettings, startRwisIceWatch, testRwisAlertScope, watchRwisAlertSettings,

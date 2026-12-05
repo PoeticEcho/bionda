@@ -304,22 +304,33 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     assert.deepEqual(deviceAlerts.map(({ title }) => title), ['함양중부 대설경보 발표']);
     assert.equal(deviceAlerts[0].options.tag, 'bionda-warning-9');
     now += 60000;
-    const release = { ...event(10, now - 1000), kind: '호우', level: '주의보', action: '해제', effectiveAt: now + 60000 };
-    report = { ...current(), cursor: 11, events: [event(11, now), release] };
+    const release = { ...event(11, now), kind: '호우', level: '주의보', action: '해제' };
+    const otherRelease = { ...release, id: 10, region: '거창군남부' };
+    const issuance = { ...release, id: 12, action: '발표', region: '고령군' };
+    report = { ...current(), cursor: 12, events: [issuance, release, otherRelease] };
     await listeners.get('visibilitychange')();
     assert.deepEqual(deviceAlerts.slice(1).map(({ title }) => title).sort(),
-      ['함양중부 대설경보 발표', '함양중부 호우주의보 해제 예정']);
-    assert.match(deviceAlerts.find(({ options }) => options.tag === 'bionda-warning-10').options.body, /해제 .* KST/);
+      ['고령군 호우주의보 발표', '호우주의보 해제 · 2건']);
+    const releaseBody = deviceAlerts.find(({ options }) => options.tag === 'bionda-warning-11').options.body;
+    assert.match(releaseBody, /^함양중부 호우주의보 해제 · .* KST\n거창군남부 호우주의보 해제 · .* KST$/);
+    assert.match(deviceAlerts.find(({ options }) => options.tag === 'bionda-warning-12').options.body, /기상청 특보 · 발효 .* KST/);
     await listeners.get('visibilitychange')();
     assert.equal(deviceAlerts.length, 3);
-    report = { ...current(), cursor: 11, events: [] };
+    report = { ...current(), cursor: 12, events: [] };
     await listeners.get('visibilitychange')();
     assert.equal(deviceAlerts.length, 3, '목록에서 사라진 것만으로 기기에 해제를 알리지 않는다');
-    now += 35 * 60000;
-    report = { ...current(), cursor: 12, events: [event(12, startedAt + 60000)] };
+
+    now += 60000;
+    const scheduledRelease = { ...release, id: 13, announcedAt: now, effectiveAt: now + 60000 };
+    report = { ...current(), cursor: 13, events: [scheduledRelease] };
     await listeners.get('visibilitychange')();
-    assert.deepEqual(events, [9, 11, 10], '이미 만료된 통보의 백필은 브라우저 알림을 재생하지 않는다');
-    assert.equal(deviceAlerts.length, 3);
+    assert.equal(deviceAlerts[3].title, '함양중부 호우주의보 해제 예정');
+    assert.match(deviceAlerts[3].options.body, /해제 .* KST/);
+    now += 35 * 60000;
+    report = { ...current(), cursor: 14, events: [event(14, startedAt + 60000)] };
+    await listeners.get('visibilitychange')();
+    assert.deepEqual(events, [9, 12, 11, 10, 13], '이미 만료된 통보의 백필은 브라우저 알림을 재생하지 않는다');
+    assert.equal(deviceAlerts.length, 4);
   }
   cursorStore.clear();
   events.length = 0;

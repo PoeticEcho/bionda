@@ -6,7 +6,7 @@ import {
   browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, deliverRwisTestAlert, fetchRwisAlertObservations,
   notifyRwisWatch, readRwisAlertSettings, requestRwisAlertPermission, saveRwisAlertSettings, watchRwisAlertSettings,
 } from './rwis-browser-alerts.js';
-import { startOfficialWarningNotices } from './official-warning-notices.js?v=shared-web-alerts';
+import { startOfficialWarningNotices } from './official-warning-notices.js?v=warning-details';
 import { refreshRoadWebPush, roadWebPushStatus, syncRoadWebPush, watchRoadWebPush } from './rwis-web-push.js';
 
 const watchButton = document.querySelector('#watch-branch');
