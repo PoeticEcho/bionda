@@ -8,16 +8,16 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="./rwis-map.css">
+  <link rel="stylesheet" href="./rwis-map.css?v=nationwide">
   <script src="./vendor/leaflet/leaflet.js" defer></script>
-  <script src="./rwis-map.js" type="module"></script>
+  <script src="./rwis-map.js?v=nationwide" type="module"></script>
 </head>
 <body class="dark-mode">
   <header class="map-header">
     <a class="map-brand" href="./" aria-label="비온다 홈"><img src="./favicon.png" alt=""><span>비온다?</span></a>
     <h1>지사별 RWIS 지도</h1>
     <button id="open-settings" class="map-control" type="button" aria-controls="hud-details" aria-expanded="false">알림 설정</button>
-    <label class="branch-label" for="branch">관할 지사</label>
+    <label class="branch-label" for="branch">지도 범위</label>
     <select id="branch" disabled></select>
   </header>
   <main class="map-layout">
@@ -34,7 +34,7 @@
           <span class="hud-toggle" aria-hidden="true"></span>
         </summary>
         <div class="hud-panel">
-          <section class="watch-controls" aria-label="지사 알림 설정">
+          <section id="watch-controls" class="watch-controls" hidden aria-label="지사 알림 설정">
             <div class="watch-actions">
               <button id="watch-branch" type="button" disabled>이 지사 저장</button>
               <button id="browser-alert" type="button">브라우저 알림 허용</button>
@@ -42,6 +42,12 @@
             </div>
             <p id="watch-status" role="status"></p>
             <p id="browser-status" role="status"></p>
+          </section>
+          <section aria-label="주의·위험 구간">
+            <div id="risk-list"></div>
+            <p class="risk-legend">
+              <span>정상</span><span>관심</span><span>주의</span><span>위험</span><span>정보 없음</span>
+            </p>
           </section>
           <div class="map-options" aria-label="지도 표시 항목">
             <label><input id="mileposts" type="checkbox" checked> 이정</label>

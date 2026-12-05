@@ -471,3 +471,44 @@ test('단독 Worker 번들(dist/bionda-worker.standalone.js)이 최신 원본 �
   });
   assert.match(out, /일치 확인/);
 });
+
+test('전국 RWIS 요청이 한 회차의 위험표를 공유하며 정상과 결측을 구분한다', async () => {
+  const worker = await loadWorker();
+  let metadataReads = 0;
+  let tableReads = 0;
+  const url = 'https://bionda.pages.dev/api/rwis/nationwide';
+  await withFetch(async input => {
+    const target = new URL(input);
+    if (target.pathname.endsWith('getNrmRoadRiskTimeSet')) {
+      metadataReads++;
+      return Response.json({ body: { items: [{ nrmMaxTm: '202612051140' }] } });
+    }
+    assert.ok(target.pathname.endsWith('getNrmRiskRoadTableAll'));
+    assert.equal(target.searchParams.get('tm'), '202612051140');
+    assert.equal(target.searchParams.get('riskCd'), 'FR');
+    tableReads++;
+    const text = '{"header":{"resultCode":"00"},"body":{"items":[{"LINK_ID":"2160016200","FSM":0.0},' +
+      '{"LINK_ID":"3960014500","FSM":2.0},{"LINK_ID":"1250123400","FSM":null}]}}';
+    const chunks = text.match(/.{1,11}/g);
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      }
+    }));
+  }, async () => {
+    const results = await Promise.all(Array.from({ length: 3 }, () => worker.fetch(new Request(url), {})));
+    for (const response of results) {
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), {
+        ok: true,
+        tmKst: '2026-12-05T11:40:00+09:00',
+        levels: { 2160016200: 0, 3960014500: 2 },
+      });
+    }
+    assert.equal(metadataReads, 1);
+    assert.equal(tableReads, 1);
+    assert.equal((await worker.fetch(new Request(url), {})).status, 200);
+    assert.equal(tableReads, 1);
+  });
+});

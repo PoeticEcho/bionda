@@ -70,3 +70,16 @@ button.span-item:hover { border-color: var(--accent); }
   #branch { min-width: 114px; }
   .span-list { grid-template-columns: 1fr; }
 }
+.risk-group h3 { font-size: 13px; margin: 8px 0 2px; color: var(--muted); }
+.risk-group ul { list-style: none; margin: 0 0 11px; padding: 0; }
+.risk-group button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 0; border: 0; border-bottom: 1px solid var(--border); background: transparent; text-align: start; cursor: pointer; }
+.risk-group button:hover { color: var(--accent); }
+.risk-badge { flex: none; border-radius: 12px; padding: 3px 8px; background: #a44808; color: white; font-size: 12px; font-weight: 700; }
+.risk-badge[data-level="3"] { background: #a52121; }
+.risk-legend { display: flex; flex-wrap: wrap; gap: 6px 11px; font-size: 12px; color: var(--muted); }
+.risk-legend span::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; border-top: 3px solid #267c61; border-radius: 3px; vertical-align: middle; }
+.risk-legend span:nth-child(2)::before { border-color: #bd8d00; }
+.risk-legend span:nth-child(3)::before { border-color: #d96711; }
+.risk-legend span:nth-child(4)::before { border-color: #b92622; }
+.risk-legend span:nth-child(5)::before { border-color: #697683; }
+.watch-controls { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }

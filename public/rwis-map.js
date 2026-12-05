@@ -1,4 +1,4 @@
-import { freshZip, matchZip, riskNames, supportsZip } from './rwis-map-risk.js';
+import { freshRisk, readSections, riskChanges, riskColors, riskNames } from './rwis-map-risk.js?v=nationwide';
 
 const storedWatch = 'bionda.rwis-map.watch';
 const storedEpisode = 'bionda.rwis-map.risk';
@@ -6,11 +6,13 @@ const watchButton = document.querySelector('#watch-branch');
 const watchedButton = document.querySelector('#open-watched');
 const watchStatus = document.querySelector('#watch-status');
 const riskStatus = document.querySelector('#risk-status');
+const riskList = document.querySelector('#risk-list');
 const riskAlert = document.querySelector('#risk-alert');
 const hud = document.querySelector('#map-hud');
 const hudDetails = document.querySelector('#hud-details');
 const hudGrade = document.querySelector('#hud-grade');
 const openSettings = document.querySelector('#open-settings');
+const watchControls = document.querySelector('#watch-controls');
 const browserAlert = document.querySelector('#browser-alert');
 const browserStatus = document.querySelector('#browser-status');
 const riskAction = {
@@ -21,6 +23,11 @@ let watching = readStored(storedWatch);
 let visibleBranch = null;
 let notificationReady = null;
 let refreshing = null;
+let network = {};
+let scope;
+let snapshot;
+let riskAvailable = null;
+const headquarters = new Map();
 
 const select = document.querySelector('#branch');
 const statusText = document.querySelector('#status');
@@ -30,7 +37,7 @@ const tileStatus = document.querySelector('#tile-status');
 const formatKm = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
 const km = value => formatKm.format(value) + ' km';
 
-const map = L.map('map', { maxZoom: 19 }).setView([36.1, 127.9], 7);
+const map = L.map('map', { maxZoom: 19, preferCanvas: true }).setView([36.1, 127.9], 7);
 L.tileLayer('https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', {
   maxNativeZoom: 19,
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
@@ -41,7 +48,10 @@ L.tileLayer('https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', {
 const lines = L.featureGroup().addTo(map);
 const marks = L.layerGroup().addTo(map);
 const facilities = L.layerGroup().addTo(map);
-const riskMarkers = L.layerGroup().addTo(map);
+const riskLines = L.layerGroup().addTo(map);
+const riskRenderer = L.canvas({ pane: 'risk' });
+map.createPane('risk').style.zIndex = 410;
+map.getPane('risk').style.pointerEvents = 'none';
 const controls = ['mileposts', 'cameras', 'connections', 'facilities'].map(id => document.getElementById(id));
 let branches = [];
 let detail = null;
@@ -54,7 +64,7 @@ function node(tag, value) {
 }
 
 async function load(filename) {
-  const response = await fetch('./rwis-map-data/' + filename + '.json');
+  const response = await fetch('./rwis-map-data/' + filename + '.json?v=nationwide');
   if (!response.ok) throw new Error('HTTP ' + response.status);
   return response.json();
 }
@@ -136,7 +146,7 @@ function drawBranch(data) {
       let bounds = fallback;
       if (span.line) {
         L.polyline(span.line, { color: '#fff', weight: 8, interactive: false }).addTo(lines);
-        const line = L.polyline(span.line, { color: '#187a64', weight: 5 })
+        const line = L.polyline(span.line, { color: '#68757d', weight: 5 })
           .bindPopup(node('span', name + ' · ' + distance)).addTo(lines);
         bounds = line.getBounds();
       }
@@ -148,9 +158,6 @@ function drawBranch(data) {
     row.append(card);
     spanList.append(row);
   }
-  fitButton.disabled = !lines.getBounds().isValid();
-  if (fitButton.disabled) map.setView([36.1, 127.9], 7);
-  else fit(lines.getBounds());
   drawMarks();
   drawFacilities();
 }
@@ -166,8 +173,7 @@ function store(key, value) {
 function updateWatch() {
   const saved = branches.find(branch => branch.id === watching);
   watchButton.disabled = !detail;
-  watchButton.textContent = saved?.id === visibleBranch?.id ? '저장 해제'
-    : supportsZip(detail) ? '이 지사 저장 · 알림 켜기' : '이 지사 저장';
+  watchButton.textContent = saved && saved.id === visibleBranch?.id ? '저장 해제' : '이 지사 저장';
   watchedButton.hidden = !saved || saved.id === visibleBranch?.id;
   watchedButton.textContent = saved ? saved.name + ' 보기' : '저장 지사 보기';
   watchStatus.textContent = saved
@@ -207,53 +213,135 @@ async function enableBrowserAlerts() {
   }
 }
 
-openSettings.addEventListener('click', () => { hudDetails.open = !hudDetails.open; });
-hudDetails.addEventListener('toggle', () => openSettings.setAttribute('aria-expanded', String(hudDetails.open)));
+openSettings.addEventListener('click', () => {
+  const opening = watchControls.hidden;
+  watchControls.hidden = !opening;
+  hudDetails.open = opening;
+  openSettings.setAttribute('aria-expanded', String(opening));
+  if (opening) watchControls.parentElement.scrollTop = 0;
+});
+hudDetails.addEventListener('toggle', () => {
+  if (!hudDetails.open) {
+    watchControls.hidden = true;
+    openSettings.setAttribute('aria-expanded', 'false');
+    watchControls.parentElement.scrollTop = 0;
+  }
+});
 browserAlert.addEventListener('click', enableBrowserAlerts);
 window.addEventListener('focus', updateBrowserStatus);
 updateBrowserStatus();
 
-function showRisk(branch, snapshot, result, message = '') {
-  if (branch !== visibleBranch || !detail) return;
-  riskMarkers.clearLayers();
-  if (!snapshot || !result || result.max === null) {
-    setHudLevel(null);
-    riskStatus.textContent = message || '살얼음 ZIP · 관할 노선과 일치하는 유효 자료 없음';
+function drawScopeBase() {
+  lines.clearLayers();
+  const base = scope.branchIds.flatMap(id => network[id]?.base || []);
+  const links = scope.branchIds.flatMap(id => (network[id]?.sections || [])
+    .flatMap(([, , , paths]) => paths));
+  const official = links.filter(([, approx]) => !approx).flatMap(([, , paths]) => paths);
+  const approximate = links.filter(([, approx]) => approx).flatMap(([, , paths]) => paths);
+  if (base.length) L.polyline(base, { color: '#697683', weight: 4, interactive: false }).addTo(lines);
+  if (official.length) L.polyline(official, {
+    color: '#697683', weight: 3, interactive: false,
+  }).addTo(lines);
+  if (approximate.length) L.polyline(approximate, {
+    color: '#697683', weight: 3, dashArray: '2 5', interactive: false,
+  }).addTo(lines);
+}
+
+function fitScope() {
+  const bounds = lines.getBounds();
+  fitButton.disabled = !bounds.isValid();
+  if (fitButton.disabled) map.setView([36.1, 127.9], 7);
+  else fit(bounds);
+}
+
+function showRisk() {
+  if (!scope) return;
+  riskLines.clearLayers();
+  riskList.replaceChildren();
+  const current = freshRisk(snapshot);
+  const sections = readSections(network, scope.branchIds, current ? snapshot.levels : null);
+  const known = sections.filter(section => section.grade !== null);
+  const warnings = known.filter(section => section.grade >= 2);
+  const high = known.reduce((max, section) => Math.max(max, section.grade), -1);
+  setHudLevel(high < 0 ? null : high);
+  if (!sections.length) {
+    riskStatus.textContent = '이 범위의 RWIS 위험등급 자료 없음';
     return;
   }
+  if (!current) {
+    riskStatus.textContent = snapshot ? '전국 RWIS 기준시각 지연 · 등급 확인 불가' : '전국 RWIS 자료를 확인하는 중입니다.';
+    if (riskAvailable === false) riskStatus.textContent = '전국 RWIS · 최신 자료 미수신';
+    return;
+  }
+
+  for (const [level, color] of riskColors.entries()) {
+    const paths = known.flatMap(section => section.paths[level]);
+    if (paths.length) L.polyline(paths, { color, weight: level >= 2 ? 6 : 4, renderer: riskRenderer, interactive: false }).addTo(riskLines);
+  }
   const time = new Intl.DateTimeFormat('ko-KR', {
-    timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+    timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(new Date(snapshot.tmKst));
-  setHudLevel(result.max);
-  riskStatus.textContent = '012호선 ZIP 분석 · 수신 지점 최고 ' + riskNames[result.max] +
-    ' · ' + time + ' KST' + (result.warnings.length ? ' · 주의·위험 ' + result.warnings.length + '지점' : '');
-  for (const point of result.warnings) {
-    const label = riskNames[point.level] + ' · 약 ' + km(point.km) + ' · ' + point.span.road;
-    L.circleMarker([point.lat, point.lon], {
-      radius: point.level === 3 ? 7 : 5, color: '#fff', weight: 1.5, fillOpacity: 1,
-      fillColor: point.level === 3 ? '#ba2923' : '#ca650c'
-    }).bindPopup(node('span', label)).addTo(riskMarkers);
+  const danger = warnings.filter(section => section.grade === 3).length;
+  const caution = warnings.length - danger;
+  const counts = [danger && '위험 ' + danger + '개', caution && '주의 ' + caution + '개'].filter(Boolean);
+  const label = known.length ? counts.join(' · ') || '주의·위험 구간 없음' : '수신 구간 없음';
+  riskStatus.textContent = label + ' · 기상청 ' + time + ' 기준' + (riskAvailable ? '' : ' · 수신 지연');
+  if (!riskAvailable) riskAlert.hidden = true;
+  if (!warnings.length) return;
+
+  const names = new Map(branches.map(branch => [branch.id, branch.name]));
+  const groups = new Map();
+  for (const section of warnings) {
+    if (!groups.has(section.branchId)) groups.set(section.branchId, []);
+    groups.get(section.branchId).push(section);
+  }
+  for (const [branch, items] of groups) {
+    const group = node('section', '');
+    group.className = 'risk-group';
+    group.append(node('h3', names.get(branch)));
+    const list = node('ul', '');
+    for (const section of items.sort((a, b) => b.grade - a.grade)) {
+      const item = node('li', '');
+      const button = node('button', '');
+      button.type = 'button';
+      const badge = node('span', riskNames[section.grade]);
+      badge.className = 'risk-badge';
+      badge.dataset.level = section.grade;
+      button.append(badge, node('span', section.road + ' ' + section.name));
+      button.addEventListener('click', () => {
+        hudDetails.open = false;
+        fit(L.latLngBounds(section.paths.slice(2, 4).flat(2)));
+      });
+      item.append(button);
+      list.append(item);
+    }
+    group.append(list);
+    riskList.append(group);
   }
 }
 
-async function notifyWatch(branch, snapshot, result) {
-  if (watching !== branch.id || result.max === null) return;
+async function notifyWatch() {
+  const branch = branches.find(item => item.id === watching);
+  if (!branch || !riskAvailable || !freshRisk(snapshot)) return;
   const time = Date.parse(snapshot.tmKst);
-  const previous = readStored(storedEpisode);
-  if (previous?.branch === branch.id && time < previous.time) return;
-  const previousLevel = previous?.branch === branch.id ? previous.level : 0;
-  const title = branch.name + ' 도로살얼음 ' + riskNames[result.max];
-  const point = result.warnings.find(item => item.level === result.max);
-  const position = point ? '광주대구선 약 ' + km(point.km) : '광주대구선';
-  const body = position + ' · ' + (riskAction[result.max] || '');
-  if (branch !== visibleBranch && riskAction[result.max] && result.max >= Number(hud.dataset.level || 0)) {
-    hud.dataset.level = result.max;
+  const saved = readStored(storedEpisode);
+  const previous = saved?.branch === branch.id ? saved : null;
+  if (previous?.time >= time) return;
+  const observed = readSections(network, [branch.id], snapshot.levels);
+  const { grades, raised } = riskChanges(previous?.grades, observed);
+  if (!observed.some(section => section.grade !== null)) return;
+  store(storedEpisode, { branch: branch.id, grades, time });
+  const highest = raised[0];
+  if (!highest) return;
+  const title = branch.name + ' 도로살얼음 ' + riskNames[highest.grade];
+  const position = highest.road + ' ' + highest.name + (raised.length > 1 ? ' 외 ' + (raised.length - 1) + '곳' : '');
+  const body = position + ' · ' + riskAction[highest.grade];
+  if (branch !== visibleBranch && highest.grade >= Number(hud.dataset.level || 0)) {
+    hud.dataset.level = highest.grade;
     riskAlert.hidden = false;
     riskAlert.textContent = title + ' · ' + body;
   }
-  if (previous?.branch === branch.id && previous.time === time) return;
-  store(storedEpisode, { branch: branch.id, level: result.max, time });
-  if (result.max < 2 || result.max <= previousLevel || !notificationsGranted()) return;
+  if (!notificationsGranted()) return;
   try {
     const registration = await getNotificationRegistration();
     if (watching !== branch.id) return;
@@ -279,39 +367,28 @@ function getNotificationRegistration() {
   return notificationReady;
 }
 
+async function checkWatch() {
+  if (navigator.locks) await navigator.locks.request(storedEpisode, notifyWatch);
+  else await notifyWatch();
+}
+
 async function refreshRisk() {
-  const branch = visibleBranch;
-  const viewed = detail;
-  if (!viewed || !branch) return;
-  const saved = branches.find(item => item.id === watching);
-  const watchedData = !saved || saved === branch ? viewed : await load(saved.id).catch(() => null);
-  if (branch !== visibleBranch || viewed !== detail) return;
-  const enabled = supportsZip(viewed);
-  if (!enabled) showRisk(branch, null, null, '살얼음 ZIP · 이 지사 지원 자료 없음');
-  if (!enabled && !(saved && supportsZip(watchedData))) return;
+  if (refreshing || !scope) return;
+  refreshing = true;
   try {
-    if (!refreshing) {
-      refreshing = fetch('./api/rwis-map-risk', { signal: AbortSignal.timeout(16000) })
-        .then(response => response.ok ? response.json() : null)
-        .finally(() => { refreshing = null; });
-    }
-    const snapshot = await refreshing;
-    if (!freshZip(snapshot)) {
-      if (enabled) showRisk(branch, null, null, '살얼음 ZIP · 최신 자료 미수신');
-      return;
-    }
-    if (branch !== visibleBranch || viewed !== detail) return;
-    const result = enabled ? matchZip(viewed, snapshot.links) : null;
-    if (enabled) showRisk(branch, snapshot, result);
-    if (saved && supportsZip(watchedData)) {
-      const observed = saved === branch ? result : matchZip(watchedData, snapshot.links);
-      const notify = () => notifyWatch(saved, snapshot, observed);
-      if (navigator.locks) await navigator.locks.request(storedEpisode, notify);
-      else await notify();
-    }
+    const response = await fetch('./api/rwis/nationwide', { signal: AbortSignal.timeout(16000) });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const next = await response.json();
+    if (!next?.ok || !next.levels || !Number.isFinite(Date.parse(next.tmKst))) throw new Error('RWIS');
+    riskAvailable = !snapshot || next.tmKst >= snapshot.tmKst;
+    if (riskAvailable) snapshot = next;
   } catch {
-    if (enabled) showRisk(branch, null, null, '살얼음 ZIP · 일시적으로 확인할 수 없음');
+    riskAvailable = false;
+  } finally {
+    refreshing = false;
   }
+  showRisk();
+  await checkWatch();
 }
 
 watchButton.addEventListener('click', async () => {
@@ -320,44 +397,51 @@ watchButton.addEventListener('click', async () => {
   store(storedWatch, watching);
   store(storedEpisode, null);
   updateWatch();
-  if (watching && supportsZip(detail)) await enableBrowserAlerts();
-  refreshRisk();
+  if (watching && network[watching]?.sections.length) await enableBrowserAlerts();
+  showRisk();
+  await checkWatch();
 });
 watchedButton.addEventListener('click', () => { location.hash = watching; });
 window.addEventListener('storage', event => {
   if (event.key !== storedWatch) return;
   watching = readStored(storedWatch);
   updateWatch();
-  refreshRisk();
+  showRisk();
+  checkWatch();
 });
 setInterval(refreshRisk, 60000);
 
-async function showBranch() {
-  const requested = location.hash.slice(1);
-  const branch = branches.find(entry => entry.id === requested) || branches.find(entry => entry.id === watching) ||
-    branches.find(entry => entry.id === 'goryeong') || branches[0];
+async function showScope() {
+  const requested = location.hash.slice(1) || watching || 'all';
+  const branch = branches.find(entry => entry.id === requested);
+  const hq = headquarters.get(requested);
   const currentRequest = ++requestId;
-  visibleBranch = branch;
-  select.value = branch.id;
-  document.querySelector('#headquarters').textContent = branch.headquarters;
-  document.querySelector('#branch-name').textContent = branch.name;
-  document.title = branch.name + ' RWIS 지도 | 비온다?';
-  statusText.textContent = '관할 구간을 불러오는 중입니다.';
+  visibleBranch = branch || null;
+  scope = branch ? { id: branch.id, name: branch.name, branchIds: [branch.id] }
+    : hq || { id: 'all', name: '전국 전체', branchIds: branches.map(item => item.id) };
+  select.value = scope.id;
+  document.querySelector('#headquarters').textContent = branch?.headquarters || '';
+  document.querySelector('#branch-name').textContent = scope.name;
+  document.title = scope.name + ' RWIS 지도 | 비온다?';
+  statusText.textContent = branch ? '관할 구간을 불러오는 중입니다.' : '관할 지사 ' + scope.branchIds.length + '곳';
   detail = null;
-  setHudLevel(null);
-  riskStatus.textContent = '';
   updateWatch();
-  fitButton.disabled = true;
   spanList.replaceChildren();
+  for (const control of controls) control.disabled = true;
   controls.slice(1).forEach(control => { document.getElementById(control.id + '-count').textContent = ''; });
-  for (const layer of [lines, marks, facilities, riskMarkers]) layer.clearLayers();
+  for (const layer of [marks, facilities]) layer.clearLayers();
+  drawScopeBase();
+  fitScope();
+  showRisk();
+  if (!branch) return;
   try {
     const data = await load(branch.id);
     if (currentRequest !== requestId) return;
     detail = data;
     drawBranch(data);
+    fitScope();
+    for (const control of controls) control.disabled = false;
     updateWatch();
-    refreshRisk();
     const total = data.spans.reduce((sum, span) => sum + span.km, 0);
     const missing = data.spans.filter(span => !span.line && !data.fallback.some(item => item.road === span.road)).length;
     statusText.textContent = data.spans.length
@@ -370,27 +454,38 @@ async function showBranch() {
 
 async function initialize() {
   try {
-    const index = await load('index');
+    const [index, geometry] = await Promise.all([load('index'), load('network')]);
+    network = geometry;
     branches = index.branches;
+    const all = node('option', '전국 전체');
+    all.value = 'all';
+    select.append(all);
     const groups = new Map();
     for (const branch of branches) {
-      if (!groups.has(branch.headquarters)) {
+      const id = 'hq-' + branch.headquartersId;
+      if (!groups.has(id)) {
         const group = node('optgroup', '');
         group.label = branch.headquarters;
-        groups.set(branch.headquarters, group);
+        const option = node('option', branch.headquarters + ' 전체');
+        option.value = id;
+        group.append(option);
+        groups.set(id, group);
+        headquarters.set(id, { id, name: branch.headquarters, branchIds: [] });
         select.append(group);
       }
+      headquarters.get(id).branchIds.push(branch.id);
       const option = node('option', branch.name);
       option.value = branch.id;
-      groups.get(branch.headquarters).append(option);
+      groups.get(id).append(option);
     }
     document.querySelector('#source').textContent += ' · ' + index.revision;
     select.addEventListener('change', () => { location.hash = select.value; });
-    window.addEventListener('hashchange', showBranch);
+    window.addEventListener('hashchange', showScope);
     select.disabled = false;
-    await showBranch();
+    showScope();
+    refreshRisk();
   } catch {
-    statusText.textContent = '지사 목록을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.';
+    statusText.textContent = '지사 지도 자료를 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.';
   }
 }
 
