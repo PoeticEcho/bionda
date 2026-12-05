@@ -14,48 +14,55 @@
 </head>
 <body class="dark-mode">
   <header class="map-header">
-    <a class="map-brand" href="./"><img src="./favicon.png" alt="">비온다?</a>
+    <a class="map-brand" href="./" aria-label="비온다 홈"><img src="./favicon.png" alt=""><span>비온다?</span></a>
     <h1>지사별 RWIS 지도</h1>
-    <a class="dashboard-link" href="./rwis.html">살얼음 상황판 ↗</a>
+    <button id="open-settings" class="map-control" type="button" aria-controls="hud-details" aria-expanded="false">알림 설정</button>
+    <label class="branch-label" for="branch">관할 지사</label>
+    <select id="branch" disabled></select>
   </header>
   <main class="map-layout">
     <section class="map-frame" aria-label="지사별 고속도로 지도">
       <div id="map" aria-label="고속도로 노선과 이정"></div>
-      <button id="fit" class="fit-button" type="button" disabled>관할 전체 보기</button>
+      <button id="fit" class="fit-button map-control" type="button" disabled>관할 전체 보기</button>
+      <p id="tile-status" role="status" hidden>배경 지도를 불러올 수 없습니다.</p>
     </section>
-    <aside class="map-panel" aria-label="관할 구간 및 지도 설정">
-      <div class="branch-controls">
-        <label for="branch">관할 지사</label>
-        <select id="branch" disabled></select>
-        <div class="map-options" aria-label="지도 표시 항목">
-          <label><input id="mileposts" type="checkbox" checked> 이정</label>
-          <label><input id="cameras" type="checkbox"> CCTV <span id="cameras-count"></span></label>
-          <label><input id="connections" type="checkbox"> 비상연결로 <span id="connections-count"></span></label>
-          <label><input id="facilities" type="checkbox"> 시설물 <span id="facilities-count"></span></label>
+    <section id="map-hud" class="map-hud" aria-label="지사 도로살얼음 알림">
+      <details id="hud-details">
+        <summary>
+          <span class="hud-heading"><strong id="branch-name">관할 구간</strong><span id="hud-grade" hidden></span></span>
+          <span id="risk-status" aria-live="polite"></span>
+          <span class="hud-toggle" aria-hidden="true"></span>
+        </summary>
+        <div class="hud-panel">
+          <section class="watch-controls" aria-label="지사 알림 설정">
+            <div class="watch-actions">
+              <button id="watch-branch" type="button" disabled>이 지사 저장</button>
+              <button id="browser-alert" type="button">브라우저 알림 허용</button>
+              <button id="open-watched" type="button" hidden>저장 지사 보기</button>
+            </div>
+            <p id="watch-status" role="status"></p>
+            <p id="browser-status" role="status"></p>
+          </section>
+          <div class="map-options" aria-label="지도 표시 항목">
+            <label><input id="mileposts" type="checkbox" checked> 이정</label>
+            <label><input id="cameras" type="checkbox"> CCTV <span id="cameras-count"></span></label>
+            <label><input id="connections" type="checkbox"> 비상연결로 <span id="connections-count"></span></label>
+            <label><input id="facilities" type="checkbox"> 시설물 <span id="facilities-count"></span></label>
+          </div>
+          <section class="branch-summary" aria-label="관할 구간과 이정">
+            <p id="headquarters" class="headquarters"></p>
+            <p id="status" role="status">지사 정보를 불러오는 중입니다.</p>
+            <ul id="spans" class="span-list"></ul>
+          </section>
+          <footer class="map-source">
+            <p><span class="legend-key"></span> EX-map 이정 <span class="legend-key fallback"></span> RWIS 구간선</p>
+            <a href="./rwis.html">살얼음 상황판</a>
+            <a id="source" href="https://github.com/PoeticEcho/etc/tree/4a62bbe/rwis-branches">지사 DB · EX-map</a>
+          </footer>
         </div>
-      </div>
-      <section class="watch-controls" aria-label="지사 알림">
-        <div class="watch-actions">
-          <button id="watch-branch" type="button" disabled>이 지사 알림 켜기</button>
-          <button id="open-watched" type="button" hidden>저장 지사 보기</button>
-        </div>
-        <p id="watch-status" role="status">지도를 열어 둔 동안 주의·위험을 알려드립니다.</p>
-        <div id="risk-alert" role="alert" hidden></div>
-      </section>
-      <section class="branch-summary" aria-labelledby="branch-name">
-        <p id="headquarters" class="headquarters"></p>
-        <h2 id="branch-name">관할 구간</h2>
-        <p id="status" role="status">지사 정보를 불러오는 중입니다.</p>
-        <p id="risk-status" aria-live="polite"></p>
-        <p id="tile-status" role="status" hidden>배경 지도를 불러올 수 없습니다.</p>
-        <ul id="spans" class="span-list"></ul>
-      </section>
-      <footer class="map-source">
-        <p><span class="legend-key"></span> EX-map 이정 <span class="legend-key fallback"></span> RWIS 구간선</p>
-        <p>관할 노선과 시설 위치를 표시합니다. 실시간 노면 상태는 살얼음 상황판에서 확인하세요.</p>
-        <a id="source" href="https://github.com/PoeticEcho/etc/tree/4a62bbe/rwis-branches">지사 DB · EX-map</a>
-      </footer>
-    </aside>
+      </details>
+      <p id="risk-alert" role="alert" hidden></p>
+    </section>
   </main>
 </body>
 </html>
