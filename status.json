@@ -1,16 +1,10 @@
 {
-  "checkedAt": "2026-12-05T01:20:48.894Z",
+  "checkedAt": "2026-12-05T08:56:39.935Z",
   "night": "2026-12-04",
   "received": {
-    "areas": 7,
+    "areas": 13,
     "stations": 20
   },
-  "errors": [
-    "ssangnim · HTTP 502",
-    "seongsan · HTTP 502",
-    "geochang/namha · HTTP 502",
-    "gaya · HTTP 502",
-    "gajo · HTTP 502"
-  ],
+  "errors": [],
   "delayed": []
 }
