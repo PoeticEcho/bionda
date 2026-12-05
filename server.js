@@ -1323,9 +1323,9 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if (pathname === '/api/road-risk') {
+    if (pathname === '/api/road-risk' || pathname === '/api/rwis-map-risk') {
       if (!getRoadKey()) return sendJson(res, 503, { code: 'ROAD_KEY_MISSING', error: '도로 위험기상정보 API 키가 설정되지 않았습니다.' });
-      const linksView = requestUrl.searchParams.get('view') === 'links';
+      const linksView = pathname === '/api/rwis-map-risk';
       const roadNum = requestUrl.searchParams.get('roadNum') || '012';
       const bypassNow = requestUrl.searchParams.get('force') === '1' || requestUrl.searchParams.get('refresh') === '1' || requestUrl.searchParams.get('hard') === '1';
       if (linksView && roadNum !== '012') return sendJson(res, 400, { error: '지도 ZIP 지원 노선: 012' });
