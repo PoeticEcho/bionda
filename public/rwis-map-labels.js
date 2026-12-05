@@ -1,5 +1,5 @@
 const roadClearance = 7;
-const labelGap = 4;
+const labelGap = 6;
 
 function crossesBox([x1, y1, x2, y2], [left, top, right, bottom]) {
   if (Math.max(x1, x2) < left || Math.min(x1, x2) > right ||
@@ -29,11 +29,11 @@ function overlaps(a, b) {
   return a[0] < b[2] && a[1] < b[3] && a[2] > b[0] && a[3] > b[1];
 }
 
-export function placeRoadLabel(point, width, height, viewport, roadOverlaps, occupied) {
+export function placeRoadLabel(point, width, height, viewport, roadOverlaps, occupied, priority = false) {
   if (point.x < 0 || point.x > viewport.x || point.y < 0 || point.y > viewport.y) return null;
 
   // Try space above and below the anchor before shifting sideways or farther away.
-  for (const gap of [13, 25, 38]) {
+  for (const gap of priority ? [13, 25, 38, 56, 76] : [13, 25, 38]) {
     for (const dy of [-height - gap, gap]) {
       for (const dx of [-width / 2, 10, -width - 10]) {
         const left = Math.round(point.x + dx);

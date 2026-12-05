@@ -4459,7 +4459,7 @@ function stationValue(raw, min, max) {
 
 async function handleNationwideObservations(env) {
   try {
-    const { data } = await withCache('rwis:nationwide:observations:v2', 60, false, async () => {
+    const { data } = await withCache('rwis:nationwide:observations:v3', 60, false, async () => {
       const result = await postForm(
         `${rwisBase(env)}/ops/gis/getRoadTxtDataList.do`,
         { condition: '', keyword: '', excludeNamhae: 'false' },
@@ -4481,6 +4481,7 @@ async function handleNationwideObservations(env) {
         const observedAt = `${year}-${month}-${day}T${hour}:${minute}:00+09:00`;
         return [{
           id: String(row.stnId), name: row.stnKo || String(row.stnId), road: row.roadNm,
+          area: typeof row.areaName === 'string' ? row.areaName.trim() : '',
           lat, lon, observedAt, roadTemp, airTemp, humidity,
         }];
       });
@@ -8189,7 +8190,11 @@ export default {
         return jsonResponse(request, env, 400, { error: '유효한 국내 위도·경도를 입력해 주세요.' });
       }
       try {
-        const obs = await getObservationForPlace(env, lat, lon, bypassNow);
+        const precipView = requestUrl.searchParams.get('view') === 'precipitation';
+        const grid = precipView ? latlonToGrid(lat, lon) : null;
+        const obs = grid
+          ? parseNcstValues(await fetchWithFallback(env, 'getUltraSrtNcst', grid, baseObservation(Date.now()), 60), grid)
+          : await getObservationForPlace(env, lat, lon, bypassNow);
         const res = jsonResponse(request, env, 200, obs, {
           'Cache-Control': bypassNow ? 'no-store' : 'public, max-age=60, s-maxage=90'
         });

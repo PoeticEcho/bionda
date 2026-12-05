@@ -1368,7 +1368,11 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: '유효한 국내 위도·경도를 입력해 주세요.' });
       }
       try {
-        const obs = await getObservationForPlace(lat, lon);
+        const precipView = requestUrl.searchParams.get('view') === 'precipitation';
+        const grid = precipView ? latlonToGrid(lat, lon) : null;
+        const obs = grid
+          ? parseNcstValues(await fetchWithFallback('getUltraSrtNcst', grid, baseObservation(Date.now()), 60), grid)
+          : await getObservationForPlace(lat, lon);
         return sendJson(res, 200, obs, { 'Cache-Control': 'public, max-age=60' });
       } catch (e) {
         return sendJson(res, 502, { error: errMessage(e) });

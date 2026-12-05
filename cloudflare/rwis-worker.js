@@ -1198,7 +1198,7 @@ function stationValue(raw, min, max) {
 
 async function handleNationwideObservations(env) {
   try {
-    const { data } = await withCache('rwis:nationwide:observations:v2', 60, false, async () => {
+    const { data } = await withCache('rwis:nationwide:observations:v3', 60, false, async () => {
       const result = await postForm(
         `${rwisBase(env)}/ops/gis/getRoadTxtDataList.do`,
         { condition: '', keyword: '', excludeNamhae: 'false' },
@@ -1220,6 +1220,7 @@ async function handleNationwideObservations(env) {
         const observedAt = `${year}-${month}-${day}T${hour}:${minute}:00+09:00`;
         return [{
           id: String(row.stnId), name: row.stnKo || String(row.stnId), road: row.roadNm,
+          area: typeof row.areaName === 'string' ? row.areaName.trim() : '',
           lat, lon, observedAt, roadTemp, airTemp, humidity,
         }];
       });

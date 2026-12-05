@@ -1,8 +1,8 @@
 import {
   freshRisk, mergeRiskLocations, readSections, riskChanges, riskColors, riskNames,
-  scopedObservations, temperatureSummary, unknownRiskColor,
-} from './rwis-map-risk.js?v=observations';
-import { placeRoadLabel, roadLabelCollisions } from './rwis-map-labels.js?v=observations';
+  scopedObservations, temperatureSummary, strongestWarning, unknownRiskColor,
+} from './rwis-map-risk.js?v=station-status';
+import { placeRoadLabel, roadLabelCollisions } from './rwis-map-labels.js?v=station-status';
 
 const storedWatch = 'bionda.rwis-map.watch';
 const storedEpisode = 'bionda.rwis-map.risk';
@@ -19,6 +19,17 @@ const openSettings = document.querySelector('#open-settings');
 const settings = document.querySelector('#map-settings');
 const refreshButton = document.querySelector('#map-refresh');
 const refreshStatus = document.querySelector('#refresh-status');
+const refreshTime = document.querySelector('#refresh-time');
+const settingsRefreshTime = document.querySelector('#settings-refresh-time');
+const settingsRiskUpdate = document.querySelector('#settings-risk-update');
+const settingsObservationsUpdate = document.querySelector('#settings-observations-update');
+const quickBranch = document.querySelector('#quick-branch');
+const legendControl = document.querySelector('#legend-control');
+const legendToggle = document.querySelector('#legend-toggle');
+const legend = document.querySelector('#map-legend');
+const coldOverflow = document.querySelector('#cold-overflow');
+const coldOverflowList = document.querySelector('#cold-overflow-list');
+const coldOverflowLink = document.querySelector('#cold-overflow-link');
 const basemapStyle = document.querySelector('#basemap-style');
 const temperatureToggle = document.querySelector('#show-temperature');
 const humidityToggle = document.querySelector('#show-humidity');
@@ -92,6 +103,17 @@ let stationLabels = [];
 let stationData = null;
 let stationRequest;
 let stationReceived = 0;
+let stationAvailable = null;
+let lastRefreshAt = null;
+let overflowSignature = '';
+const displayKey = 'bionda.rwis-map.display';
+const displayToggles = [...controls, junctionToggle, temperatureToggle, humidityToggle];
+const savedDisplay = readStored(displayKey);
+for (const control of displayToggles) {
+  if (typeof savedDisplay?.[control.id] === 'boolean') control.checked = savedDisplay[control.id];
+  control.addEventListener('change', () => store(displayKey,
+    Object.fromEntries(displayToggles.map(toggle => [toggle.id, toggle.checked]))));
+}
 let requestId = 0;
 
 function node(tag, value) {
@@ -139,7 +161,7 @@ function visibleRoadSegments(viewport) {
 
 function mapControlBoxes() {
   const frame = map.getContainer().getBoundingClientRect();
-  return [document.querySelector('.map-header'), map.getContainer().querySelector('.leaflet-control-zoom'), fitButton, hud]
+  return [document.querySelector('.map-header'), map.getContainer().querySelector('.leaflet-control-zoom'), fitButton, quickBranch, legendControl, hud]
     .filter(Boolean).map(element => {
       const rect = element.getBoundingClientRect();
       return [rect.left - frame.left, rect.top - frame.top, rect.right - frame.left, rect.bottom - frame.top];
@@ -179,16 +201,56 @@ function drawJunctions() {
 function drawMarks() {
   marks.clearLayers();
   junctionLeaders.clearLayers();
-  if (!detail && !stationLabels.length) return;
+  if (!detail && !stationLabels.length) {
+    showColdOverflow([]);
+    return;
+  }
 
   const viewport = map.getSize();
   const roadOverlaps = roadLabelCollisions(visibleRoadSegments(viewport), viewport);
   const occupied = mapControlBoxes();
   const zoom = map.getZoom();
-  const findBox = (coords, label, extra) => {
+  const findBox = (coords, label, extra, priority = false) => {
     const width = Math.ceil(labelMeasure.measureText(label).width) + 14 + extra;
-    return placeRoadLabel(map.latLngToContainerPoint(coords), width, labelHeight, viewport, roadOverlaps, occupied);
+    return placeRoadLabel(map.latLngToContainerPoint(coords), width, labelHeight, viewport, roadOverlaps, occupied, priority);
   };
+
+  const unplaced = [];
+  function placeStation(entry) {
+    const { station, full, compact, cold, marker } = entry;
+    const coords = [station.lat, station.lon];
+    let label = full;
+    let box = findBox(coords, label.text, 0, cold);
+    if (!box && cold && compact) {
+      label = compact;
+      box = findBox(coords, label.text, 0, true);
+    }
+    let pin = false;
+    if (!box && cold) {
+      const point = map.latLngToContainerPoint(coords);
+      if (point.x >= 0 && point.y >= 0 && point.x <= viewport.x && point.y <= viewport.y) {
+        unplaced.push(entry);
+        box = placeRoadLabel(point, 11, 11, viewport, roadOverlaps, occupied, true);
+        pin = Boolean(box);
+      }
+    }
+    if (!box) {
+      stationMarkers.removeLayer(marker);
+      return;
+    }
+    const displayed = pin ? 'pin' : label.text;
+    if (entry.displayed !== displayed) {
+      const className = (pin ? 'map-weather-pin' : 'map-weather-label') +
+        (cold ? ' is-cold' : '') + (entry.lowest <= 2 ? ' is-freezing' : '');
+      marker.setIcon(L.divIcon({
+        className, html: pin ? '' : stationLabelContent(label), iconAnchor: [0, 0],
+        iconSize: [box[2] - box[0], box[3] - box[1]],
+      }));
+      entry.displayed = displayed;
+    }
+    marker.setLatLng(map.containerPointToLatLng(box.slice(0, 2))).addTo(stationMarkers);
+  }
+  for (const entry of stationLabels) if (entry.cold) placeStation(entry);
 
   const leaders = [];
   for (const junction of junctionLabels) {
@@ -204,7 +266,7 @@ function drawMarks() {
       marker.setIcon(L.divIcon({
         className: 'map-junction-label' + (name.endsWith('JC') ? ' is-jc' : ''),
         html: node('span', label),
-        iconAnchor: [0, 0],
+        iconAnchor: [0, 0], iconSize: [right - left, labelHeight],
       }));
       junction.label = label;
     }
@@ -217,11 +279,8 @@ function drawMarks() {
     color: '#466476', weight: 1, opacity: 0.85, renderer: junctionLeaderRenderer, interactive: false,
   }).addTo(junctionLeaders);
 
-  for (const { station, label, marker } of stationLabels) {
-    const box = findBox([station.lat, station.lon], label, 0);
-    if (box) marker.setLatLng(map.containerPointToLatLng(box.slice(0, 2))).addTo(stationMarkers);
-    else stationMarkers.removeLayer(marker);
-  }
+  for (const entry of stationLabels) if (!entry.cold) placeStation(entry);
+  showColdOverflow(unplaced);
 
   if (!detail || !controls[0].checked) return;
   const step = zoom >= 13 ? 1 : zoom >= 12 ? 2 : zoom >= 11 ? 5 : zoom >= 9 ? 10 : zoom >= 8 ? 20 : 50;
@@ -236,7 +295,10 @@ function drawMarks() {
       const box = findBox([lat, lon], label, 0);
       if (!box) continue;
       L.marker(map.containerPointToLatLng(box.slice(0, 2)), {
-        icon: L.divIcon({ className: 'map-milepost', html: node('span', label), iconAnchor: [0, 0] }),
+        icon: L.divIcon({
+          className: 'map-milepost', html: node('span', label), iconAnchor: [0, 0],
+          iconSize: [box[2] - box[0], labelHeight],
+        }),
         interactive: false, keyboard: false,
       }).addTo(marks);
     }
@@ -411,7 +473,7 @@ function showRisk() {
   const high = known.reduce((max, section) => Math.max(max, section.grade), -1);
   setHudLevel(high < 0 ? null : high);
   if (!sections.length) {
-    riskStatus.textContent = '이 범위의 RWIS 위험등급 자료 없음';
+    riskStatus.textContent = '이 범위의 살얼음(FSM) 등급 자료 없음';
     return;
   }
   if (!current) {
@@ -438,7 +500,7 @@ function showRisk() {
   const caution = warnings.length - danger;
   const counts = [danger && '위험 ' + danger + '개', caution && '주의 ' + caution + '개'].filter(Boolean);
   const label = known.length ? counts.join(' · ') || '주의·위험 구간 없음' : '수신 구간 없음';
-  riskStatus.textContent = label + ' · 기상청 ' + time + ' 기준' + (riskAvailable ? '' : ' · 수신 지연');
+  riskStatus.textContent = '살얼음(FSM) · ' + label + ' · 기상청 ' + time + ' 기준' + (riskAvailable ? '' : ' · 수신 지연');
   if (!riskAvailable) riskAlert.hidden = true;
   if (!warnings.length) return;
 
@@ -478,27 +540,73 @@ function weatherEnabled() {
 }
 
 async function readObservations(force = false) {
-  if (!force && stationData && Date.now() - stationReceived < 45000) return stationData;
+  if (!force && stationAvailable && stationData && Date.now() - stationReceived < 45000) return stationData;
   stationRequest ??= (async () => {
     try {
       const response = await fetch('./api/rwis/observations', {
         cache: force ? 'no-cache' : 'default', signal: AbortSignal.timeout(5500),
       });
-      if (!response.ok) return null;
+      if (!response.ok) throw new Error('RWIS 관측 응답');
       const data = await response.json();
-      if (!data.ok || !Array.isArray(data.stations)) return null;
+      if (!data.ok || !Array.isArray(data.stations)) throw new Error('RWIS 관측 형식');
+      stationAvailable = true;
       stationData = data.stations;
       stationReceived = Date.now();
       return stationData;
     } catch {
+      stationAvailable = false;
       return null;
     }
-  })().finally(() => { stationRequest = null; });
+  })().finally(() => {
+    stationRequest = null;
+    renderUpdateStatus();
+  });
   return stationRequest;
 }
 
 const showTemperature = value => Number.isFinite(value) ? value.toFixed(1) + '°C' : '미수신';
 const showHumidity = value => Number.isFinite(value) ? value.toFixed(0) + '%' : '미수신';
+
+function stationLabelContent(label) {
+  const text = node('span', label.name + ' · ');
+  for (const [index, part] of label.values.entries()) {
+    if (index) text.append(' · ');
+    if (part.temperature === undefined) text.append(part.text);
+    else {
+      text.append(part.text + ' ');
+      const value = node('span', showTemperature(part.temperature));
+      value.className = 'rwis-temperature' + (part.temperature <= 2 ? ' is-freezing' : '');
+      text.append(value);
+    }
+  }
+  return text;
+}
+
+function showColdOverflow(entries) {
+  const signature = entries.map(entry => entry.station.id + ':' + entry.full.text).join('|');
+  if (signature === overflowSignature) return;
+  overflowSignature = signature;
+  coldOverflow.hidden = !entries.length;
+  coldOverflowLink.hidden = !entries.length;
+  coldOverflowLink.textContent = '저온 관측소 ' + entries.length + '곳 더 보기';
+  coldOverflowList.replaceChildren(...entries.map(entry => {
+    const row = node('li', '');
+    const button = node('button', '');
+    button.type = 'button';
+    button.append(stationLabelContent(entry.full));
+    button.addEventListener('click', () => {
+      hudDetails.open = false;
+      map.setView([entry.station.lat, entry.station.lon], Math.max(13, map.getZoom()));
+    });
+    row.append(button);
+    return row;
+  }));
+}
+coldOverflowLink.addEventListener('click', () => {
+  hudDetails.open = true;
+  coldOverflow.scrollIntoView({ block: 'nearest' });
+  coldOverflowList.querySelector('button')?.focus({ preventScroll: true });
+});
 
 function setStationLabels() {
   stationMarkers.clearLayers();
@@ -515,15 +623,23 @@ function setStationLabels() {
   }
   const stations = scopedObservations(stationData, roads);
   for (const station of stations) {
-    const values = [];
-    if (temperatureToggle.checked) {
-      if (Number.isFinite(station.roadTemp)) values.push('노면 ' + showTemperature(station.roadTemp));
-      if (Number.isFinite(station.airTemp)) values.push('기온 ' + showTemperature(station.airTemp));
-    }
-    if (humidityToggle.checked && Number.isFinite(station.humidity)) values.push('습도 ' + showHumidity(station.humidity));
-    if (!values.length) continue;
-    const label = values.join(' · ');
     const name = station.name || station.id;
+    const temperatures = [
+      { text: '노면', temperature: station.roadTemp },
+      { text: '기온', temperature: station.airTemp },
+    ].filter(part => Number.isFinite(part.temperature));
+    const coldest = temperatures.reduce((lowest, part) =>
+      !lowest || part.temperature < lowest.temperature ? part : lowest, null);
+    const lowest = coldest?.temperature ?? Infinity;
+    const cold = temperatureToggle.checked && lowest <= 4;
+    const values = temperatureToggle.checked ? [...temperatures] : [];
+    if (humidityToggle.checked && Number.isFinite(station.humidity)) values.push({ text: '습도 ' + showHumidity(station.humidity) });
+    if (!values.length) continue;
+    const label = parts => ({
+      name, values: parts,
+      text: name + ' · ' + parts.map(part => part.temperature === undefined ? part.text :
+        part.text + ' ' + showTemperature(part.temperature)).join(' · '),
+    });
     const popup = node('div', '');
     popup.append(
       node('strong', name), node('div', station.road),
@@ -531,15 +647,10 @@ function setStationLabels() {
       node('div', '습도 ' + showHumidity(station.humidity)),
       node('small', '기상청 RWIS · ' + station.observedAt.slice(11, 16) + ' KST'),
     );
-    const marker = detailMarker([station.lat, station.lon], {
-      title: name,
-      icon: L.divIcon({
-        className: 'map-weather-label' + (Number.isFinite(station.roadTemp) && station.roadTemp <= 0 ? ' is-cold' : ''),
-        html: node('span', label), iconAnchor: [0, 0],
-      }),
-    }, popup);
-    stationLabels.push({ station, label, marker });
+    const marker = detailMarker([station.lat, station.lon], { title: name }, popup);
+    stationLabels.push({ station, full: label(values), compact: cold ? label([coldest]) : null, cold, lowest, marker });
   }
+  stationLabels.sort((a, b) => a.lowest - b.lowest);
   observationsStatus.textContent = stationLabels.length
     ? '기상청 RWIS 관측소 ' + stationLabels.length + '곳'
     : '선택한 범위의 최신 관측값이 없습니다.';
@@ -552,24 +663,64 @@ async function refreshObservationLayer(force = false) {
   }
   setStationLabels();
   drawMarks();
+  renderUpdateStatus();
 }
 
-async function observationSummary(sections) {
-  return temperatureSummary(sections, await readObservations());
+async function localWarning(stations) {
+  const places = [...new Set(stations.filter(station => station.area)
+    .map(station => station.area.replace(/[;|]/g, '') + '|' + station.lat.toFixed(4) + ',' + station.lon.toFixed(4)))].slice(0, 10);
+  if (!places.length) return '';
+  try {
+    const response = await fetch('./api/warnings?' + new URLSearchParams({ places: places.join(';') }), {
+      signal: AbortSignal.timeout(4200),
+    });
+    if (!response.ok) return '';
+    const data = await response.json();
+    if (!data.warningsConfirmed || data.stale) return '';
+    const match = strongestWarning(Object.values(data.items || {}).flatMap(place => place.warnings || []));
+    if (!match) return '';
+    const { warning, names } = match;
+    const region = names.length ? ' (' + names[0] + (names.length > 1 ? ' 외 ' + (names.length - 1) + '곳' : '') + ')' : '';
+    const icon = { 대설: '🌨', 호우: '🌧', 한파: '🥶' }[warning.kind] || '⚠️';
+    return icon + warning.title + (warning.level === '예비특보' ? ' 발표' : ' 발효 중') + region;
+  } catch {
+    return '';
+  }
+}
+
+async function currentPrecipitation(stations, sections) {
+  const reference = stations.reduce((coldest, station) => {
+    const value = Math.min(station.roadTemp ?? Infinity, station.airTemp ?? Infinity);
+    const current = Math.min(coldest?.roadTemp ?? Infinity, coldest?.airTemp ?? Infinity);
+    return !coldest || value < current ? station : coldest;
+  }, null);
+  const first = sections[0];
+  const line = first.paths[first.grade][0];
+  const point = reference ? [reference.lat, reference.lon] : line?.[Math.floor(line.length / 2)];
+  if (!point) return '';
+  try {
+    const response = await fetch('./api/observation?' + new URLSearchParams({
+      view: 'precipitation', lat: point[0].toFixed(3), lon: point[1].toFixed(3),
+    }), { signal: AbortSignal.timeout(4200) });
+    if (!response.ok) return '';
+    const data = await response.json();
+    const age = Date.now() - Date.parse(data?.time);
+    return age >= 0 && age <= 90 * 60000 && data.description ? data.description : '';
+  } catch {
+    return '';
+  }
 }
 
 function notificationLocations(sections) {
-  const ranges = mergeRiskLocations(sections);
-  const headline = ranges.slice(0, 2).map(range => range.label).join(' · ');
-  if (ranges.length <= 2 && headline.length <= 54) return headline;
-  const remainder = sections.length - ranges[0].count;
-  return ranges[0].label + (remainder ? ' 외 ' + remainder + '구간' : '');
+  const range = mergeRiskLocations(sections)[0];
+  const remainder = sections.length - range.count;
+  return range.label.replaceAll('↔', '-') + (remainder ? ' 외 ' + remainder + '구간' : '');
 }
 
 function formatTemperatures({ count, roadMin, airMin }) {
   if (!count) return '인근 관측값 없음';
   const format = value => value === null ? '미수신' : value.toFixed(1) + '°C';
-  return '관측 최저 노면 ' + format(roadMin) + ' · 기온 ' + format(airMin) + ' (' + count + '곳)';
+  return '관측 최저 노면 ' + format(roadMin) + ' · 기온 ' + format(airMin);
 }
 
 async function notifyWatch() {
@@ -586,13 +737,17 @@ async function notifyWatch() {
   if (!alert) return;
 
   const sections = observed.filter(section => section.grade >= 2).sort((a, b) => b.grade - a.grade);
-  const danger = sections.filter(section => section.grade === 3).length;
-  const caution = sections.length - danger;
-  const breakdown = danger && caution ? '위험 ' + danger + '구간 · 주의 ' + caution + '구간 | ' : '';
-  const title = branch.name + ' 도로살얼음 ' + riskNames[alert] + ' · ' + sections.length + '구간';
-  const observations = await observationSummary(sections);
+  const title = '⚠️' + branch.name + ' 도로살얼음 ' + riskNames[alert] + ' 알림 ❄️';
+  const observations = await readObservations();
+  const stations = scopedObservations(observations, sections);
+  const [warning, precipitation] = await Promise.all([
+    localWarning(stations), currentPrecipitation(stations, sections),
+  ]);
   if (watching !== branch.id) return;
-  const body = [breakdown + notificationLocations(sections), formatTemperatures(observations), riskAction[alert]].join('\n');
+  const temperatures = formatTemperatures(temperatureSummary(sections, observations));
+  const weather = warning || '🌡' + temperatures + (precipitation ? ' (' + precipitation + ')' : '');
+  const action = alert === 3 ? '❗️위험 구간에 즉시 살포작업을 수행하세요' : '✔️주의 구간의 위치·온도·노면 상태를 확인하세요';
+  const body = ['🛣' + notificationLocations(sections), weather, action].join('\n');
 
   if (branch !== visibleBranch && alert >= Number(hud.dataset.level || 0)) {
     hud.dataset.level = alert;
@@ -630,12 +785,35 @@ async function checkWatch() {
   else await notifyWatch();
 }
 
+const kstClock = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const formatUpdate = timestamp => Number.isFinite(timestamp) ? kstClock.format(timestamp) + ' KST' : '—';
+
+function renderUpdateStatus() {
+  refreshTime.textContent = lastRefreshAt === null ? '--:--' : kstClock.format(lastRefreshAt);
+  refreshButton.title = '새로고침 · ' + formatUpdate(lastRefreshAt);
+  const riskOk = riskAvailable && freshRisk(snapshot);
+  const latestObs = (stationData || []).reduce((latest, station) => Math.max(latest, Date.parse(station.observedAt) || 0), 0);
+  const observationsOk = stationAvailable && latestObs > Date.now() - 10 * 60000;
+  const overall = refreshing ? '수신 중' : lastRefreshAt === null ? '수신 대기'
+    : riskOk && (!weatherEnabled() || observationsOk) ? '정상'
+    : riskOk || observationsOk ? '일부 자료 지연' : '최신 자료 미수신';
+  settingsRefreshTime.textContent = formatUpdate(lastRefreshAt) + ' · ' + overall;
+  const state = (available, okay) => available === null ? '수신 대기' : okay ? '정상' : '지연·미수신';
+  settingsRiskUpdate.textContent = (snapshot ? formatUpdate(Date.parse(snapshot.tmKst)) + ' 기준 · ' : '') +
+    state(riskAvailable, riskOk);
+  settingsObservationsUpdate.textContent = !weatherEnabled() ? '표시 꺼짐' :
+    (latestObs ? formatUpdate(latestObs) + ' 기준 · ' : '') + state(stationAvailable, observationsOk);
+}
+
 async function refreshRisk(force = false) {
   if (refreshing || !scope) return;
   refreshing = true;
   refreshButton.disabled = true;
   refreshButton.setAttribute('aria-busy', 'true');
   if (force) refreshStatus.textContent = 'RWIS 정보 새로고침 중';
+  renderUpdateStatus();
   const observations = weatherEnabled() ? refreshObservationLayer(force) : null;
   try {
     const response = await fetch('./api/rwis/nationwide', {
@@ -648,13 +826,14 @@ async function refreshRisk(force = false) {
     if (riskAvailable) snapshot = next;
   } catch {
     riskAvailable = false;
-  } finally {
-    refreshing = false;
-    refreshButton.disabled = false;
-    refreshButton.setAttribute('aria-busy', 'false');
   }
   showRisk();
   await observations;
+  refreshing = false;
+  lastRefreshAt = Date.now();
+  refreshButton.disabled = false;
+  refreshButton.setAttribute('aria-busy', 'false');
+  renderUpdateStatus();
   if (force) refreshStatus.textContent = riskAvailable ? 'RWIS 정보 새로고침 완료' : '최신 RWIS 위험정보를 받지 못했습니다.';
   await checkWatch();
 }
@@ -692,7 +871,7 @@ async function showScope() {
   visibleBranch = branch || null;
   scope = branch ? { id: branch.id, name: branch.name, branchIds: [branch.id] }
     : hq || { id: 'all', name: '전국 전체', branchIds: branches.map(item => item.id) };
-  select.value = scope.id;
+  select.value = quickBranch.value = scope.id;
   document.querySelector('#display-scope-note').hidden = Boolean(branch);
   document.querySelector('#headquarters').textContent = branch?.headquarters || '';
   document.querySelector('#branch-name').textContent = scope.name;
@@ -757,10 +936,17 @@ async function initialize() {
       groups.get(id).append(option);
     }
     document.querySelector('#source').textContent += ' · ' + index.revision;
-    select.addEventListener('change', () => { location.hash = select.value; });
+    quickBranch.replaceChildren(...[...select.children].map(option => option.cloneNode(true)));
+    for (const picker of [select, quickBranch]) {
+      picker.addEventListener('change', () => {
+        if (!legend.hidden) setLegend(false);
+        location.hash = picker.value;
+      });
+      picker.disabled = false;
+    }
     window.addEventListener('hashchange', showScope);
-    select.disabled = false;
     showScope();
+    setTimeout(() => { if (!legend.hidden) setLegend(false); }, 5000);
     refreshRisk();
   } catch {
     refreshButton.disabled = false;
@@ -775,6 +961,20 @@ controls.slice(1).forEach(control => control.addEventListener('change', drawFaci
 junctionToggle.addEventListener('change', () => {
   drawJunctions();
   drawMarks();
+});
+function setLegend(open) {
+  legend.hidden = !open;
+  legendToggle.setAttribute('aria-expanded', String(open));
+  drawMarks();
+}
+legendToggle.addEventListener('click', () => setLegend(legend.hidden));
+map.on('dragstart boxzoomstart', () => { if (!legend.hidden) setLegend(false); });
+map.getContainer().addEventListener('wheel', () => { if (!legend.hidden) setLegend(false); }, { passive: true });
+map.getContainer().addEventListener('touchstart', event => {
+  if (event.touches.length > 1 && !legend.hidden) setLegend(false);
+}, { passive: true });
+map.getContainer().querySelector('.leaflet-control-zoom')?.addEventListener('click', () => {
+  if (!legend.hidden) setLegend(false);
 });
 map.on('moveend', drawMarks);
 new ResizeObserver(() => map.invalidateSize()).observe(map.getContainer());

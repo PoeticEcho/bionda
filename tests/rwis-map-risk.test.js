@@ -45,3 +45,18 @@ test('경보 구간을 연결하고 같은 노선의 최신 관측값만 최저�
   ], Date.parse('2026-12-05T12:00:00+09:00'));
   assert.deepEqual(summary, { count: 2, roadMin: -1.2, airMin: -2.3 });
 });
+
+
+test('알림은 현재 관할 특보 가운데 경보, 주의보, 예비특보 순으로 고른다', async () => {
+  const { strongestWarning } = await import('../public/rwis-map-risk.js');
+  const warnings = [
+    { level: '예비특보', kind: '대설', title: '대설 예비특보', isFutureEffective: true, priorityScore: 302, regKo: '합천' },
+    { level: '주의보', kind: '대설', title: '대설주의보', isFutureEffective: false, priorityScore: 202, regKo: '고령' },
+    { level: '경보', kind: '한파', title: '한파경보', isFutureEffective: true, priorityScore: 106, regKo: '거창' },
+    { level: '경보', kind: '대설', title: '대설경보', isFutureEffective: false, priorityScore: 102, regKo: '함양' },
+    { level: '경보', kind: '대설', title: '대설경보', isFutureEffective: false, priorityScore: 102, regKo: '거창' },
+  ];
+  assert.deepEqual(strongestWarning(warnings).names, ['함양', '거창']);
+  assert.equal(strongestWarning(warnings.slice(0, 3)).warning.title, '대설주의보');
+  assert.equal(strongestWarning(warnings.slice(0, 1)).warning.title, '대설 예비특보');
+});

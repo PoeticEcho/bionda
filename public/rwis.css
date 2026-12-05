@@ -2225,3 +2225,8 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   .rwis-tv-fullscreen .rwis-s6-row :is(.s6-name, .s6-aws, .s6-sum, .s6-cell) { padding-block: 1px; }
   .rwis-tv-fullscreen .rwis-s6-row :is(.s6-c1, .s6-c2, .s6-geo-main, .s6-geo-sub, .s6-aws-slot) { line-height: 1.1; }
 }
+
+@media (max-width: 980px) {
+  .rwis-page .page-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; }
+  .rwis-page .page-tab { padding-inline: 3px; white-space: nowrap; }
+}
