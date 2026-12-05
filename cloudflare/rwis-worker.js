@@ -538,6 +538,7 @@ function createRiskTableScanner(field, wantedLinks) {
   let inItems = false;
   let doneItems = false;
   let buf = '';
+  const fsmRe = /"FSM"\s*:\s*(?:"([0-3])"|([0-3])(?:\.0+)?)(?=\s*[,}])/;
   const idRe = /"(?:LINK_ID|linkId)"\s*:\s*"?([^",\s}]+)"?/;
   const codeRe = /"(?:resultCode|resultcode|code)"\s*:\s*"([^"]+)"/;
 
@@ -546,6 +547,11 @@ function createRiskTableScanner(field, wantedLinks) {
     const idMatch = idRe.exec(objText);
     if (!idMatch) return;
     const id = idMatch[1];
+    if (!wantedLinks) {
+      const level = fsmRe.exec(objText);
+      if (/^\d{10}$/.test(id) && level) levels.set(id, Number(level[1] ?? level[2]));
+      return;
+    }
     if (!wantedLinks.has(id)) return;
     try {
       const item = JSON.parse(objText);
@@ -581,9 +587,9 @@ function createRiskTableScanner(field, wantedLinks) {
 
     let pos = 0;
     const len = buf.length;
+    const closeArrIdx = buf.indexOf(']');
     while (pos < len) {
       const openIdx = buf.indexOf('{', pos);
-      const closeArrIdx = buf.indexOf(']', pos);
       if (closeArrIdx >= 0 && (openIdx < 0 || closeArrIdx < openIdx)) {
         doneItems = true;
         buf = '';
@@ -606,7 +612,7 @@ function createRiskTableScanner(field, wantedLinks) {
 
   return {
     push,
-    result: (tm) => ({ levels, tm, code, itemCount, empty: levels.size === 0 }),
+    result: (tm) => ({ levels, tm, code, itemCount, complete: doneItems, empty: levels.size === 0 }),
   };
 }
 
@@ -673,7 +679,7 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks, timeoutMs
     if (Array.isArray(items)) {
       for (const item of items) {
         const id = firstString(item, ['LINK_ID', 'linkId']);
-        if (!id || !wantedLinks.has(id)) continue;
+        if (!id || (wantedLinks ? !wantedLinks.has(id) : !/^\d{10}$/.test(id))) continue;
         const raw = item[field];
         if (raw === null || raw === undefined || raw === '') continue;
         const value = Number(raw);
@@ -681,7 +687,7 @@ async function fetchRiskTableSlot(env, riskCd, tm, field, wantedLinks, timeoutMs
         levels.set(id, Math.round(value));
       }
     }
-    return { levels, tm, code, itemCount: Array.isArray(items) ? items.length : 0, empty: levels.size === 0 };
+    return { levels, tm, code, itemCount: Array.isArray(items) ? items.length : 0, complete: Array.isArray(items), empty: levels.size === 0 };
   } catch (err) {
     const aborted = controller.signal.aborted || (err && err.name === 'AbortError');
     if (!aborted && err && err.code) throw err;
@@ -1148,6 +1154,42 @@ function handleIndex(env) {
   });
 }
 
+let nationwidePending;
+const nationwideKey = 'rwis:nationwide:fsm:v1';
+
+async function readNationwideRisk(env) {
+  const cached = await cacheRead(nationwideKey);
+  if (cached) return cached;
+  nationwidePending ??= (async () => {
+    const tm = await fetchRiskTm(env, 'FR');
+    const tmKst = `${tm.slice(0, 4)}-${tm.slice(4, 6)}-${tm.slice(6, 8)}T${tm.slice(8, 10)}:${tm.slice(10, 12)}:00+09:00`;
+    const previous = await cacheRead(`${nationwideKey}:last`);
+    if (previous && previous.tmKst > tmKst) throw httpError('RWIS_SLOT_REGRESSED', '전국 RWIS 기준시각 지연');
+    let data = previous;
+    if (previous?.tmKst !== tmKst) {
+      const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', null, 12000);
+      if (!table.complete || table.empty || (table.code && !/^0+$/.test(table.code))) {
+        throw httpError('RWIS_SLOT_UNAVAILABLE', '전국 RWIS 위험등급 표 미수신');
+      }
+      data = { ok: true, tmKst, levels: Object.fromEntries(table.levels) };
+      await cacheWrite(`${nationwideKey}:last`, data, 3600);
+    }
+    await cacheWrite(nationwideKey, data, 60);
+    return data;
+  })().finally(() => { nationwidePending = null; });
+  return nationwidePending;
+}
+
+async function handleNationwideRisk(env) {
+  try {
+    return jsonResponse(await readNationwideRisk(env), 200, {
+      'Cache-Control': 'public, max-age=30, s-maxage=60',
+    });
+  } catch (err) {
+    return jsonResponse(errorPayload(err, 'rwis'), 502, { 'Cache-Control': 'no-store' });
+  }
+}
+
 const rwisWorker = {
   async fetch(request, env = {}) {
     if (request.method === 'OPTIONS') {
@@ -1167,6 +1209,7 @@ const rwisWorker = {
 
     if (path === '/api/cctv') return handleCctv(url, env);
     if (path === '/api/rwis') return handleRwis(url, env);
+    if (path === '/nationwide') return handleNationwideRisk(env);
     if (path === '/api/status') return handleStatus(url, env);
     if (path === '/api/stream') return handleStream(url, env);
     if (path === '/' || path === '') return handleIndex(env);

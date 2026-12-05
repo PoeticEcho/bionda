@@ -81,6 +81,7 @@ def write_json(path, value):
 def export(db, output, revision):
     output.mkdir(parents=True, exist_ok=True)
     branches = []
+    network = {}
     supplements = defaultdict(list)
     for road, km, after, before in db.execute("""
         SELECT rwis_road, gap_km, after_span, before_span FROM x_route_gap
@@ -94,7 +95,7 @@ def export(db, output, revision):
     columns = {row["name"] for row in db.execute("PRAGMA table_info(branch_spans)")}
     origin = "origin" if "origin" in columns else "'raw' AS origin"
     for branch in db.execute("""
-        SELECT b.id, b.name, h.name AS headquarters, b.binder_km, b.rwis_km
+        SELECT b.id, b.name, h.name AS headquarters, h.id AS headquartersId, b.binder_km, b.rwis_km
         FROM branches b JOIN headquarters h ON h.id = b.hq_id
         ORDER BY h.sort_order, b.sort_order
     """):
@@ -127,6 +128,31 @@ def export(db, output, revision):
                 if len(points) >= 2:
                     fallback[road, bool(approx)].add(min(points, points[::-1]))
 
+        sections = {}
+        for seg_id, road, name, approx, link_id, coords in db.execute("""
+            SELECT s.seg_id, s.road, s.name, s.approx, l.link_id, l.coords_json
+            FROM rwis_sections s JOIN section_links l ON l.section_id = s.section_id
+            WHERE s.branch_id = ?
+            ORDER BY s.seg_id, s.dir, s.section_id, l.link_id
+        """, (branch_id,)):
+            segment = sections.setdefault(seg_id, [seg_id, road, name, {}])
+            paths = segment[3].setdefault((link_id, bool(approx)), [])
+            for line in json.loads(coords):
+                points = [[round(lat, 5), round(lon, 5)] for lon, lat in line]
+                if len(points) >= 2 and points not in paths:
+                    paths.append(points)
+
+        base = []
+        for span in spans:
+            points = span.get("line", [])
+            if len(points) > 1:
+                base.append(points[:-1:3] + points[-1:])
+        network[branch_id] = {
+            "base": base,
+            "sections": [[seg_id, road, name, [[link, approx, paths] for (link, approx), paths in links.items() if paths]]
+                         for seg_id, road, name, links in sections.values()],
+        }
+
         facilities = set()
         for span in spans:
             if "route" not in span:
@@ -147,6 +173,7 @@ def export(db, output, revision):
             "fallback": [{"road": road, "approx": approx, "lines": sorted(lines)}
                          for (road, approx), lines in sorted(fallback.items())],
         })
+    write_json(output / "network.json", network)
     write_json(output / "index.json", {"revision": revision, "branches": branches})
 
 
