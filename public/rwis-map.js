@@ -1,7 +1,7 @@
 import {
-  freshRisk, mergeRiskLocations, readSections, riskChanges, riskColors, riskNames,
+  acceptRiskSnapshot, freshRisk, mergeRiskLocations, readSections, riskChanges, riskColors, riskNames,
   scopedObservations, temperatureSummary, strongestWarning, unknownRiskColor,
-} from './rwis-map-risk.js?v=station-status';
+} from './rwis-map-risk.js?v=validated-snapshot';
 import { placeRoadLabel, roadLabelCollisions } from './rwis-map-labels.js?v=station-status';
 
 const storedWatch = 'bionda.rwis-map.watch';
@@ -844,8 +844,7 @@ async function refreshRisk(force = false) {
     });
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const next = await response.json();
-    if (!next?.ok || !next.levels || !Number.isFinite(Date.parse(next.tmKst))) throw new Error('RWIS');
-    riskAvailable = !snapshot || next.tmKst >= snapshot.tmKst;
+    riskAvailable = acceptRiskSnapshot(next, snapshot);
     if (riskAvailable) snapshot = next;
   } catch {
     riskAvailable = false;
@@ -857,7 +856,8 @@ async function refreshRisk(force = false) {
   refreshButton.disabled = false;
   refreshButton.setAttribute('aria-busy', 'false');
   renderUpdateStatus();
-  if (force) refreshStatus.textContent = riskAvailable ? 'RWIS 정보 새로고침 완료' : '최신 RWIS 위험정보를 받지 못했습니다.';
+  if (force) refreshStatus.textContent = riskAvailable && freshRisk(snapshot)
+    ? 'RWIS 정보 새로고침 완료' : '최신 RWIS 위험정보를 받지 못했습니다.';
   await checkWatch();
 }
 

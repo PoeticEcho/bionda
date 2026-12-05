@@ -657,3 +657,40 @@ test('VIR은 독립 회차로 수집되고 불완전한 하향으로 발효 등�
   assert.equal(recovered.visibilityZones['170'].held, true);
   assert.equal(lateCollector.head('vir').lastRecoveredSlot, slot);
 });
+
+test('FSM은 정시 발행 대기 중에도 미완료 회차를 제한적으로 복구하고 표시만 갱신한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const minute = 60000;
+  const start = Date.parse('2026-12-05T12:25:00+09:00');
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const zoned = level => Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir =>
+    ({ suffix, dir, fsm: { level, totalLinks: 1, knownLinks: 1 } })));
+  const calls = [];
+  const collector = new AlertCollection(sqliteContext(), {
+    fsm: (slot, late) => {
+      calls.push({ slot, late, now });
+      if (slot === start) return zoned(0);
+      if (slot === start + 5 * minute && now >= start + 25 * minute) return zoned(1);
+      throw Object.assign(new Error('대기'), { code: 'RWIS_NOT_PUBLISHED' });
+    }
+  });
+  const pushed = [];
+  collector.roadPush = { mode: 'live', observe: (...args) => pushed.push(args), attachEventIds() {} };
+  for (let offset = 9; offset <= 30; offset++) {
+    now = start + offset * minute;
+    await collector.collect('fsm', now);
+    await collector.collect('fsm', now);
+  }
+  const recovered = calls.filter(call => call.slot === start + 5 * minute && call.late);
+  assert.deepEqual(recovered.map(call => (call.now - call.slot) / minute), [14, 20]);
+  assert.equal(collector.head('fsm').lastCompleteSlot, start);
+  assert.equal(pushed.length, 1);
+  const view = await (await collector.fetch(new Request('https://test/dashboard'))).json();
+  assert.equal(view.fsmDisplay.slot, start + 5 * minute);
+  assert.equal(view.fsmDisplay.zones['200'].level, 1);
+  assert.equal(view.zones['200'].level, null);
+  const h = await (await collector.fetch(new Request('https://test/history?source=fsm&type=event'))).json();
+  assert.equal(h.items.filter(row => row.kind === 'historical_transition' && row.data.key.startsWith('200:')).length, 2);
+});
