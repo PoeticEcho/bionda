@@ -6,6 +6,7 @@ import { placeRoadLabel, roadLabelCollisions } from './rwis-map-labels.js?v=stat
 
 const storedWatch = 'bionda.rwis-map.watch';
 const storedEpisode = 'bionda.rwis-map.risk';
+const storedBrowserAlerts = 'bionda.rwis-map.alert-enabled';
 const watchButton = document.querySelector('#watch-branch');
 const watchedButton = document.querySelector('#open-watched');
 const watchStatus = document.querySelector('#watch-status');
@@ -41,6 +42,7 @@ const riskAction = {
   3: '위험 구간의 제설제 살포를 시작해 주세요.',
 };
 let watching = readStored(storedWatch);
+let browserAlertsPreference = readStored(storedBrowserAlerts);
 let visibleBranch = null;
 let notificationReady = null;
 let refreshing = null;
@@ -402,31 +404,38 @@ function setHudLevel(level) {
   if (level != null) hud.dataset.level = level;
 }
 
+function browserAlertsOn() {
+  return browserAlertsPreference ?? (Boolean(watching) && notificationsGranted());
+}
+
 function updateBrowserStatus() {
   const supported = 'Notification' in window && 'serviceWorker' in navigator;
   const permission = supported ? Notification.permission : 'unsupported';
   const saved = branches.find(branch => branch.id === watching);
   const eligible = Boolean(saved && network[saved.id]?.sections.length);
-  browserAlert.hidden = permission !== 'default';
-  browserAlert.disabled = !eligible;
+  const enabled = browserAlertsOn();
+  browserAlert.textContent = enabled ? '알림 끄기' : '알림 켜기';
+  browserAlert.disabled = !enabled && (!eligible || !supported);
   browserStatus.textContent = !saved ? '지사 설정에서 알림 받을 지사를 먼저 저장하세요.'
     : !eligible ? saved.name + '의 RWIS 위험등급 자료가 없습니다.'
-    : {
-        denied: '브라우저 사이트 권한에서 알림을 허용해 주세요.',
-        granted: saved.name + ' 브라우저 알림 켜짐 · 지도 실행 중',
-        unsupported: '이 브라우저는 기기 알림을 지원하지 않습니다.',
-      }[permission] || '브라우저 알림을 허용하면 활성화됩니다.';
+    : permission === 'unsupported' ? '이 브라우저는 기기 알림을 지원하지 않습니다.'
+    : permission === 'denied' ? '지도 알림 ' + (enabled ? '켜짐' : '꺼짐') +
+      ' · 브라우저에서 차단됨. 사이트 권한에서 알림을 허용해 주세요.'
+    : !enabled ? saved.name + ' 브라우저 알림 꺼짐'
+    : permission === 'granted' ? saved.name + ' 브라우저 알림 켜짐 · 지도 실행 중'
+    : '브라우저 알림을 허용하면 활성화됩니다.';
 }
 
-async function enableBrowserAlerts() {
-  if (browserAlert.disabled || !('Notification' in window) || !('serviceWorker' in navigator)) return;
+async function toggleBrowserAlerts() {
+  if (browserAlert.disabled) return;
+  browserAlertsPreference = !browserAlertsOn();
+  store(storedBrowserAlerts, browserAlertsPreference);
+  updateBrowserStatus();
+  if (!browserAlertsPreference) return;
   try {
     if (Notification.permission === 'default') await Notification.requestPermission();
     updateBrowserStatus();
-    if (notificationsGranted()) {
-      await getNotificationRegistration();
-      await checkWatch();
-    }
+    if (browserAlertsOn() && notificationsGranted()) await checkWatch();
   } catch {
     browserStatus.textContent = '브라우저 알림을 준비하지 못했습니다.';
   }
@@ -436,8 +445,16 @@ openSettings.addEventListener('click', () => {
   updateBrowserStatus();
   settings.showModal();
 });
-browserAlert.addEventListener('click', enableBrowserAlerts);
-window.addEventListener('focus', updateBrowserStatus);
+browserAlert.addEventListener('click', toggleBrowserAlerts);
+function syncBrowserPermission() {
+  updateBrowserStatus();
+  if (browserAlertsOn() && notificationsGranted()) checkWatch();
+}
+
+window.addEventListener('focus', syncBrowserPermission);
+navigator.permissions?.query({ name: 'notifications' }).then(permission => {
+  permission.addEventListener('change', syncBrowserPermission);
+}).catch(() => {});
 
 function drawScopeBase() {
   lines.clearLayers();
@@ -725,7 +742,8 @@ function formatTemperatures({ count, roadMin, airMin }) {
 
 async function notifyWatch() {
   const branch = branches.find(item => item.id === watching);
-  if (!branch || !notificationsGranted() || !riskAvailable || !freshRisk(snapshot)) return;
+  const canNotify = () => watching === branch?.id && browserAlertsOn() && notificationsGranted();
+  if (!branch || !canNotify() || !riskAvailable || !freshRisk(snapshot)) return;
   const time = Date.parse(snapshot.tmKst);
   const saved = readStored(storedEpisode);
   const previous = saved?.branch === branch.id ? saved : null;
@@ -733,8 +751,11 @@ async function notifyWatch() {
   const observed = readSections(network, [branch.id], snapshot.levels);
   if (!observed.some(section => section.grade !== null)) return;
   const { grades, peak, alert } = riskChanges(previous, observed);
-  store(storedEpisode, { branch: branch.id, grades, peak, time });
-  if (!alert) return;
+  const nextEpisode = { branch: branch.id, grades, peak, time };
+  if (!alert) {
+    store(storedEpisode, nextEpisode);
+    return;
+  }
 
   const sections = observed.filter(section => section.grade >= 2).sort((a, b) => b.grade - a.grade);
   const title = '⚠️' + branch.name + ' 도로살얼음 ' + riskNames[alert] + ' 알림 ❄️';
@@ -743,7 +764,7 @@ async function notifyWatch() {
   const [warning, precipitation] = await Promise.all([
     localWarning(stations), currentPrecipitation(stations, sections),
   ]);
-  if (watching !== branch.id) return;
+  if (!canNotify()) return;
   const temperatures = formatTemperatures(temperatureSummary(sections, observations));
   const weather = warning || '🌡' + temperatures + (precipitation ? ' (' + precipitation + ')' : '');
   const action = alert === 3 ? '❗️위험 구간에 즉시 살포작업을 수행하세요' : '✔️주의 구간의 위치·온도·노면 상태를 확인하세요';
@@ -754,10 +775,12 @@ async function notifyWatch() {
     riskAlert.hidden = false;
     riskAlert.textContent = title + ' · ' + body;
   }
-  if (!notificationsGranted()) return;
   try {
     const registration = await getNotificationRegistration();
-    if (watching !== branch.id) return;
+    if (!canNotify()) return;
+    const latest = readStored(storedEpisode);
+    if (latest?.branch === branch.id && latest.time >= time) return;
+    store(storedEpisode, nextEpisode);
     await registration.showNotification(title, {
       body, icon: './apple-touch-icon.png', tag: 'rwis-map-' + branch.id, renotify: true,
       data: { path: './rwis-map#' + branch.id },
@@ -848,6 +871,12 @@ watchButton.addEventListener('click', async () => {
 });
 watchedButton.addEventListener('click', () => { location.hash = watching; });
 window.addEventListener('storage', event => {
+  if (event.key === storedBrowserAlerts) {
+    browserAlertsPreference = readStored(storedBrowserAlerts);
+    updateBrowserStatus();
+    checkWatch();
+    return;
+  }
   if (event.key !== storedWatch) return;
   watching = readStored(storedWatch);
   updateWatch();
