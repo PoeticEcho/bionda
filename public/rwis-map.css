@@ -84,3 +84,6 @@ button.span-item:hover { border-color: var(--accent); }
 .risk-legend span:nth-child(4)::before { border-color: #f52646; }
 .risk-legend span:nth-child(5)::before { border-color: #555960; }
 .watch-controls { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.map-junction-dot { box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; background: #215777; box-shadow: 0 0 0 1px #203748; }
+.map-junction-dot.is-jc { background: #623c88; }
+.map-junction-label { width: max-content !important; height: auto !important; padding: 2px 5px; border: 1px solid #587281; border-radius: 4px; background: #fff; color: #142637; font-size: 11px; font-weight: 800; white-space: nowrap; pointer-events: none !important; }

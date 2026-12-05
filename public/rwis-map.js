@@ -39,6 +39,8 @@ const spanList = document.querySelector('#spans');
 const tileStatus = document.querySelector('#tile-status');
 const formatKm = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
 const km = value => formatKm.format(value) + ' km';
+const milepost = value => formatKm.format(value) + 'k';
+const junctionToggle = document.querySelector('#junctions');
 
 const map = L.map('map', { maxZoom: 19, preferCanvas: true }).setView([36.1, 127.9], 7);
 L.tileLayer('./api/rwis-map-tile/{z}/{x}/{y}', {
@@ -50,6 +52,7 @@ L.tileLayer('./api/rwis-map-tile/{z}/{x}/{y}', {
 
 const lines = L.featureGroup().addTo(map);
 const marks = L.layerGroup().addTo(map);
+const junctionMarkers = L.layerGroup().addTo(map);
 const facilities = L.layerGroup().addTo(map);
 const riskLines = L.layerGroup().addTo(map);
 const riskRenderer = L.canvas({ pane: 'risk' });
@@ -58,6 +61,7 @@ map.getPane('risk').style.pointerEvents = 'none';
 const controls = ['mileposts', 'cameras', 'connections', 'facilities'].map(id => document.getElementById(id));
 let branches = [];
 let detail = null;
+let junctionLabels = [];
 let requestId = 0;
 
 function node(tag, value) {
@@ -67,7 +71,8 @@ function node(tag, value) {
 }
 
 async function load(filename) {
-  const response = await fetch('./rwis-map-data/' + filename + '.json?v=nationwide');
+  const version = filename === 'index' || filename === 'network' ? 'nationwide' : 'junctions';
+  const response = await fetch('./rwis-map-data/' + filename + '.json?v=' + version);
   if (!response.ok) throw new Error('HTTP ' + response.status);
   return response.json();
 }
@@ -80,12 +85,66 @@ function fit(bounds) {
   });
 }
 
+function addRoadLabel(coords, label, className, occupied) {
+  const point = map.latLngToContainerPoint(coords);
+  const viewport = map.getSize();
+  const width = [...label].reduce((total, char) => total + (char.charCodeAt(0) > 127 ? 12 : 7), 12);
+  const height = 22;
+  const offsets = [[8, -25], [-width - 8, -25], [8, 7], [-width - 8, 7]];
+  for (const [dx, dy] of offsets) {
+    const left = point.x + dx;
+    const top = point.y + dy;
+    const box = [left, top, left + width, top + height];
+    if (left < 5 || top < 68 || box[2] > viewport.x - 5 || box[3] > viewport.y - 26) continue;
+    if (occupied.some(([x1, y1, x2, y2]) => left < x2 + 3 && box[2] > x1 - 3 && top < y2 + 3 && box[3] > y1 - 3)) continue;
+    occupied.push(box);
+    L.marker(coords, {
+      icon: L.divIcon({ className, html: node('span', label), iconAnchor: [-dx, -dy] }),
+      interactive: false, keyboard: false,
+    }).addTo(marks);
+    return;
+  }
+}
+
+function drawJunctions() {
+  junctionMarkers.clearLayers();
+  junctionLabels = [];
+  if (!detail || !junctionToggle.checked) return;
+  for (const [name, road, , value, lat, lon, approximate] of detail.junctions || []) {
+    const coords = [lat, lon];
+    const text = road + ' · ' + (approximate ? '약 ' : '') + milepost(value);
+    const duplicate = junctionLabels.find(point => point.name === name && map.distance(coords, point.coords) < 1000);
+    if (duplicate) {
+      duplicate.popup.append(node('div', text));
+      continue;
+    }
+    const popup = node('div', '');
+    popup.append(node('strong', name), node('div', text));
+    junctionLabels.push({ name, coords, value, popup });
+    L.marker(coords, {
+      title: name,
+      icon: L.divIcon({
+        className: 'map-junction-dot' + (name.endsWith('JC') ? ' is-jc' : ''),
+        iconSize: [12, 12],
+        iconAnchor: [6, 6],
+      }),
+    }).bindPopup(popup).addTo(junctionMarkers);
+  }
+}
+
 function drawMarks() {
   marks.clearLayers();
-  if (!detail || !controls[0].checked) return;
+  if (!detail) return;
   const zoom = map.getZoom();
-  const step = zoom >= 11 ? 5 : zoom >= 10 ? 10 : zoom >= 9 ? 20 : 50;
+  const occupied = [];
+  for (const { name, coords, value } of junctionLabels) {
+    addRoadLabel(coords, zoom >= 11 ? name + ' ' + milepost(value) : name, 'map-junction-label', occupied);
+  }
+  if (!controls[0].checked) return;
+  const step = zoom >= 11 ? 5 : zoom >= 9 ? 10 : zoom >= 8 ? 20 : 50;
   const seen = new Set();
+  // Label whole-number posts first and then try the exact span boundaries.
+  const candidates = [];
   for (const span of detail.spans) {
     for (const [value, lat, lon] of span.marks || []) {
       const endpoint = value === span.fromKm || value === span.toKm;
@@ -93,11 +152,12 @@ function drawMarks() {
       const key = span.route + '/' + value;
       if (seen.has(key)) continue;
       seen.add(key);
-      L.marker([lat, lon], {
-        icon: L.divIcon({ className: 'map-milepost', html: node('span', km(value)), iconAnchor: [-4, 12] }),
-        interactive: false, keyboard: false,
-      }).addTo(marks);
+      candidates.push({ value, lat, lon, boundary: value % step !== 0 });
     }
+  }
+  candidates.sort((a, b) => Number(a.boundary) - Number(b.boundary));
+  for (const { value, lat, lon } of candidates) {
+    addRoadLabel([lat, lon], milepost(value), 'map-milepost', occupied);
   }
 }
 
@@ -105,6 +165,7 @@ function drawFacilities() {
   facilities.clearLayers();
   if (!detail) return;
   for (const [kind, name, distance, lat, lon] of detail.facilities) {
+    if (kind === 'IC/JC') continue;
     const camera = kind === 'CCTV';
     const connection = kind === '비상연결로';
     const control = camera ? controls[1] : connection ? controls[2] : controls[3];
@@ -112,7 +173,7 @@ function drawFacilities() {
     L.circleMarker([lat, lon], {
       radius: 5, color: '#fff', weight: 1.5, fillOpacity: 1,
       fillColor: camera ? '#3463b8' : connection ? '#a25013' : '#613ba3',
-    }).bindPopup(node('span', kind + ' · ' + name + ' · ' + km(distance)))
+    }).bindPopup(node('span', kind + ' · ' + name + ' · ' + milepost(distance)))
       .addTo(facilities);
   }
 }
@@ -120,6 +181,7 @@ function drawFacilities() {
 function drawBranch(data) {
   const counts = { cameras: 0, connections: 0, facilities: 0 };
   for (const [kind] of data.facilities) {
+    if (kind === 'IC/JC') continue;
     const group = kind === 'CCTV' ? 'cameras' : kind === '비상연결로' ? 'connections' : 'facilities';
     counts[group] += 1;
   }
@@ -136,7 +198,7 @@ function drawBranch(data) {
   }
   for (const span of data.spans) {
     const name = span.from_ic + ' ~ ' + span.to_ic;
-    const distance = span.line ? km(span.fromKm) + ' ~ ' + km(span.toKm) : '이정 미확인';
+    const distance = span.line ? milepost(span.fromKm) + ' ~ ' + milepost(span.toKm) : '이정 미확인';
     const fallback = fallbackByRoad.get(span.road);
     const row = node('li', '');
     const card = node(span.line || fallback ? 'button' : 'div', '');
@@ -161,6 +223,7 @@ function drawBranch(data) {
     row.append(card);
     spanList.append(row);
   }
+  drawJunctions();
   drawMarks();
   drawFacilities();
 }
@@ -452,7 +515,7 @@ window.addEventListener('storage', event => {
 setInterval(refreshRisk, 60000);
 
 async function showScope() {
-  const requested = location.hash.slice(1) || watching || 'all';
+  const requested = location.hash.slice(1) || 'goryeong';
   const branch = branches.find(entry => entry.id === requested);
   const hq = headquarters.get(requested);
   const currentRequest = ++requestId;
@@ -467,9 +530,10 @@ async function showScope() {
   detail = null;
   updateWatch();
   spanList.replaceChildren();
-  for (const control of controls) control.disabled = true;
+  for (const control of [...controls, junctionToggle]) control.disabled = true;
   controls.slice(1).forEach(control => { document.getElementById(control.id + '-count').textContent = ''; });
-  for (const layer of [marks, facilities]) layer.clearLayers();
+  junctionLabels = [];
+  for (const layer of [marks, junctionMarkers, facilities]) layer.clearLayers();
   drawScopeBase();
   fitScope();
   showRisk();
@@ -480,7 +544,7 @@ async function showScope() {
     detail = data;
     drawBranch(data);
     fitScope();
-    for (const control of controls) control.disabled = false;
+    for (const control of [...controls, junctionToggle]) control.disabled = false;
     updateWatch();
     const total = data.spans.reduce((sum, span) => sum + span.km, 0);
     const missing = data.spans.filter(span => !span.line && !data.fallback.some(item => item.road === span.road)).length;
@@ -532,6 +596,10 @@ async function initialize() {
 fitButton.addEventListener('click', () => fit(lines.getBounds()));
 controls[0].addEventListener('change', drawMarks);
 controls.slice(1).forEach(control => control.addEventListener('change', drawFacilities));
-map.on('zoomend', drawMarks);
+junctionToggle.addEventListener('change', () => {
+  drawJunctions();
+  drawMarks();
+});
+map.on('moveend', drawMarks);
 new ResizeObserver(() => map.invalidateSize()).observe(map.getContainer());
 initialize();
