@@ -1,5 +1,5 @@
 import { apiUrl } from './config.js';
-import { isReplacedWarningNotice, warningNoticeTitle } from './rwis-scope.js';
+import { isReplacedWarningNotice, isWarningNoticeClear, warningNoticeTimeLabel, warningNoticeTitle } from './rwis-scope.js?v=warning-clear';
 
 export { warningNoticeTitle };
 
@@ -35,7 +35,7 @@ export function renderOfficialWarningNotices(container, report) {
   container.querySelector('p').textContent = `대설·호우·태풍 · 최근 24시간${lastStamp}`;
   list.replaceChildren(...rows.map(event => {
     const li = document.createElement('li');
-    li.textContent = `${event.region} ${warningNoticeTitle(event)} · 발표 ${kstNoticeTime.format(event.announcedAt)} · 발효 ${kstNoticeTime.format(event.effectiveAt)}`;
+    li.textContent = `${event.region} ${warningNoticeTitle(event)} · 발표 ${kstNoticeTime.format(event.announcedAt)} · ${warningNoticeTimeLabel(event)} ${kstNoticeTime.format(event.effectiveAt)}`;
     return li;
   }));
 }
@@ -56,7 +56,7 @@ async function showDeviceWarning(notices) {
   const count = notices.length > 1 ? ` · 다른 통보 ${notices.length - 1}건` : '';
   const path = './diagnostics.html#officialWarningNotices';
   const effectiveAt = Number.isFinite(latest.effectiveAt) ? latest.effectiveAt : latest.announcedAt;
-  const options = { body: `기상청 특보 · ${kstNoticeTime.format(effectiveAt)} KST 발효 기준${count}`,
+  const options = { body: `기상청 특보 · ${warningNoticeTimeLabel(latest)} ${kstNoticeTime.format(effectiveAt)} KST${count}`,
     icon: './apple-touch-icon.png', tag: 'bionda-warning-' + String(latest.key || latest.id).replaceAll('|', '-'),
     timestamp: latest.announcedAt, data: { path } };
   try {
@@ -122,7 +122,12 @@ export function startOfficialWarningNotices(container, {
         const notices = fresh.filter(event => Number.isFinite(event.announcedAt) && event.announcedAt <= now &&
           now - event.announcedAt < 30 * MINUTE && !isReplacedWarningNotice(event, fresh));
         if (notices.length) {
-          if (deviceAlerts) void showDeviceWarning(notices);
+          if (deviceAlerts) {
+            const releases = notices.filter(isWarningNoticeClear);
+            const updates = notices.filter(event => !isWarningNoticeClear(event));
+            if (updates.length) void showDeviceWarning(updates);
+            if (releases.length) void showDeviceWarning(releases);
+          }
           onNotice(notices);
         }
       };

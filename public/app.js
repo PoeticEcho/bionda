@@ -1,6 +1,6 @@
 import { webPushCoversIce } from './road-push-ui.js';
 import { sharedAlertTimes, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
-import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=device-alerts';
+import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=warning-clear';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
 import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';

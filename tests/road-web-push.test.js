@@ -369,6 +369,8 @@ test('관할 전체 구독은 공식 특보와 살얼음 변경을 종류별로 
   assert.deepEqual(warningTitles('both'), expected);
   assert.deepEqual(warningTitles('warning'), expected);
   assert.deepEqual(warningTitles('old'), []);
+  const release = sent.find(item => item.endpoint === 'warning' && item.title === '[비온다] 호우주의보 해제');
+  assert.match(release.body, /해제 12-04 08:10 KST$/);
   await tick(at + 5 * minute, 3);
   await tick(at + 10 * minute, 2);
   await tick(at + 15 * minute, 0);

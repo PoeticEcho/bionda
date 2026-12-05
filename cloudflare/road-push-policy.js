@@ -1,4 +1,4 @@
-import { RWIS_SECTIONS, warningNoticeTitle } from '../public/rwis-scope.js';
+import { RWIS_SECTIONS, warningNoticeTimeLabel, warningNoticeTitle } from '../public/rwis-scope.js';
 
 export const ROAD_PUSH_POLICY = '012-ice-both-v1';
 export const PUSH_SECTIONS = new Map(RWIS_SECTIONS.map(section => [section.suffix, section]));
@@ -71,7 +71,7 @@ export function roadPushPayload(event) {
     return {
       v: 1, id: event.id, kind: event.kind, at: event.slot, expiresAt: event.expiresAt,
       title: `[비온다] ${warningNoticeTitle(notice, event.detectedAt)}`,
-      body: `${notice.region} · ${effective.slice(5, 10)} ${effective.slice(11, 16)} KST 발효 기준`
+      body: `${notice.region} · ${warningNoticeTimeLabel(notice)} ${effective.slice(5, 10)} ${effective.slice(11, 16)} KST`
     };
   }
   const section = PUSH_SECTIONS.get(event.section);
