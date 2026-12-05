@@ -998,14 +998,14 @@ const TYPES = {
 };
 
 async function serve(req, res, pathname) {
-  const safe = pathname === '/' ? '/index.html' : pathname;
+  const safe = pathname === '/' ? '/index.html' : pathname === '/rwis-map' ? '/rwis-map.html' : pathname;
   const file = path.resolve(PUBLIC, '.' + decodeURIComponent(safe));
   if (!file.startsWith(PUBLIC + path.sep)) return sendJson(res, 403, { error: '접근할 수 없습니다.' });
   try {
     const data = await fs.readFile(file);
     res.writeHead(200, {
       'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
-      'Cache-Control': safe === '/index.html' || safe === '/hourly.html' || safe === '/rwis.html' ? 'no-cache' : 'public, max-age=300'
+      'Cache-Control': safe === '/index.html' || safe === '/hourly.html' || safe === '/rwis.html' || safe === '/rwis-map.html' ? 'no-cache' : 'public, max-age=300'
     });
     res.end(req.method === 'HEAD' ? undefined : data);
   } catch {
@@ -1021,7 +1021,7 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data: blob: https://*.weather.go.kr https://*.hscdn.com; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; media-src 'self' blob: https: http:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; frame-src https://embed.windy.com https://*.windy.com https://www.roadplus.co.kr https://*.roadplus.co.kr; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    "default-src 'self'; img-src 'self' data: blob: https://*.weather.go.kr https://*.hscdn.com https://basemaps.cartocdn.com; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; media-src 'self' blob: https: http:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; frame-src https://embed.windy.com https://*.windy.com https://www.roadplus.co.kr https://*.roadplus.co.kr; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
   );
   if (req.method === 'OPTIONS') {
     const requestUrl = new URL(req.url, 'http://localhost');
