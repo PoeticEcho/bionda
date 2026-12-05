@@ -2,6 +2,7 @@ import {
   freshRisk, mergeRiskLocations, readSections, riskChanges, riskColors, riskNames,
   temperatureSummary, unknownRiskColor,
 } from './rwis-map-risk.js?v=alert-summary';
+import { placeRoadLabel } from './rwis-map-labels.js?v=road-clearance';
 
 const storedWatch = 'bionda.rwis-map.watch';
 const storedEpisode = 'bionda.rwis-map.risk';
@@ -53,6 +54,13 @@ L.tileLayer('./api/rwis-map-tile/{z}/{x}/{y}', {
 const lines = L.featureGroup().addTo(map);
 const marks = L.layerGroup().addTo(map);
 const junctionMarkers = L.layerGroup().addTo(map);
+const junctionLeaders = L.layerGroup().addTo(map);
+map.createPane('junction-leaders').style.zIndex = 395;
+map.getPane('junction-leaders').style.pointerEvents = 'none';
+const junctionLeaderRenderer = L.canvas({ pane: 'junction-leaders' });
+const labelMeasure = document.createElement('canvas').getContext('2d');
+labelMeasure.font = '800 11px ' + getComputedStyle(map.getContainer()).fontFamily;
+const labelHeight = 21;
 const facilities = L.layerGroup().addTo(map);
 const riskLines = L.layerGroup().addTo(map);
 const riskRenderer = L.canvas({ pane: 'risk' });
@@ -71,7 +79,7 @@ function node(tag, value) {
 }
 
 async function load(filename) {
-  const version = filename === 'index' || filename === 'network' ? 'nationwide' : 'junctions';
+  const version = filename === 'index' || filename === 'network' ? 'nationwide' : '1k';
   const response = await fetch('./rwis-map-data/' + filename + '.json?v=' + version);
   if (!response.ok) throw new Error('HTTP ' + response.status);
   return response.json();
@@ -85,25 +93,35 @@ function fit(bounds) {
   });
 }
 
-function addRoadLabel(coords, label, className, occupied) {
-  const point = map.latLngToContainerPoint(coords);
-  const viewport = map.getSize();
-  const width = [...label].reduce((total, char) => total + (char.charCodeAt(0) > 127 ? 12 : 7), 12);
-  const height = 22;
-  const offsets = [[8, -25], [-width - 8, -25], [8, 7], [-width - 8, 7]];
-  for (const [dx, dy] of offsets) {
-    const left = point.x + dx;
-    const top = point.y + dy;
-    const box = [left, top, left + width, top + height];
-    if (left < 5 || top < 68 || box[2] > viewport.x - 5 || box[3] > viewport.y - 26) continue;
-    if (occupied.some(([x1, y1, x2, y2]) => left < x2 + 3 && box[2] > x1 - 3 && top < y2 + 3 && box[3] > y1 - 3)) continue;
-    occupied.push(box);
-    L.marker(coords, {
-      icon: L.divIcon({ className, html: node('span', label), iconAnchor: [-dx, -dy] }),
-      interactive: false, keyboard: false,
-    }).addTo(marks);
-    return;
+function visibleRoadSegments(viewport) {
+  const segments = [];
+  function projectPaths(paths) {
+    if (!paths.length) return;
+    if (Array.isArray(paths[0])) {
+      paths.forEach(projectPaths);
+      return;
+    }
+    let previous = map.latLngToContainerPoint(paths[0]);
+    for (const coords of paths.slice(1)) {
+      const point = map.latLngToContainerPoint(coords);
+      if (Math.max(previous.x, point.x) >= -10 && Math.min(previous.x, point.x) <= viewport.x + 10 &&
+          Math.max(previous.y, point.y) >= -10 && Math.min(previous.y, point.y) <= viewport.y + 10) {
+        segments.push([previous.x, previous.y, point.x, point.y]);
+      }
+      previous = point;
+    }
   }
+  lines.eachLayer(layer => projectPaths(layer.getLatLngs()));
+  return segments;
+}
+
+function mapControlBoxes() {
+  const frame = map.getContainer().getBoundingClientRect();
+  return [document.querySelector('.map-header'), map.getContainer().querySelector('.leaflet-control-zoom'), fitButton, hud]
+    .filter(Boolean).map(element => {
+      const rect = element.getBoundingClientRect();
+      return [rect.left - frame.left, rect.top - frame.top, rect.right - frame.left, rect.bottom - frame.top];
+    });
 }
 
 function drawJunctions() {
@@ -120,44 +138,76 @@ function drawJunctions() {
     }
     const popup = node('div', '');
     popup.append(node('strong', name), node('div', text));
-    junctionLabels.push({ name, coords, value, popup });
-    L.marker(coords, {
-      title: name,
-      icon: L.divIcon({
-        className: 'map-junction-dot' + (name.endsWith('JC') ? ' is-jc' : ''),
-        iconSize: [12, 12],
-        iconAnchor: [6, 6],
-      }),
-    }).bindPopup(popup).addTo(junctionMarkers);
+    const marker = L.marker(coords, { title: name }).bindPopup(popup);
+    junctionLabels.push({ name, coords, value, popup, marker, label: '' });
   }
 }
 
 function drawMarks() {
   marks.clearLayers();
+  junctionLeaders.clearLayers();
   if (!detail) return;
+
+  const viewport = map.getSize();
+  const roadSegments = visibleRoadSegments(viewport);
+  const occupied = mapControlBoxes();
   const zoom = map.getZoom();
-  const occupied = [];
-  for (const { name, coords, value } of junctionLabels) {
-    addRoadLabel(coords, zoom >= 11 ? name + ' ' + milepost(value) : name, 'map-junction-label', occupied);
+  const findBox = (coords, label, extra) => {
+    const width = Math.ceil(labelMeasure.measureText(label).width) + 14 + extra;
+    return placeRoadLabel(map.latLngToContainerPoint(coords), width, labelHeight, viewport, roadSegments, occupied);
+  };
+
+  const leaders = [];
+  for (const junction of junctionLabels) {
+    const { name, coords, value, marker } = junction;
+    const label = zoom >= 11 ? name + ' ' + milepost(value) : name;
+    const box = findBox(coords, label, 11);
+    if (!box) {
+      junctionMarkers.removeLayer(marker);
+      continue;
+    }
+    const [left, top, right, bottom] = box;
+    if (junction.label !== label) {
+      marker.setIcon(L.divIcon({
+        className: 'map-junction-label' + (name.endsWith('JC') ? ' is-jc' : ''),
+        html: node('span', label),
+        iconAnchor: [0, 0],
+        popupAnchor: [(right - left) / 2, 0],
+      }));
+      junction.label = label;
+    }
+    marker.setLatLng(map.containerPointToLatLng([left, top])).addTo(junctionMarkers);
+    const anchor = map.latLngToContainerPoint(coords);
+    const edge = [Math.max(left, Math.min(right - 2, anchor.x)), anchor.y < top ? top : bottom];
+    leaders.push([coords, map.containerPointToLatLng(edge)]);
   }
+  if (leaders.length) L.polyline(leaders, {
+    color: '#466476', weight: 1, opacity: 0.85, renderer: junctionLeaderRenderer, interactive: false,
+  }).addTo(junctionLeaders);
+
   if (!controls[0].checked) return;
-  const step = zoom >= 11 ? 5 : zoom >= 9 ? 10 : zoom >= 8 ? 20 : 50;
+  const step = zoom >= 13 ? 1 : zoom >= 12 ? 2 : zoom >= 11 ? 5 : zoom >= 9 ? 10 : zoom >= 8 ? 20 : 50;
   const seen = new Set();
-  // Label whole-number posts first and then try the exact span boundaries.
   const candidates = [];
   for (const span of detail.spans) {
     for (const [value, lat, lon] of span.marks || []) {
-      const endpoint = value === span.fromKm || value === span.toKm;
-      if (!endpoint && value % step !== 0) continue;
+      const boundary = value % step !== 0;
+      if (boundary && value !== span.fromKm && value !== span.toKm) continue;
       const key = span.route + '/' + value;
       if (seen.has(key)) continue;
       seen.add(key);
-      candidates.push({ value, lat, lon, boundary: value % step !== 0 });
+      candidates.push({ value, lat, lon, boundary });
     }
   }
   candidates.sort((a, b) => Number(a.boundary) - Number(b.boundary));
   for (const { value, lat, lon } of candidates) {
-    addRoadLabel([lat, lon], milepost(value), 'map-milepost', occupied);
+    const label = milepost(value);
+    const box = findBox([lat, lon], label, 0);
+    if (!box) continue;
+    L.marker(map.containerPointToLatLng(box.slice(0, 2)), {
+      icon: L.divIcon({ className: 'map-milepost', html: node('span', label), iconAnchor: [0, 0] }),
+      interactive: false, keyboard: false,
+    }).addTo(marks);
   }
 }
 
@@ -533,7 +583,7 @@ async function showScope() {
   for (const control of [...controls, junctionToggle]) control.disabled = true;
   controls.slice(1).forEach(control => { document.getElementById(control.id + '-count').textContent = ''; });
   junctionLabels = [];
-  for (const layer of [marks, junctionMarkers, facilities]) layer.clearLayers();
+  for (const layer of [marks, junctionMarkers, junctionLeaders, facilities]) layer.clearLayers();
   drawScopeBase();
   fitScope();
   showRisk();
@@ -602,4 +652,5 @@ junctionToggle.addEventListener('change', () => {
 });
 map.on('moveend', drawMarks);
 new ResizeObserver(() => map.invalidateSize()).observe(map.getContainer());
+new ResizeObserver(drawMarks).observe(hud);
 initialize();
