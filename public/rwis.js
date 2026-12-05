@@ -1,6 +1,6 @@
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
-import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js';
+import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js?v=device-alerts';
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
@@ -3299,6 +3299,7 @@ function scheduleAlignedFiveMinRefresh() {
 }
 scheduleAlignedFiveMinRefresh();
 startOfficialWarningNotices($('officialWarningNotices'), {
+  deviceAlerts: true,
   onHealth: (health, unavailable) => {
     bulletinHealth = health;
     bulletinHealthUnavailable = unavailable;

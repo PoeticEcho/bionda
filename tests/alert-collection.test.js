@@ -256,13 +256,17 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
   let now = startedAt;
   let report;
   const events = [];
+  const deviceAlerts = [];
   const cursorStore = new Map();
   const listeners = new Map();
   const nodes = { summary: {}, p: {}, ul: { replaceChildren() {} } };
   for (const [key, value] of Object.entries({
     document: { hidden: false, getElementById: () => null, createElement: () => ({}),
       addEventListener: (type, listener) => listeners.set(type, listener) },
-    localStorage: { getItem: key => cursorStore.get(key) ?? null, setItem: (key, id) => cursorStore.set(key, id) }
+    localStorage: { getItem: key => cursorStore.get(key) ?? null, setItem: (key, id) => cursorStore.set(key, id) },
+    Notification: { permission: 'granted' },
+    navigator: { serviceWorker: { register: async () => ({ active: true,
+      showNotification: (title, options) => deviceAlerts.push({ title, options }) }) } }
   })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -286,7 +290,9 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     now = startedAt;
     cursorStore.clear();
     events.length = 0;
+    deviceAlerts.length = 0;
     startOfficialWarningNotices(container, {
+      deviceAlerts: true,
       onNotice: notices => events.push(...notices.map(item => item.id))
     });
     await new Promise(resolve => setImmediate(resolve));
@@ -295,10 +301,13 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     await listeners.get('visibilitychange')();
     await listeners.get('visibilitychange')();
     assert.deepEqual(events, [9]);
+    assert.deepEqual(deviceAlerts.map(({ title }) => title), ['함양중부 대설경보 발표']);
+    assert.equal(deviceAlerts[0].options.tag, 'bionda-warning-9');
     now += 35 * 60000;
     report = { ...current(), cursor: 10, events: [event(10, startedAt + 60000)] };
     await listeners.get('visibilitychange')();
     assert.deepEqual(events, [9], '이미 만료된 통보의 백필은 브라우저 알림을 재생하지 않는다');
+    assert.equal(deviceAlerts.length, 1);
   }
   cursorStore.clear();
   events.length = 0;
