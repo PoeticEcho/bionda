@@ -1190,6 +1190,43 @@ async function handleNationwideRisk(env) {
   }
 }
 
+function stationTemperature(raw) {
+  if (raw == null || String(raw).trim() === '') return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= -70 && value <= 90 ? value : null;
+}
+
+async function handleNationwideObservations(env) {
+  try {
+    const { data } = await withCache('rwis:nationwide:observations:v1', 60, false, async () => {
+      const result = await postForm(
+        `${rwisBase(env)}/ops/gis/getRoadTxtDataList.do`,
+        { condition: '', keyword: '', excludeNamhae: 'false' },
+        4500,
+        'RWIS 전국 도로기상관측'
+      );
+      if (result?.success !== true || !Array.isArray(result.data)) {
+        throw httpError('RWIS_OBS_UNAVAILABLE', '전국 도로기상관측 자료 미수신');
+      }
+      const stations = result.data.flatMap(row => {
+        const [lat, lon] = [Number(row.lat), Number(row.lon)];
+        const time = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(row.tm);
+        const roadTemp = stationTemperature(row.tr1);
+        const airTemp = stationTemperature(row.ta);
+        if (!(lat >= 32 && lat <= 40 && lon >= 124 && lon <= 132) ||
+            !row.roadNm || !row.stnId || !time || (roadTemp === null && airTemp === null)) return [];
+        const [, year, month, day, hour, minute] = time;
+        const observedAt = `${year}-${month}-${day}T${hour}:${minute}:00+09:00`;
+        return [{ id: String(row.stnId), road: row.roadNm, lat, lon, observedAt, roadTemp, airTemp }];
+      });
+      return { ok: true, stations };
+    });
+    return jsonResponse(data, 200, { 'Cache-Control': 'public, max-age=30, s-maxage=60' });
+  } catch (err) {
+    return jsonResponse(errorPayload(err, 'rwis'), 502);
+  }
+}
+
 const rwisWorker = {
   async fetch(request, env = {}) {
     if (request.method === 'OPTIONS') {
@@ -1210,6 +1247,7 @@ const rwisWorker = {
     if (path === '/api/cctv') return handleCctv(url, env);
     if (path === '/api/rwis') return handleRwis(url, env);
     if (path === '/nationwide') return handleNationwideRisk(env);
+    if (path === '/observations') return handleNationwideObservations(env);
     if (path === '/api/status') return handleStatus(url, env);
     if (path === '/api/stream') return handleStream(url, env);
     if (path === '/' || path === '') return handleIndex(env);

@@ -60,8 +60,8 @@ button.span-item:hover { border-color: var(--accent); }
 .map-source { padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
 .map-source p { margin: 0 0 5px; }
 .map-source a { margin-right: 12px; }
-.legend-key { display: inline-block; width: 16px; border-top: 3px solid #36aa8e; border-radius: 2px; vertical-align: middle; }
-.legend-key.fallback { margin-left: 8px; border-color: #79a7cc; border-top-style: dashed; }
+.legend-key { display: inline-block; width: 16px; border-top: 3px solid #555960; border-radius: 2px; vertical-align: middle; }
+.legend-key.fallback { margin-left: 8px; border-color: #555960; border-top-style: dashed; }
 .map-milepost { z-index: 1 !important; width: max-content !important; height: auto !important; padding: 2px 5px; border: 1px solid #527a73; border-radius: 4px; background: #143d39; color: #fff; font-size: 11px; font-weight: 800; white-space: nowrap; pointer-events: none !important; }
 @media (max-width: 520px) {
   .map-header { gap: 8px; padding-inline: 10px; }
@@ -77,9 +77,10 @@ button.span-item:hover { border-color: var(--accent); }
 .risk-badge { flex: none; border-radius: 12px; padding: 3px 8px; background: #a44808; color: white; font-size: 12px; font-weight: 700; }
 .risk-badge[data-level="3"] { background: #a52121; }
 .risk-legend { display: flex; flex-wrap: wrap; gap: 6px 11px; font-size: 12px; color: var(--muted); }
-.risk-legend span::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; border-top: 3px solid #267c61; border-radius: 3px; vertical-align: middle; }
-.risk-legend span:nth-child(2)::before { border-color: #bd8d00; }
-.risk-legend span:nth-child(3)::before { border-color: #d96711; }
-.risk-legend span:nth-child(4)::before { border-color: #b92622; }
-.risk-legend span:nth-child(5)::before { border-color: #697683; }
+.risk-legend span::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; border-top: 4px solid #16171a; border-radius: 3px; vertical-align: middle; }
+.risk-legend span:first-child::before { box-shadow: 0 0 0 1px #82909a; }
+.risk-legend span:nth-child(2)::before { border-color: #f4c434; }
+.risk-legend span:nth-child(3)::before { border-color: #ff8000; }
+.risk-legend span:nth-child(4)::before { border-color: #f52646; }
+.risk-legend span:nth-child(5)::before { border-color: #555960; }
 .watch-controls { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }

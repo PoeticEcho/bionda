@@ -1,4 +1,7 @@
-import { freshRisk, readSections, riskChanges, riskColors, riskNames } from './rwis-map-risk.js?v=nationwide';
+import {
+  freshRisk, mergeRiskLocations, readSections, riskChanges, riskColors, riskNames,
+  temperatureSummary, unknownRiskColor,
+} from './rwis-map-risk.js?v=alert-summary';
 
 const storedWatch = 'bionda.rwis-map.watch';
 const storedEpisode = 'bionda.rwis-map.risk';
@@ -16,7 +19,7 @@ const watchControls = document.querySelector('#watch-controls');
 const browserAlert = document.querySelector('#browser-alert');
 const browserStatus = document.querySelector('#browser-status');
 const riskAction = {
-  2: '주의 구간의 위치를 확인해 주세요.',
+  2: '주의 구간의 위치·온도·노면 상태를 확인해 주세요.',
   3: '위험 구간의 제설제 살포를 시작해 주세요.',
 };
 let watching = readStored(storedWatch);
@@ -126,7 +129,7 @@ function drawBranch(data) {
   const fallbackByRoad = new Map();
   for (const item of data.fallback) {
     const line = L.polyline(item.lines, {
-      color: '#376f9b', weight: 4, dashArray: item.approx ? '2 7' : '7 5',
+      color: unknownRiskColor, weight: 4, dashArray: item.approx ? '2 7' : '7 5',
     }).bindPopup(node('span', item.road + ' · RWIS ' + (item.approx ? '근사 구간선' : '구간선'))).addTo(lines);
     if (!fallbackByRoad.has(item.road)) fallbackByRoad.set(item.road, L.latLngBounds([]));
     fallbackByRoad.get(item.road).extend(line.getBounds());
@@ -146,7 +149,7 @@ function drawBranch(data) {
       let bounds = fallback;
       if (span.line) {
         L.polyline(span.line, { color: '#fff', weight: 8, interactive: false }).addTo(lines);
-        const line = L.polyline(span.line, { color: '#68757d', weight: 5 })
+        const line = L.polyline(span.line, { color: unknownRiskColor, weight: 5 })
           .bindPopup(node('span', name + ' · ' + distance)).addTo(lines);
         bounds = line.getBounds();
       }
@@ -177,7 +180,7 @@ function updateWatch() {
   watchedButton.hidden = !saved || saved.id === visibleBranch?.id;
   watchedButton.textContent = saved ? saved.name + ' 보기' : '저장 지사 보기';
   watchStatus.textContent = saved
-    ? saved.name + ' 저장됨 · 지도 실행 중 주의·위험 격상 알림'
+    ? saved.name + ' 저장됨 · 지도 실행 중 최초 주의·위험 진입과 위험 상향 알림'
     : '알림을 받을 지사를 저장하세요.';
 }
 
@@ -238,12 +241,12 @@ function drawScopeBase() {
     .flatMap(([, , , paths]) => paths));
   const official = links.filter(([, approx]) => !approx).flatMap(([, , paths]) => paths);
   const approximate = links.filter(([, approx]) => approx).flatMap(([, , paths]) => paths);
-  if (base.length) L.polyline(base, { color: '#697683', weight: 4, interactive: false }).addTo(lines);
+  if (base.length) L.polyline(base, { color: unknownRiskColor, weight: 4, interactive: false }).addTo(lines);
   if (official.length) L.polyline(official, {
-    color: '#697683', weight: 3, interactive: false,
+    color: unknownRiskColor, weight: 3, interactive: false,
   }).addTo(lines);
   if (approximate.length) L.polyline(approximate, {
-    color: '#697683', weight: 3, dashArray: '2 5', interactive: false,
+    color: unknownRiskColor, weight: 3, dashArray: '2 5', interactive: false,
   }).addTo(lines);
 }
 
@@ -274,9 +277,16 @@ function showRisk() {
     return;
   }
 
-  for (const [level, color] of riskColors.entries()) {
-    const paths = known.flatMap(section => section.paths[level]);
-    if (paths.length) L.polyline(paths, { color, weight: level >= 2 ? 6 : 4, renderer: riskRenderer, interactive: false }).addTo(riskLines);
+  const pathsByGrade = riskColors.map((_, level) => known.flatMap(section => section.paths[level]));
+  const casing = pathsByGrade.slice(1).flat();
+  if (casing.length) L.polyline(casing, {
+    color: riskColors[0], weight: 9, renderer: riskRenderer, interactive: false,
+  }).addTo(riskLines);
+  for (const [grade, color] of riskColors.entries()) {
+    const paths = pathsByGrade[grade];
+    if (paths.length) L.polyline(paths, {
+      color, weight: grade >= 2 ? 6 : 4, renderer: riskRenderer, interactive: false,
+    }).addTo(riskLines);
   }
   const time = new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -320,6 +330,31 @@ function showRisk() {
   }
 }
 
+async function observationSummary(sections) {
+  try {
+    const response = await fetch('./api/rwis/observations', { signal: AbortSignal.timeout(4500) });
+    if (response.ok) {
+      const data = await response.json();
+      if (data.ok) return temperatureSummary(sections, data.stations);
+    }
+  } catch {}
+  return { count: 0, roadMin: null, airMin: null };
+}
+
+function notificationLocations(sections) {
+  const ranges = mergeRiskLocations(sections);
+  const headline = ranges.slice(0, 2).map(range => range.label).join(' · ');
+  if (ranges.length <= 2 && headline.length <= 54) return headline;
+  const remainder = sections.length - ranges[0].count;
+  return ranges[0].label + (remainder ? ' 외 ' + remainder + '구간' : '');
+}
+
+function formatTemperatures({ count, roadMin, airMin }) {
+  if (!count) return '인근 관측값 없음';
+  const format = value => value === null ? '미수신' : value.toFixed(1) + '°C';
+  return '관측 최저 노면 ' + format(roadMin) + ' · 기온 ' + format(airMin) + ' (' + count + '곳)';
+}
+
 async function notifyWatch() {
   const branch = branches.find(item => item.id === watching);
   if (!branch || !riskAvailable || !freshRisk(snapshot)) return;
@@ -328,16 +363,22 @@ async function notifyWatch() {
   const previous = saved?.branch === branch.id ? saved : null;
   if (previous?.time >= time) return;
   const observed = readSections(network, [branch.id], snapshot.levels);
-  const { grades, raised } = riskChanges(previous?.grades, observed);
   if (!observed.some(section => section.grade !== null)) return;
-  store(storedEpisode, { branch: branch.id, grades, time });
-  const highest = raised[0];
-  if (!highest) return;
-  const title = branch.name + ' 도로살얼음 ' + riskNames[highest.grade];
-  const position = highest.road + ' ' + highest.name + (raised.length > 1 ? ' 외 ' + (raised.length - 1) + '곳' : '');
-  const body = position + ' · ' + riskAction[highest.grade];
-  if (branch !== visibleBranch && highest.grade >= Number(hud.dataset.level || 0)) {
-    hud.dataset.level = highest.grade;
+  const { grades, peak, alert } = riskChanges(previous, observed);
+  store(storedEpisode, { branch: branch.id, grades, peak, time });
+  if (!alert) return;
+
+  const sections = observed.filter(section => section.grade >= 2).sort((a, b) => b.grade - a.grade);
+  const danger = sections.filter(section => section.grade === 3).length;
+  const caution = sections.length - danger;
+  const breakdown = danger && caution ? '위험 ' + danger + '구간 · 주의 ' + caution + '구간 | ' : '';
+  const title = branch.name + ' 도로살얼음 ' + riskNames[alert] + ' · ' + sections.length + '구간';
+  const observations = await observationSummary(sections);
+  if (watching !== branch.id) return;
+  const body = [breakdown + notificationLocations(sections), formatTemperatures(observations), riskAction[alert]].join('\n');
+
+  if (branch !== visibleBranch && alert >= Number(hud.dataset.level || 0)) {
+    hud.dataset.level = alert;
     riskAlert.hidden = false;
     riskAlert.textContent = title + ' · ' + body;
   }
@@ -395,7 +436,6 @@ watchButton.addEventListener('click', async () => {
   if (!visibleBranch || !detail) return;
   watching = watching === visibleBranch.id ? null : visibleBranch.id;
   store(storedWatch, watching);
-  store(storedEpisode, null);
   updateWatch();
   if (watching && network[watching]?.sections.length) await enableBrowserAlerts();
   showRisk();
