@@ -3,6 +3,7 @@ import { servePagesCctv } from '../../lib/cctv-pages.mjs';
 import { getServiceKey } from '../../lib/bionda-core.js';
 import { completeBoundHourlyResponse, servePagesShortTerm12 } from '../../lib/hourly-roster.mjs';
 import worker from '../../cloudflare/worker.js';
+import { CARTO_TILE_PATH, getCartoKey, serveCartoTile } from '../../lib/carto-tiles.mjs';
 
 const RETIRED_BRIEFING = new Set(['/api/briefing.json', '/api/briefing/index.json', '/api/latest.jpg']);
 
@@ -15,6 +16,9 @@ export async function onRequest(context) {
   const url = new URL(context.request.url);
   if (RETIRED_BRIEFING.has(url.pathname)) {
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
+  if (url.pathname.startsWith(CARTO_TILE_PATH) && getCartoKey(context.env)) {
+    return serveCartoTile(context.request, context.env, context);
   }
   const method = String(context.request?.method || 'GET').toUpperCase();
   if ((method === 'GET' || method === 'HEAD') && typeof context.next === 'function') {
