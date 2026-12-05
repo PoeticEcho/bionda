@@ -7,15 +7,12 @@ button, select { font: inherit; }
 
 .map-header {
   position: absolute; z-index: 900; top: 0; left: 0; right: 0; min-height: 60px;
-  display: flex; align-items: center; gap: 14px;
+  display: flex; align-items: center;
   padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
   background: var(--header-bg); border-bottom: 1px solid #547b72;
 }
 .map-brand { color: var(--accent); display: flex; gap: 7px; align-items: center; font-size: 17px; font-weight: 800; text-decoration: none; white-space: nowrap; }
 .map-brand img { width: 27px; height: 27px; }
-h1 { font-size: clamp(15px, 2vw, 20px); margin: 0 auto 0 0; }
-.branch-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#branch { min-width: 130px; max-width: 44vw; min-height: 42px; padding: 8px 10px; background: #174847; border: 1px solid #63827f; border-radius: 10px; color-scheme: dark; }
 .map-control, .watch-actions button { min-height: 40px; padding: 7px 12px; border: 1px solid #63827f; border-radius: 10px; background: #174847; cursor: pointer; white-space: nowrap; font-weight: 700; }
 button:disabled { opacity: .62; cursor: default; }
 
@@ -65,9 +62,6 @@ button.span-item:hover { border-color: var(--accent); }
 .map-milepost { z-index: 1 !important; width: max-content !important; height: 21px !important; line-height: 15px; padding: 2px 5px; border: 1px solid #527a73; border-radius: 4px; background: #143d39; color: #fff; font-size: 11px; font-weight: 800; white-space: nowrap; pointer-events: none !important; }
 @media (max-width: 520px) {
   .map-header { gap: 8px; padding-inline: 10px; }
-  .map-brand span, h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #open-settings { margin-left: auto; }
-  #branch { min-width: 114px; }
   .span-list { grid-template-columns: 1fr; }
 }
 .risk-group h3 { font-size: 13px; margin: 8px 0 2px; color: var(--muted); }
@@ -83,10 +77,34 @@ button.span-item:hover { border-color: var(--accent); }
 .risk-legend span:nth-child(3)::before { border-color: #ff8000; }
 .risk-legend span:nth-child(4)::before { border-color: #f52646; }
 .risk-legend span:nth-child(5)::before { border-color: #555960; }
-.watch-controls { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .map-junction-label { width: max-content !important; height: 21px !important; line-height: 15px; padding: 2px 5px; border: 1px solid #587281; border-radius: 4px; background: #fff; color: #142637; font-size: 11px; font-weight: 800; white-space: nowrap; cursor: pointer; }
 .map-junction-label::before { display: inline-block; content: ""; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: #215777; vertical-align: 1px; }
 .map-junction-label.is-jc::before { background: #623c88; }
 .leaflet-zoom-anim .map-junction-label,
 .leaflet-zoom-anim .map-milepost,
 .leaflet-zoom-anim .leaflet-junction-leaders-pane { visibility: hidden; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.map-nav { display: flex; gap: 8px; width: 100%; align-items: center; }
+.map-nav a { display: inline-flex; align-items: center; text-decoration: none; font-size: 14px; }
+.map-nav .dashboard-link { margin-right: auto; }
+.map-nav .map-icon { display: grid; width: 42px; padding: 8px; place-items: center; }
+.map-icon svg { width: 22px; height: 22px; }
+#map-refresh[aria-busy="true"] svg { animation: map-refresh-spin .8s linear infinite; }
+@keyframes map-refresh-spin { to { transform: rotate(360deg); } }
+#map[data-basemap="color"] .leaflet-tile-pane { filter: none; }
+#map-settings { position: fixed; inset: 66px 12px auto auto; margin: 0; width: min(420px, calc(100% - 24px)); max-height: calc(100dvh - 84px); overflow: auto; padding: 12px 16px 16px; border: 1px solid #63827f; border-radius: 14px; background: var(--card-bg); color: var(--ink); box-shadow: 0 8px 28px #0006; }
+#map-settings::backdrop { background: #0d201d55; }
+.settings-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.settings-header h2 { font-size: 18px; margin: 0; }
+.settings-header button { min-height: 34px; }
+#map-settings details { border-top: 1px solid var(--border); }
+#map-settings summary { padding: 12px 0; cursor: pointer; font-weight: 750; }
+.settings-content { display: grid; gap: 8px; padding: 0 0 10px; }
+.settings-content select { width: 100%; max-width: none; min-height: 38px; border: 1px solid #63827f; border-radius: 8px; background: #174847; color: #fff; padding: 6px 9px; color-scheme: dark; }
+.settings-content > label { font-size: 13px; }
+.settings-content .map-options { margin: 0; }
+#display-scope-note, #observations-status { margin: 0; color: var(--muted); font-size: 13px; }
+.map-weather-label { box-sizing: border-box; width: max-content !important; height: 21px !important; line-height: 15px; padding: 2px 5px; border: 1px solid #346285; border-radius: 4px; background: #e8f4ff; color: #102947; font-size: 11px; font-weight: 800; white-space: nowrap; cursor: pointer; }
+.map-weather-label.is-cold { border-color: #ac3133; background: #fff1ee; color: #7a191f; }
+.leaflet-zoom-anim .map-weather-label { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) { #map-refresh[aria-busy="true"] svg { animation: none; } }

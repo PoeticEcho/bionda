@@ -1190,15 +1190,15 @@ async function handleNationwideRisk(env) {
   }
 }
 
-function stationTemperature(raw) {
+function stationValue(raw, min, max) {
   if (raw == null || String(raw).trim() === '') return null;
   const value = Number(raw);
-  return Number.isFinite(value) && value >= -70 && value <= 90 ? value : null;
+  return Number.isFinite(value) && value >= min && value <= max ? value : null;
 }
 
 async function handleNationwideObservations(env) {
   try {
-    const { data } = await withCache('rwis:nationwide:observations:v1', 60, false, async () => {
+    const { data } = await withCache('rwis:nationwide:observations:v2', 60, false, async () => {
       const result = await postForm(
         `${rwisBase(env)}/ops/gis/getRoadTxtDataList.do`,
         { condition: '', keyword: '', excludeNamhae: 'false' },
@@ -1211,13 +1211,17 @@ async function handleNationwideObservations(env) {
       const stations = result.data.flatMap(row => {
         const [lat, lon] = [Number(row.lat), Number(row.lon)];
         const time = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(row.tm);
-        const roadTemp = stationTemperature(row.tr1);
-        const airTemp = stationTemperature(row.ta);
+        const roadTemp = stationValue(row.tr1, -70, 90);
+        const airTemp = stationValue(row.ta, -70, 70);
+        const humidity = stationValue(row.hm, 0, 100);
         if (!(lat >= 32 && lat <= 40 && lon >= 124 && lon <= 132) ||
-            !row.roadNm || !row.stnId || !time || (roadTemp === null && airTemp === null)) return [];
+            !row.roadNm || !row.stnId || !time || (roadTemp === null && airTemp === null && humidity === null)) return [];
         const [, year, month, day, hour, minute] = time;
         const observedAt = `${year}-${month}-${day}T${hour}:${minute}:00+09:00`;
-        return [{ id: String(row.stnId), road: row.roadNm, lat, lon, observedAt, roadTemp, airTemp }];
+        return [{
+          id: String(row.stnId), name: row.stnKo || String(row.stnId), road: row.roadNm,
+          lat, lon, observedAt, roadTemp, airTemp, humidity,
+        }];
       });
       return { ok: true, stations };
     });

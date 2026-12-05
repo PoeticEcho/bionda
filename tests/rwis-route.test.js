@@ -512,3 +512,27 @@ test('전국 RWIS 요청이 한 회차의 위험표를 공유하며 정상과 �
     assert.equal(tableReads, 1);
   });
 });
+
+test('전국 지도 관측은 관측소명과 노면·기온·습도를 보존하고 결측값을 구분한다', async () => {
+  const worker = await loadWorker();
+  const row = { stnId: '14206', stnKo: '함양(도)', roadNm: '무안광주대구선', lat: 35.54, lon: 127.75, tm: '202612051305' };
+  await withFetch(async (input, init) => {
+    assert.match(String(input), /\/ops\/gis\/getRoadTxtDataList\.do$/);
+    assert.equal(init.method, 'POST');
+    assert.equal(new URLSearchParams(init.body).get('excludeNamhae'), 'false');
+    return jsonRes({ success: true, data: [
+      { ...row, tr1: '0', ta: -999, hm: '90.4' },
+      { ...row, stnId: '14207', tr1: null, ta: null, hm: 0 },
+      { ...row, stnId: '14208', tr1: -999, ta: -999, hm: 999 },
+    ] });
+  }, async () => {
+    const response = await worker.fetch(new Request('https://bionda.pages.dev/api/rwis/observations'), {});
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.deepEqual(data.stations.map(({ id, name, roadTemp, airTemp, humidity, observedAt }) =>
+      [id, name, roadTemp, airTemp, humidity, observedAt]), [
+      ['14206', '함양(도)', 0, null, 90.4, '2026-12-05T13:05:00+09:00'],
+      ['14207', '함양(도)', null, null, 0, '2026-12-05T13:05:00+09:00'],
+    ]);
+  });
+});
