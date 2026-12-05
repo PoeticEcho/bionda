@@ -1,15 +1,22 @@
 import {
-  acceptRiskSnapshot, freshRisk, mergeRiskLocations, readSections, riskChanges, riskColors, riskNames,
-  scopedObservations, temperatureSummary, strongestWarning, unknownRiskColor,
+  acceptRiskSnapshot, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
 } from './rwis-map-risk.js?v=validated-snapshot';
 import { placeRoadLabel, roadLabelCollisions } from './rwis-map-labels.js?v=station-status';
+import {
+  browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, deliverRwisTestAlert, fetchRwisAlertObservations,
+  notifyRwisWatch, readRwisAlertSettings, requestRwisAlertPermission, saveRwisAlertSettings, watchRwisAlertSettings,
+} from './rwis-browser-alerts.js';
+import { startOfficialWarningNotices } from './official-warning-notices.js?v=shared-web-alerts';
+import { refreshRoadWebPush, roadWebPushStatus, syncRoadWebPush, watchRoadWebPush } from './rwis-web-push.js';
 
-const storedWatch = 'bionda.rwis-map.watch';
-const storedEpisode = 'bionda.rwis-map.risk';
-const storedBrowserAlerts = 'bionda.rwis-map.alert-enabled';
 const watchButton = document.querySelector('#watch-branch');
 const watchedButton = document.querySelector('#open-watched');
-const watchStatus = document.querySelector('#watch-status');
+const alertScopeSelect = document.querySelector('#alert-branch');
+const alertState = document.querySelector('#alert-state');
+const alertScopeText = document.querySelector('#alert-scope');
+const targetNote = document.querySelector('#alert-target-note');
+const changeAlertScope = document.querySelector('#change-alert-scope');
+const fromDashboard = new URLSearchParams(location.search).get('alerts') === 'dashboard';
 const riskStatus = document.querySelector('#risk-status');
 const riskList = document.querySelector('#risk-list');
 const riskAlert = document.querySelector('#risk-alert');
@@ -39,23 +46,26 @@ const browserAlert = document.querySelector('#browser-alert');
 const browserStatus = document.querySelector('#browser-status');
 const testAlert = document.querySelector('#test-alert');
 const testAlertStatus = document.querySelector('#test-alert-status');
+const categoryInputs = [...document.querySelectorAll('.map-alert-categories input')];
+const categoryStatus = document.querySelector('#map-category-status');
+const saveCategories = document.querySelector('#save-alert-categories');
+const alertFeedback = document.querySelector('#map-alert-feedback');
+const selectedCategories = () => categoryInputs.filter(input => input.checked).map(input => input.value);
+let categoryEdited = false;
+let savingAlert = false;
 const riskAction = {
   2: '주의 구간의 위치·온도·노면 상태를 확인해 주세요.',
   3: '위험 구간의 제설제 살포를 시작해 주세요.',
 };
-let watching = readStored(storedWatch);
-let browserAlertsPreference = readStored(storedBrowserAlerts);
 let visibleBranch = null;
-let notificationReady = null;
 let testingAlert = false;
 let refreshing = null;
 let network = {};
 let scope;
 let snapshot;
 let riskAvailable = null;
-const headquarters = new Map();
+const alertScopes = new Map([[defaultAlertScope.id, defaultAlertScope]]);
 
-const select = document.querySelector('#branch');
 const statusText = document.querySelector('#status');
 const fitButton = document.querySelector('#fit');
 const spanList = document.querySelector('#spans');
@@ -385,16 +395,8 @@ function store(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
 }
 
-function updateWatch() {
-  const saved = branches.find(branch => branch.id === watching);
-  watchButton.disabled = !detail;
-  watchButton.textContent = saved && saved.id === visibleBranch?.id ? '저장 해제' : '이 지사 저장';
-  watchedButton.hidden = !saved || saved.id === visibleBranch?.id;
-  watchedButton.textContent = saved ? saved.name + ' 보기' : '저장 지사 보기';
-  watchStatus.textContent = saved
-    ? saved.name + ' 저장됨'
-    : '알림을 받을 지사를 저장하세요.';
-  updateBrowserStatus();
+function eligibleAlertScope(target) {
+  return target?.branchIds.some(id => network[id]?.sections.length > 0);
 }
 
 function setHudLevel(level) {
@@ -407,56 +409,130 @@ function setHudLevel(level) {
   if (level != null) hud.dataset.level = level;
 }
 
-function browserAlertsOn() {
-  return browserAlertsPreference ?? (Boolean(watching) && notificationsGranted());
-}
-
 function updateBrowserStatus() {
-  const supported = 'Notification' in window && 'serviceWorker' in navigator;
-  const permission = supported ? Notification.permission : 'unsupported';
-  const saved = branches.find(branch => branch.id === watching);
-  const eligible = Boolean(saved && network[saved.id]?.sections.length);
-  const enabled = browserAlertsOn();
-  browserAlert.textContent = enabled ? '알림 끄기' : '알림 켜기';
-  browserAlert.disabled = !enabled && (!eligible || !supported);
-  testAlert.disabled = testingAlert || !saved || !enabled || permission !== 'granted';
-  browserStatus.textContent = !saved ? '지사 설정에서 알림 받을 지사를 먼저 저장하세요.'
-    : !eligible ? saved.name + '의 RWIS 위험등급 자료가 없습니다.'
-    : permission === 'unsupported' ? '이 브라우저는 기기 알림을 지원하지 않습니다.'
-    : permission === 'denied' ? '지도 알림 ' + (enabled ? '켜짐' : '꺼짐') +
-      ' · 브라우저에서 차단됨. 사이트 권한에서 알림을 허용해 주세요.'
-    : !enabled ? saved.name + ' 브라우저 알림 꺼짐'
-    : permission === 'granted' ? saved.name + ' 브라우저 알림 켜짐 · 지도 실행 중'
-    : '브라우저 알림을 허용하면 활성화됩니다.';
+  const saved = readRwisAlertSettings();
+  const confirmed = alertScopes.get(saved.scopeId);
+  const target = alertScopes.get(alertScopeSelect.value);
+  const name = confirmed?.name || saved.scopeName || '저장된 지사·본부';
+  const permission = browserAlertPermission();
+  const receiving = eligibleAlertScope(confirmed) && canReceiveRwisAlert(saved.scopeId);
+  const changed = eligibleAlertScope(target) && target.id !== saved.scopeId;
+  if (!categoryEdited) {
+    for (const input of categoryInputs) input.checked = saved.categories.includes(input.value);
+  }
+  const ice = saved.categories.includes('ice') ? '포함' : '제외';
+  const warning = !saved.categories.includes('warning') ? '제외'
+    : saved.scopeId === defaultAlertScope.id ? '포함' : '고령지사 관할에서 제공';
+  categoryStatus.textContent = '저장된 알림 종류 · 도로살얼음 ' + ice + ' · 재난 특보 ' + warning;
+  saveCategories.disabled = !categoryEdited || !confirmed || savingAlert;
+  alertState.textContent = receiving ? '알림 ON' : '알림 OFF';
+  alertState.dataset.active = String(Boolean(receiving));
+  alertScopeText.textContent = '알림 대상 ' + name;
+  watchButton.disabled = !changed || savingAlert;
+  watchedButton.hidden = !confirmed || confirmed.id === scope?.id;
+  watchedButton.textContent = name + ' 지도 보기';
+  targetNote.hidden = !changed;
+  targetNote.textContent = changed
+    ? '변경할 대상 ' + target.name + ' · 확인하면 이 지사·본부의 알림을 받습니다.' : '';
+  changeAlertScope.hidden = !changed || !saved.enabled;
+  changeAlertScope.disabled = savingAlert;
+  changeAlertScope.textContent = changed ? target.name + '로 변경' : '알림 대상 변경';
+  browserAlert.textContent = saved.enabled ? '알림 끄기' : '알림 켜기';
+  browserAlert.disabled = savingAlert || (!saved.enabled && (!eligibleAlertScope(target) || permission === 'unsupported' || permission === 'denied'));
+  testAlert.disabled = testingAlert || savingAlert || !receiving;
+  browserStatus.textContent = permission === 'unsupported' ? '이 브라우저는 기기 알림을 지원하지 않습니다.'
+    : permission === 'denied' ? '사이트 권한에서 브라우저 알림을 허용해 주세요.'
+    : saved.enabled && !eligibleAlertScope(confirmed) ? '저장된 관할의 RWIS 위험등급 자료를 확인 중입니다.'
+    : saved.enabled && permission !== 'granted' ? '브라우저에서 알림 권한을 허용해 주세요.'
+    : receiving && roadWebPushStatus().active ? '화면을 닫아도 알림을 받습니다.'
+    : receiving ? '비온다를 열어 둔 동안 알림을 받습니다.'
+    : '받을 알림을 선택하고 알림을 켜세요.';
 }
 
-async function toggleBrowserAlerts() {
-  if (browserAlert.disabled) return;
-  browserAlertsPreference = !browserAlertsOn();
-  store(storedBrowserAlerts, browserAlertsPreference);
-  updateBrowserStatus();
-  if (!browserAlertsPreference) return;
+async function applyAlertSettings(target, enabled, requestPermission = false, categories) {
+  if (!target || savingAlert || (enabled && !eligibleAlertScope(target))) return;
+  if (Array.isArray(categories) && !categories.length) {
+    alertFeedback.hidden = false;
+    alertFeedback.textContent = '받을 알림을 한 가지 이상 선택해 주세요.';
+    return;
+  }
+  alertFeedback.hidden = true;
   try {
-    if (Notification.permission === 'default') await Notification.requestPermission();
+    const saved = readRwisAlertSettings();
+    if (!saveRwisAlertSettings(target, enabled, alertScopes.get(saved.scopeId)?.name, { categories })) return;
+    savingAlert = true;
+    categoryEdited = false;
     updateBrowserStatus();
-    if (browserAlertsOn() && notificationsGranted()) await checkWatch();
-  } catch {
-    browserStatus.textContent = '브라우저 알림을 준비하지 못했습니다.';
+    if (requestPermission) await requestRwisAlertPermission();
+    await syncRoadWebPush();
+    if (roadWebPushStatus().failed) {
+      alertFeedback.hidden = false;
+      alertFeedback.textContent = '화면 알림 설정을 저장했습니다. ' + roadWebPushStatus().description;
+    }
+    void checkWatch();
+  } catch (error) {
+    alertFeedback.hidden = false;
+    alertFeedback.textContent = error.message;
+  } finally {
+    savingAlert = false;
+    updateBrowserStatus();
   }
 }
 
-openSettings.addEventListener('click', () => {
+function openMapSettings(preferDashboardScope = false) {
+  const saved = readRwisAlertSettings();
+  categoryEdited = false;
+  alertFeedback.hidden = true;
+  alertScopeSelect.value = preferDashboardScope ? defaultAlertScope.id
+    : eligibleAlertScope(scope) ? scope.id
+    : alertScopes.has(saved.scopeId) ? saved.scopeId : defaultAlertScope.id;
+  document.querySelector('#browser-alert-settings').open = true;
   updateBrowserStatus();
-  settings.showModal();
+  if (!settings.open) {
+    settings.showModal();
+    settings.scrollTop = 0;
+  }
+  void refreshRoadWebPush();
+}
+
+openSettings.addEventListener('click', () => openMapSettings());
+alertScopeSelect.addEventListener('change', updateBrowserStatus);
+for (const input of categoryInputs) input.addEventListener('change', () => {
+  categoryEdited = true;
+  updateBrowserStatus();
 });
-browserAlert.addEventListener('click', toggleBrowserAlerts);
+saveCategories.addEventListener('click', () => {
+  const saved = readRwisAlertSettings();
+  applyAlertSettings(alertScopes.get(saved.scopeId), saved.enabled, false, selectedCategories());
+});
+browserAlert.addEventListener('click', () => {
+  const saved = readRwisAlertSettings();
+  if (saved.enabled) applyAlertSettings(alertScopes.get(saved.scopeId) || {
+    id: saved.scopeId, name: saved.scopeName || '저장된 지사·본부',
+  }, false);
+  else applyAlertSettings(alertScopes.get(alertScopeSelect.value), true, true, categoryEdited ? selectedCategories() : undefined);
+});
+function saveAlertTarget() {
+  applyAlertSettings(alertScopes.get(alertScopeSelect.value), readRwisAlertSettings().enabled);
+}
+watchButton.addEventListener('click', saveAlertTarget);
+changeAlertScope.addEventListener('click', saveAlertTarget);
+watchedButton.addEventListener('click', () => {
+  location.hash = readRwisAlertSettings().scopeId;
+  settings.close();
+});
 testAlert.addEventListener('click', sendTestAlert);
 function syncBrowserPermission() {
   updateBrowserStatus();
-  if (browserAlertsOn() && notificationsGranted()) checkWatch();
+  checkWatch();
 }
 
 window.addEventListener('focus', syncBrowserPermission);
+watchRoadWebPush(updateBrowserStatus);
+navigator.serviceWorker?.getRegistration().then(registration => {
+  if (registration) void refreshRoadWebPush();
+}).catch(() => {});
+startOfficialWarningNotices(null, { deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning') });
 navigator.permissions?.query({ name: 'notifications' }).then(permission => {
   permission.addEventListener('change', syncBrowserPermission);
 }).catch(() => {});
@@ -565,14 +641,8 @@ async function readObservations(force = false) {
   if (!force && stationAvailable && stationData && Date.now() - stationReceived < 45000) return stationData;
   stationRequest ??= (async () => {
     try {
-      const response = await fetch('./api/rwis/observations', {
-        cache: force ? 'no-cache' : 'default', signal: AbortSignal.timeout(5500),
-      });
-      if (!response.ok) throw new Error('RWIS 관측 응답');
-      const data = await response.json();
-      if (!data.ok || !Array.isArray(data.stations)) throw new Error('RWIS 관측 형식');
+      stationData = await fetchRwisAlertObservations(force);
       stationAvailable = true;
-      stationData = data.stations;
       stationReceived = Date.now();
       return stationData;
     } catch {
@@ -688,180 +758,31 @@ async function refreshObservationLayer(force = false) {
   renderUpdateStatus();
 }
 
-async function localWarning(stations) {
-  const places = [...new Set(stations.filter(station => station.area)
-    .map(station => station.area.replace(/[;|]/g, '') + '|' + station.lat.toFixed(4) + ',' + station.lon.toFixed(4)))].slice(0, 10);
-  if (!places.length) return '';
-  try {
-    const response = await fetch('./api/warnings?' + new URLSearchParams({ places: places.join(';') }), {
-      signal: AbortSignal.timeout(4200),
-    });
-    if (!response.ok) return '';
-    const data = await response.json();
-    if (!data.warningsConfirmed || data.stale) return '';
-    const match = strongestWarning(Object.values(data.items || {}).flatMap(place => place.warnings || []));
-    if (!match) return '';
-    const { warning, names } = match;
-    const region = names.length ? ' (' + names[0] + (names.length > 1 ? ' 외 ' + (names.length - 1) + '곳' : '') + ')' : '';
-    const icon = { 대설: '🌨', 호우: '🌧', 한파: '🥶' }[warning.kind] || '⚠️';
-    return icon + warning.title + (warning.level === '예비특보' ? ' 발표' : ' 발효 중') + region;
-  } catch {
-    return '';
-  }
-}
-
-async function currentPrecipitation(stations, sections) {
-  const reference = stations.reduce((coldest, station) => {
-    const value = Math.min(station.roadTemp ?? Infinity, station.airTemp ?? Infinity);
-    const current = Math.min(coldest?.roadTemp ?? Infinity, coldest?.airTemp ?? Infinity);
-    return !coldest || value < current ? station : coldest;
-  }, null);
-  const first = sections[0];
-  const line = first.paths[first.grade][0];
-  const point = reference ? [reference.lat, reference.lon] : line?.[Math.floor(line.length / 2)];
-  if (!point) return '';
-  try {
-    const response = await fetch('./api/observation?' + new URLSearchParams({
-      view: 'precipitation', lat: point[0].toFixed(3), lon: point[1].toFixed(3),
-    }), { signal: AbortSignal.timeout(4200) });
-    if (!response.ok) return '';
-    const data = await response.json();
-    const age = Date.now() - Date.parse(data?.time);
-    return age >= 0 && age <= 90 * 60000 && data.description ? data.description : '';
-  } catch {
-    return '';
-  }
-}
-
-function notificationLocations(sections) {
-  const range = mergeRiskLocations(sections)[0];
-  const remainder = sections.length - range.count;
-  return range.label.replaceAll('↔', '-') + (remainder ? ' 외 ' + remainder + '구간' : '');
-}
-
-function formatTemperatures({ count, roadMin, airMin }) {
-  if (!count) return '인근 관측값 없음';
-  const format = value => value === null ? '미수신' : value.toFixed(1) + '°C';
-  return '관측 최저 노면 ' + format(roadMin) + ' · 기온 ' + format(airMin);
-}
-
-async function describeRiskNotification(branch, observed, level) {
-  const sections = observed.filter(section => section.grade >= 2).sort((a, b) => b.grade - a.grade);
-  const title = '⚠️' + branch.name + ' 도로살얼음 ' + riskNames[level] + ' 알림 ❄️';
-  const observations = await readObservations();
-  const stations = scopedObservations(observations, sections);
-  const [warning, precipitation] = await Promise.all([
-    localWarning(stations), currentPrecipitation(stations, sections),
-  ]);
-  const temperatures = formatTemperatures(temperatureSummary(sections, observations));
-  const weather = warning || '🌡' + temperatures + (precipitation ? ' (' + precipitation + ')' : '');
-  return { title, lines: ['🛣' + notificationLocations(sections), weather] };
-}
-
-function showBranchNotification(registration, branch, title, body, test = false) {
-  return registration.showNotification(title, {
-    body, icon: './apple-touch-icon.png', tag: (test ? 'rwis-map-test-' : 'rwis-map-') + branch.id, renotify: true,
-    data: { path: './rwis-map#' + branch.id },
-  });
-}
-
 async function sendTestAlert() {
-  const branch = branches.find(item => item.id === watching);
-  const canNotify = () => branch && watching === branch.id && browserAlertsOn() && notificationsGranted();
-  if (testingAlert || !canNotify()) return;
+  const target = alertScopes.get(readRwisAlertSettings().scopeId);
+  if (testingAlert || !target || !canReceiveRwisAlert(target.id)) return;
   testingAlert = true;
   updateBrowserStatus();
   testAlertStatus.textContent = '테스트 알림을 준비하는 중입니다.';
   try {
-    const sample = riskAvailable && freshRisk(snapshot) ? snapshot : null;
-    const observed = sample ? readSections(network, [branch.id], sample.levels) : [];
-    const level = Math.max(-1, ...observed.map(section => section.grade ?? -1));
-    let title = branch.name + ' 도로살얼음 알림';
-    let summary = '현재 주의·위험 구간이 없습니다.';
-    let lines = [];
-    if (level >= 2) {
-      ({ title, lines } = await describeRiskNotification(branch, observed, level));
-      summary = '현재 ' + riskNames[level] + ' 단계';
-    } else if (level < 0 || observed.some(section => section.grade === null || !section.complete)) {
-      summary = '자료 미수신 또는 지연으로 현재 주의·위험 여부를 확인할 수 없습니다.';
-    }
-    const registration = await getNotificationRegistration();
-    if (!canNotify()) {
-      testAlertStatus.textContent = '설정이 바뀌었습니다. 지사와 알림 권한을 확인해 주세요.';
-      return;
-    }
-    if (sample && !freshRisk(sample)) {
-      title = branch.name + ' 도로살얼음 알림';
-      summary = '자료가 지연돼 현재 주의·위험 여부를 확인할 수 없습니다.';
-      lines = [];
-    }
-    const basis = sample ? ' · 기상청 ' + formatUpdate(Date.parse(sample.tmKst)) + ' 기준' : '';
-    await showBranchNotification(registration, branch, '[테스트] ' + title,
-      [summary + basis, ...lines, '수신 확인용 테스트 알림입니다.'].join('\n'), true);
+    const summary = await deliverRwisTestAlert(target, network, riskAvailable ? snapshot : null, readObservations);
     testAlertStatus.textContent = summary + ' · 기기 알림에서 [테스트]를 확인해 주세요.';
   } catch {
-    testAlertStatus.textContent = '테스트 알림을 표시하지 못했습니다. 브라우저와 기기의 알림 설정을 확인해 주세요.';
+    testAlertStatus.textContent = '테스트 알림을 표시하지 못했습니다. 알림 대상과 브라우저 권한을 확인해 주세요.';
   } finally {
     testingAlert = false;
     updateBrowserStatus();
   }
 }
 
-async function notifyWatch() {
-  const branch = branches.find(item => item.id === watching);
-  const canNotify = () => watching === branch?.id && browserAlertsOn() && notificationsGranted();
-  if (!branch || !canNotify() || !riskAvailable || !freshRisk(snapshot)) return;
-  const time = Date.parse(snapshot.tmKst);
-  const saved = readStored(storedEpisode);
-  const previous = saved?.branch === branch.id ? saved : null;
-  if (previous?.time >= time) return;
-  const observed = readSections(network, [branch.id], snapshot.levels);
-  if (!observed.some(section => section.grade !== null)) return;
-  const { grades, peak, alert } = riskChanges(previous, observed);
-  const nextEpisode = { branch: branch.id, grades, peak, time };
-  if (!alert) {
-    store(storedEpisode, nextEpisode);
-    return;
-  }
-
-  const { title, lines } = await describeRiskNotification(branch, observed, alert);
-  if (!canNotify()) return;
-  const action = alert === 3 ? '❗️위험 구간에 즉시 살포작업을 수행하세요' : '✔️주의 구간의 위치·온도·노면 상태를 확인하세요';
-  const body = [...lines, action].join('\n');
-
-  if (branch !== visibleBranch && alert >= Number(hud.dataset.level || 0)) {
+function checkWatch() {
+  const target = alertScopes.get(readRwisAlertSettings().scopeId);
+  return notifyRwisWatch(target, network, riskAvailable ? snapshot : null, readObservations, (alert, title, body) => {
+    if (target.id === scope?.id || alert < Number(hud.dataset.level || 0)) return;
     hud.dataset.level = alert;
     riskAlert.hidden = false;
     riskAlert.textContent = title + ' · ' + body;
-  }
-  try {
-    const registration = await getNotificationRegistration();
-    if (!canNotify()) return;
-    const latest = readStored(storedEpisode);
-    if (latest?.branch === branch.id && latest.time >= time) return;
-    store(storedEpisode, nextEpisode);
-    await showBranchNotification(registration, branch, title, body);
-  } catch {}
-}
-
-function notificationsGranted() {
-  return 'Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator;
-}
-
-function getNotificationRegistration() {
-  notificationReady ??= navigator.serviceWorker.register('./road-push-sw.js').then(async registration => {
-    if (registration.active) return registration;
-    return navigator.serviceWorker.ready;
-  }).catch(error => {
-    notificationReady = null;
-    throw error;
   });
-  return notificationReady;
-}
-
-async function checkWatch() {
-  if (navigator.locks) await navigator.locks.request(storedEpisode, notifyWatch);
-  else await notifyWatch();
 }
 
 const kstClock = new Intl.DateTimeFormat('ko-KR', {
@@ -917,27 +838,9 @@ async function refreshRisk(force = false) {
   await checkWatch();
 }
 
-watchButton.addEventListener('click', async () => {
-  if (!visibleBranch || !detail) return;
-  watching = watching === visibleBranch.id ? null : visibleBranch.id;
-  store(storedWatch, watching);
-  updateWatch();
+watchRwisAlertSettings(() => {
   showRisk();
-  await checkWatch();
-});
-watchedButton.addEventListener('click', () => { location.hash = watching; });
-window.addEventListener('storage', event => {
-  if (event.key === storedBrowserAlerts) {
-    browserAlertsPreference = readStored(storedBrowserAlerts);
-    updateBrowserStatus();
-    checkWatch();
-    return;
-  }
-  if (event.key !== storedWatch) return;
-  watching = readStored(storedWatch);
-  updateWatch();
-  showRisk();
-  checkWatch();
+  syncBrowserPermission();
 });
 setInterval(() => refreshRisk(), 60000);
 refreshButton.addEventListener('click', () => {
@@ -948,22 +851,21 @@ temperatureToggle.addEventListener('change', () => refreshObservationLayer());
 humidityToggle.addEventListener('change', () => refreshObservationLayer());
 
 async function showScope() {
-  const requested = location.hash.slice(1) || 'goryeong';
+  const requested = alertScopes.has(location.hash.slice(1)) || location.hash === '#all'
+    ? location.hash.slice(1) : defaultAlertScope.id;
   const branch = branches.find(entry => entry.id === requested);
-  const hq = headquarters.get(requested);
   const currentRequest = ++requestId;
   map.closePopup();
   visibleBranch = branch || null;
-  scope = branch ? { id: branch.id, name: branch.name, branchIds: [branch.id] }
-    : hq || { id: 'all', name: '전국 전체', branchIds: branches.map(item => item.id) };
-  select.value = quickBranch.value = scope.id;
+  scope = alertScopes.get(requested) || { id: 'all', name: '전국 전체', branchIds: branches.map(item => item.id) };
+  quickBranch.value = scope.id;
   document.querySelector('#display-scope-note').hidden = Boolean(branch);
   document.querySelector('#headquarters').textContent = branch?.headquarters || '';
   document.querySelector('#branch-name').textContent = scope.name;
   document.title = `도공살얼음지도 · ${scope.name}`;
   statusText.textContent = branch ? '관할 구간을 불러오는 중입니다.' : '관할 지사 ' + scope.branchIds.length + '곳';
   detail = null;
-  updateWatch();
+  updateBrowserStatus();
   spanList.replaceChildren();
   for (const control of [...controls, junctionToggle]) control.disabled = true;
   controls.slice(1).forEach(control => { document.getElementById(control.id + '-count').textContent = ''; });
@@ -983,7 +885,6 @@ async function showScope() {
     drawBranch(data);
     fitScope();
     for (const control of [...controls, junctionToggle]) control.disabled = false;
-    updateWatch();
     const total = data.spans.reduce((sum, span) => sum + span.km, 0);
     const missing = data.spans.filter(span => !span.line && !data.fallback.some(item => item.road === span.road)).length;
     statusText.textContent = data.spans.length
@@ -1001,7 +902,7 @@ async function initialize() {
     branches = index.branches;
     const all = node('option', '전국 전체');
     all.value = 'all';
-    select.append(all);
+    quickBranch.append(all);
     const groups = new Map();
     for (const branch of branches) {
       const id = 'hq-' + branch.headquartersId;
@@ -1012,25 +913,29 @@ async function initialize() {
         option.value = id;
         group.append(option);
         groups.set(id, group);
-        headquarters.set(id, { id, name: branch.headquarters, branchIds: [] });
-        select.append(group);
+        alertScopes.set(id, { id, name: branch.headquarters, branchIds: [] });
+        quickBranch.append(group);
       }
-      headquarters.get(id).branchIds.push(branch.id);
+      alertScopes.get(id).branchIds.push(branch.id);
+      alertScopes.set(branch.id, { id: branch.id, name: branch.name, branchIds: [branch.id] });
       const option = node('option', branch.name);
       option.value = branch.id;
       groups.get(id).append(option);
     }
     document.querySelector('#source').textContent += ' · ' + index.revision;
-    quickBranch.replaceChildren(...[...select.children].map(option => option.cloneNode(true)));
-    for (const picker of [select, quickBranch]) {
-      picker.addEventListener('change', () => {
-        if (!legend.hidden) setLegend(false);
-        location.hash = picker.value;
-      });
-      picker.disabled = false;
+    alertScopeSelect.replaceChildren(...[...groups.values()].map(group => group.cloneNode(true)));
+    for (const option of alertScopeSelect.options) {
+      option.disabled = !eligibleAlertScope(alertScopes.get(option.value));
     }
+    quickBranch.addEventListener('change', () => {
+      if (!legend.hidden) setLegend(false);
+      location.hash = quickBranch.value;
+    });
+    alertScopeSelect.disabled = quickBranch.disabled = false;
     window.addEventListener('hashchange', showScope);
     showScope();
+    if (fromDashboard) openMapSettings(true);
+    else if (settings.open) openMapSettings();
     setTimeout(() => { if (!legend.hidden) setLegend(false); }, 5000);
     refreshRisk();
   } catch {

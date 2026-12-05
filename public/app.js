@@ -1,8 +1,9 @@
-import { webPushCoversIce } from './road-push-ui.js';
+import './road-push-ui.js?v=shared-web-alerts';
+import { canReceiveRwisAlert, defaultAlertScope, hasRwisAlertPreference } from './rwis-browser-alerts.js';
 import { sharedAlertTimes, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
-import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=warning-clear';
+import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=shared-web-alerts';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
-import { matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from './rwis-scope.js';
+import { matchWatchedWarningZone } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
 import { loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
 import { loadOverviewBundle, loadObservation, loadRoadStations, loadRoadRisk, seedOverviewCache, clearObservationsMemCache, getLastObsError, refreshObservationWithStations } from './observations.js';
@@ -595,11 +596,6 @@ function checkRoadRiskEscalations(payload) {
           showAlertToast(item.linkedPlace, `[선행감시] ${badge}`, `${item.label} · ${prev.iceLevel}단계(${fromLbl}) → ${item.iceLevel}단계 [${toLbl}] 격상`, false);
           playAlertTone('warning', { repeat: true });
         }
-        const stationId = String(item.id).replace(/^stn:/, '');
-        const sections = Object.keys(ZONE_INTEGRATION_MAP).filter(id => ZONE_INTEGRATION_MAP[id].stnIds.includes(stationId));
-        if (!item.inBranch || !webPushCoversIce(item.iceLevel, sections)) {
-          sendDesktopEscalationNotify(badge, `${item.label} 구간 살얼음 ${prev.iceLevel}→${item.iceLevel}단계 [${toLbl}]`, item.linkedPlace);
-        }
         notified = true;
       }
     }
@@ -613,7 +609,7 @@ function checkRoadRiskEscalations(payload) {
       if (!notified) {
         const badge = item.fogLevel === 3 ? '🌫️ 안개 위험(3단계) 격상' : '🌫️ 안개 주의(2단계) 격상';
         showAlertToast(item.linkedPlace, badge, `${item.label} · ${prev.fogLevel}단계(${fromLbl}) → ${item.fogLevel}단계 [${toLbl}] 격상`, false);
-        sendDesktopEscalationNotify(badge, `${item.label} 구간 안개 ${prev.fogLevel}→${item.fogLevel}단계 [${toLbl}]`, item.linkedPlace);
+        if (!hasRwisAlertPreference()) sendDesktopEscalationNotify(badge, `${item.label} 구간 안개 ${prev.fogLevel}→${item.fogLevel}단계 [${toLbl}]`, item.linkedPlace);
         playAlertTone('warning');
         notified = true;
       }
@@ -2898,49 +2894,6 @@ $('locationForm').onsubmit = e => {
   choose(p);
 };
 
-function notificationState() {
-  const btn = $('notify');
-  if (!btn) return;
-  const supported = 'Notification' in window;
-  const perm = supported ? Notification.permission : 'unsupported';
-  const isOn = perm === 'granted' && settings.desktopNotify;
-  btn.classList.toggle('on', isOn);
-  btn.setAttribute('aria-pressed', String(isOn));
-  btn.textContent = !supported
-    ? '🔕 미지원'
-    : perm === 'denied'
-    ? '🔕 알림 차단'
-    : isOn
-    ? '🔔 알림 ON'
-    : '🔕 알림 OFF';
-  btn.title = !supported
-    ? '현재 브라우저는 기기 알림을 지원하지 않습니다'
-    : perm === 'denied'
-    ? '브라우저 사이트 설정에서 알림 차단을 해제하세요'
-    : isOn
-    ? '화면을 열어 둔 동안 기기 위험·특보 알림 ON (클릭하여 끄기)'
-    : '화면을 열어 둔 동안 기기 위험·특보 알림 OFF (클릭하여 켜기)';
-}
-$('notify').onclick = async () => {
-  if (!('Notification' in window)) {
-    notificationState();
-    return;
-  }
-  if (Notification.permission === 'default') {
-    try {
-      const res = await Notification.requestPermission();
-      if (res === 'granted') {
-        settings.desktopNotify = true;
-        persistSettings();
-      }
-    } catch {}
-  } else if (Notification.permission === 'granted') {
-    settings.desktopNotify = !settings.desktopNotify;
-    persistSettings();
-  }
-  notificationState();
-};
-
 $('locate').onclick = () => {
   if (!navigator.geolocation) {
     $('formstatus').textContent = '위치 확인을 지원하지 않는 브라우저입니다.';
@@ -2992,7 +2945,6 @@ window.addEventListener('storage', e => {
 bindSplitterDrag();
 syncSettingsUI();
 syncWakeLock();
-notificationState();
 hydrateOverviewFromCache();
 startSharedAlertFeed(({ report, mode, delayed }) => {
   const wasShared = branchAlertMode === 'shared';
@@ -3016,7 +2968,7 @@ startSharedAlertFeed(({ report, mode, delayed }) => {
 });
 route();
 startOfficialWarningNotices(null, {
-  deviceAlerts: true,
+  deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning'),
   onStatus: ready => { officialWarningFeedReady = ready; },
   onNotice: events => {
     const latest = events[0];

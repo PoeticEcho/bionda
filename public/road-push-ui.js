@@ -1,308 +1,257 @@
 import { RWIS_SECTIONS, WEB_ALERT_CATEGORIES, warningNoticeTitle } from './rwis-scope.js';
+import { startOfficialWarningNotices } from './official-warning-notices.js?v=shared-web-alerts';
+import {
+  browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, loadRwisAlertBranches, readRwisAlertSettings,
+  requestRwisAlertPermission, rwisAlertScope, saveRwisAlertSettings, startRwisIceWatch, testRwisAlertScope, watchRwisAlertSettings,
+} from './rwis-browser-alerts.js';
+import {
+  readRoadWebPushHistory, refreshRoadWebPush, removeRoadWebPush, roadWebPushStatus, syncRoadWebPush,
+  testRoadWebPush, watchRoadWebPush,
+} from './rwis-web-push.js';
 
-const roadPushCredential = 'bionda:push:installation:v1';
-const roadPushStatus = 'bionda:push:active:v1';
 const button = document.getElementById('roadPushSettings');
+const warningButton = document.getElementById('notify');
 const sectionName = new Map(RWIS_SECTIONS.map(section => [section.suffix, section.name]));
-const pushClock = new Intl.DateTimeFormat('ko-KR', {
-  timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+const clock = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
-const labels = ['안전', '관심', '주의', '위험'];
-const credential = () => localStorage.getItem(roadPushCredential);
-const scriptUrl = new URL('./road-push-sw.js', import.meta.url);
-const appScope = new URL('./', import.meta.url);
-const iOS = /iPad|iPhone|iPod/i.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const iosTab = iOS && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches;
-let config = null;
-let prefs = null;
-let verified = false;
-let busy = false;
-let localSubscription = null;
-
-function browserSupportsPush() {
-  return !iosTab && isSecureContext && 'serviceWorker' in navigator &&
-    'PushManager' in window && 'Notification' in window;
-}
-
-function tokenPreferences() {
-  try { return JSON.parse(localStorage.getItem(roadPushStatus)); } catch { return null; }
-}
-
-export function webPushCoversIce(level, zoneIds = []) {
-  const active = tokenPreferences();
-  return Boolean(active?.enabled && globalThis.Notification?.permission === 'granted' &&
-    (!active.endsAt || active.endsAt > Date.now()) && active.verifiedUntil > Date.now() &&
-    (active.categories?.includes('ice') ?? true) &&
-    active.levels?.includes(level) && zoneIds.some(id => active.scopes?.includes(id)));
-}
-
-async function api(path, method = 'GET', data, token = credential()) {
-  const headers = new Headers();
-  if (token) headers.set('Authorization', 'Bearer ' + token);
-  if (data) headers.set('Content-Type', 'application/json');
-  const response = await fetch(new URL('api/push/' + path, appScope), {
-    method, headers, cache: 'no-store', credentials: 'same-origin',
-    signal: AbortSignal.timeout(10000), body: data ? JSON.stringify(data) : undefined
-  });
-  const payload = await response.json();
-  if (!response.ok || !payload.ok) throw new Error(payload.code || 'CONNECTION_ERROR');
-  return payload;
-}
 
 const dialog = document.createElement('dialog');
 dialog.className = 'road-push-dialog';
 dialog.setAttribute('aria-labelledby', 'roadPushTitle');
 dialog.innerHTML = `
- <header><h2 id="roadPushTitle">비온다 웹알람</h2><form method="dialog"><button class="hdr-btn" aria-label="웹알람 설정 닫기">닫기</button></form></header>
- <p id="pushConnection" role="status"></p>
- <form id="roadPushForm">
-   <fieldset>
-    <legend>받을 알림</legend>
-    <p>고령지사 관할 전체를 감시합니다.</p>
-    <div class="push-categories">
-      ${WEB_ALERT_CATEGORIES.map(({ id, label }) => `<label><input type="checkbox" name="category" value="${id}" checked> ${label}</label>`).join('')}
+  <header><h2 id="roadPushTitle">비온다 웹알림</h2><form method="dialog"><button class="hdr-btn" type="submit">닫기</button></form></header>
+  <div class="push-summary" role="status">
+    <strong id="pushState">알림 OFF</strong>
+    <span id="pushScope">알림 대상 고령지사</span>
+  </div>
+  <p id="pushConnection"></p>
+  <form id="roadPushForm">
+    <label class="push-scope-label" for="pushBranch">알림 받을 지사·본부</label>
+    <select id="pushBranch" name="scope"><option value="goryeong">고령지사</option></select>
+    <p id="pushScopeChange" hidden></p>
+    <fieldset>
+      <legend>받을 알림</legend>
+      <div class="push-categories">
+        ${WEB_ALERT_CATEGORIES.map(({ id, label }) => `<label><input type="checkbox" name="category" value="${id}"> ${label}</label>`).join('')}
+      </div>
+      <p id="pushWarningScope" hidden>재난 특보는 현재 고령지사 관할에서 제공됩니다.</p>
+    </fieldset>
+    <div class="push-actions">
+      <button class="hdr-btn hdr-btn-accent" id="roadPushSave" type="submit">알림 켜기</button>
+      <button class="hdr-btn" id="roadPushStop" type="button" hidden>알림 끄기</button>
+      <button class="hdr-btn" id="roadPushTest" type="button">시험 알림</button>
+      <button class="hdr-btn push-delete" id="roadPushDelete" type="button">구독 삭제</button>
     </div>
-   </fieldset>
-   <label class="push-hours">감시 시간 <select name="duration"><option value="8">8시간</option><option value="24">24시간</option><option value="72">72시간</option><option value="continuous">계속</option></select></label>
-   <p id="pushExpiry"></p>
-   <div class="push-actions">
-    <button class="hdr-btn hdr-btn-accent" id="roadPushSave" type="submit">알림 켜기</button>
-    <button class="hdr-btn" id="roadPushStop" type="button">일시 중지</button>
-    <button class="hdr-btn" id="roadPushTest" type="button">시험 알림 보내기</button>
-    <button class="hdr-btn" id="roadPushDelete" type="button">이 기기 구독 삭제</button>
-   </div>
- </form>
- <p id="pushResult" role="status"></p>
- <p id="pushCurrent"></p>
- <details><summary>이 기기 알림 이력</summary><ol id="pushHistory"></ol></details>
- <a href="./rwis.html">현재 위험 상황 보기</a>
- <p class="push-privacy">이 기기의 알림 주소와 키, 알림 종류·감시시간을 저장합니다. 시험·전송 이력은 30일간 표시되며 이 기기 구독 삭제로 지울 수 있습니다. 푸시 서비스가 접수한 알림은 중지 이후에도 기기에 표시될 수 있습니다.</p>`;
+    <p id="pushResult" role="status" hidden></p>
+    <details class="push-background">
+      <summary>백그라운드 알림</summary>
+      <p id="pushBackground"></p>
+      <label id="pushHours" for="pushDuration" hidden>백그라운드 감시 시간
+        <select id="pushDuration" name="duration"><option value="8">8시간</option><option value="24">24시간</option><option value="72">72시간</option><option value="continuous">계속</option></select>
+      </label>
+      <details id="pushHistoryPanel"><summary>이 기기 알림 이력</summary><ol id="pushHistory"></ol></details>
+    </details>
+  </form>`;
 const find = id => dialog.querySelector('#' + id);
 const form = find('roadPushForm');
-function paint() {
-  const supported = browserSupportsPush();
-  const active = supported && config?.available && prefs?.enabled && verified &&
-    (!prefs.endsAt || prefs.endsAt > Date.now());
-  if (button) {
-    const indicator = button.querySelector('.web-alert-state');
-    if (indicator) indicator.textContent = active ? 'ON' : 'OFF';
-    else button.textContent = active ? '웹알람 ON' : '웹알람 OFF';
-    button.classList.toggle('is-active', Boolean(active));
+const picker = find('pushBranch');
+const result = find('pushResult');
+const historyPanel = find('pushHistoryPanel');
+let branches = [];
+let busy = false;
+let edited = false;
+let categoriesEdited = false;
+
+function render({ fill = false } = {}) {
+  const saved = readRwisAlertSettings();
+  const scope = rwisAlertScope(saved.scopeId, branches);
+  const name = scope?.name || saved.scopeName || '저장된 지사·본부';
+  const permission = browserAlertPermission();
+  const enabled = canReceiveRwisAlert(saved.scopeId);
+  const push = roadWebPushStatus();
+  if (fill) {
+    picker.value = button.dataset.defaultScope || saved.scopeId;
+    if (!picker.value) picker.value = defaultAlertScope.id;
+    form.elements.duration.value = saved.duration === null ? 'continuous' : String(saved.duration);
   }
-  let status = '알림을 켜면 이 기기에서 서버 구독을 확인합니다.';
-  if (iosTab) status = 'iPhone·iPad는 Safari 공유 메뉴에서 홈 화면에 추가한 뒤, 설치된 비온다에서 알림을 켜세요.';
-  else if (!supported) status = '이 브라우저에서는 Web Push를 사용할 수 없습니다.';
-  else if (Notification.permission === 'denied') status = '알림이 차단되어 있습니다. 브라우저 또는 기기의 사이트 알림 설정을 확인하세요.';
-  else if (!config) status = '서버 연결을 확인할 수 없습니다. 다시 열어 확인하세요.';
-  else if (!config.available) status = '현재 이 사이트에서 Web Push 수신을 시작할 수 없습니다.';
-  else if (prefs?.expired || (prefs?.endsAt && prefs.endsAt <= Date.now())) status = '감시가 종료되었습니다. 시작하려면 다시 저장하세요.';
-  else if (prefs?.enabled && verified && prefs.scopes?.length < RWIS_SECTIONS.length) {
-    status = '기존 구간 설정으로 감시 중입니다. 설정을 저장하면 관할 전체가 적용됩니다.';
+  if (!categoriesEdited) {
+    for (const input of form.querySelectorAll('[name="category"]')) input.checked = saved.categories.includes(input.value);
   }
-  else if (prefs?.enabled) status = verified ? '권한 허용 · 서버 구독 확인 · 감시 중' : '이 기기의 구독을 확인할 수 없습니다. 다시 저장하세요.';
-  else if (prefs?.stored) status = '감시 중지 · 이 기기 구독 저장됨';
-  find('pushConnection').textContent = status;
-  if (button) button.title = status;
-  for (const field of form.querySelectorAll('fieldset, select')) field.disabled = busy;
-  find('roadPushSave').disabled = busy || !supported || !config?.available || !Array.isArray(config.categories) || Notification.permission === 'denied';
-  find('roadPushSave').textContent = active ? '감시 설정 저장' : '알림 켜기';
-  find('roadPushStop').disabled = busy || !prefs?.stored;
-  find('roadPushDelete').disabled = busy || (!prefs && !localSubscription);
-  find('roadPushTest').disabled = busy || !active;
-  const remaining = active && prefs.endsAt ? Math.ceil((prefs.endsAt - Date.now()) / 60000) : 0;
-  find('pushExpiry').textContent = active ? (prefs.endsAt
-    ? `감시 종료 ${pushClock.format(prefs.endsAt)} KST · ${Math.floor(remaining / 60)}시간 ${remaining % 60}분 남음` : '계속 감시 중') : '';
-  if (active) localStorage.setItem(roadPushStatus, JSON.stringify({ enabled: true, categories: prefs.categories, levels: prefs.levels,
-    scopes: prefs.scopes, endsAt: prefs.endsAt, verifiedUntil: Date.now() + 75000 }));
-  else if (!busy) localStorage.removeItem(roadPushStatus);
-}
-
-function fillForm() {
-  if (!prefs) return;
-  for (const input of form.querySelectorAll('[name="category"]')) {
-    input.checked = prefs.categories?.includes(input.value) ?? (input.value === 'ice');
+  button.querySelector('.web-alert-state').textContent = enabled ? 'ON' : 'OFF';
+  button.classList.toggle('is-active', enabled);
+  button.title = '알림 대상 ' + name;
+  if (warningButton) {
+    const warningEnabled = canReceiveRwisAlert(defaultAlertScope.id, 'warning');
+    warningButton.textContent = warningEnabled ? '🔔 특보 알림 ON' : '🔕 특보 알림 OFF';
+    warningButton.classList.toggle('on', warningEnabled);
   }
-  form.elements.duration.value = prefs.duration === null ? 'continuous' : String(prefs.duration);
+  find('pushState').textContent = enabled ? '알림 ON' : '알림 OFF';
+  find('pushState').dataset.active = String(enabled);
+  find('pushScope').textContent = '알림 대상 ' + name;
+  find('pushConnection').textContent = permission === 'denied' ? '사이트 권한에서 알림을 허용해 주세요.'
+    : permission === 'unsupported' ? '이 브라우저는 기기 알림을 지원하지 않습니다.'
+    : enabled && push.active ? '화면을 닫아도 알림을 받습니다.'
+    : enabled ? '비온다를 열어 둔 동안 알림을 받습니다.'
+    : '받을 알림을 선택하고 알림을 켜세요.';
+  const target = rwisAlertScope(picker.value, branches);
+  const scopeChange = find('pushScopeChange');
+  scopeChange.hidden = !target || target.id === saved.scopeId;
+  scopeChange.textContent = target ? '저장할 대상 ' + target.name : '';
+  find('pushWarningScope').hidden = !form.querySelector('[value="warning"]').checked || target?.id === defaultAlertScope.id;
+  find('pushBackground').textContent = push.description +
+    (push.endsAt ? ' 종료 ' + clock.format(push.endsAt) + ' KST' : '');
+  find('pushHours').hidden = !push.canConfigure;
+  historyPanel.hidden = !push.stored;
+  find('roadPushSave').textContent = saved.enabled ? '설정 저장' : '알림 켜기';
+  find('roadPushSave').disabled = busy || !target || ['unsupported', 'denied'].includes(permission);
+  find('roadPushStop').hidden = !saved.enabled;
+  find('roadPushStop').disabled = busy;
+  find('roadPushTest').disabled = busy || !enabled;
+  find('roadPushDelete').disabled = busy || (!saved.configured && !push.stored);
+  for (const input of form.querySelectorAll('input, select')) input.disabled = busy;
 }
-
-async function readSubscription() {
-  if (!browserSupportsPush()) return null;
-  const registration = await navigator.serviceWorker.getRegistration(appScope.href);
-  return registration?.pushManager.getSubscription() || null;
-}
-
-async function proof(endpoint) {
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(endpoint).href))),
-    byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-async function refresh({ fill = false } = {}) {
-  try {
-    config = await api('config', 'GET', null, null);
-    localSubscription = await readSubscription();
-    if (credential()) {
-      const data = await api('preferences');
-      prefs = data.preferences;
-      verified = Boolean(localSubscription && prefs.endpointProof === await proof(localSubscription.endpoint) &&
-        Notification.permission === 'granted');
-      if (prefs.enabled && browserSupportsPush() && (!localSubscription || Notification.permission !== 'granted')) {
-        await api('subscription', 'DELETE');
-        prefs = (await api('preferences')).preferences;
-      }
-      if (fill) fillForm();
-      find('pushCurrent').textContent = data.current?.length ? '현재 위험 상황 · ' + data.current.map(item =>
-        `${sectionName.get(item.section)} ${labels[item.level]}(${item.level})${item.held ? ' · 직전 확인' : ''}`).join(' / ') : '';
-    } else {
-      prefs = null;
-      verified = false;
-      find('pushCurrent').textContent = '';
-    }
-  } catch (error) {
-    if (error.message === 'INSTALLATION_REQUIRED') {
-      localStorage.removeItem(roadPushCredential);
-      prefs = null;
-    } else config = null;
-    verified = false;
-  }
-  paint();
-}
-
-const pushMessages = {
-  RATE_LIMITED: '요청이 잦습니다. 시험 알림은 1분에 한 번 보낼 수 있습니다.',
-  PUSH_UNAVAILABLE: '푸시 서버에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.',
-  SETTINGS_CHANGED: '다른 탭에서 설정이 변경되었습니다. 패널을 다시 열어 확인하세요.',
-  SUBSCRIPTION_ALREADY_REGISTERED: '이 브라우저의 푸시 주소가 다른 설치 정보에 연결되어 있습니다. 이 기기 구독 삭제 후 다시 켜세요.',
-  SUBSCRIPTION_INACTIVE: '활성 구독을 확인할 수 없습니다. 설정을 다시 저장하세요.',
-  INVALID_SUBSCRIPTION: '이 브라우저의 푸시 서비스가 지원 대상인지 확인하세요.',
-  EXISTING_WORKER: '현재 페이지의 서비스 워커와 함께 설치할 수 없습니다.'
-};
 
 async function action(operation) {
   if (busy) return;
   busy = true;
-  find('pushResult').textContent = '서버 처리 중…';
-  paint();
+  result.hidden = true;
+  render();
   try {
-    find('pushResult').textContent = await operation();
+    const message = await operation();
+    result.hidden = !message;
+    result.textContent = message || '';
   } catch (error) {
-    find('pushResult').textContent = pushMessages[error.message] || '요청을 완료하지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.';
+    result.hidden = false;
+    result.textContent = error.message === 'RATE_LIMITED' ? '시험 알림은 1분에 한 번 보낼 수 있습니다.'
+      : '알림 요청을 완료하지 못했습니다. 연결과 브라우저 권한을 확인해 주세요.';
   } finally {
-    await refresh();
     busy = false;
-    paint();
+    render();
   }
 }
 
-async function readyPushWorker() {
-  const existing = await navigator.serviceWorker.getRegistration(appScope.href);
-  const registered = existing?.active || existing?.waiting || existing?.installing;
-  if (registered && registered.scriptURL !== scriptUrl.href) throw new Error('EXISTING_WORKER');
-  await navigator.serviceWorker.register(scriptUrl.href, { scope: appScope.href, updateViaCache: 'none' });
-  let deadline;
-  try {
-    return await Promise.race([navigator.serviceWorker.ready,
-      new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('WORKER_TIMEOUT')), 10000); })]);
-  } finally { clearTimeout(deadline); }
-}
-
-async function pausePush() {
-  await api('subscription', 'DELETE');
-  localStorage.removeItem(roadPushStatus);
-  return '서버 감시를 중지했습니다.';
-}
-
+form.addEventListener('change', event => {
+  edited = true;
+  if (event.target.name === 'category') categoriesEdited = true;
+  render();
+});
 form.addEventListener('submit', event => {
   event.preventDefault();
-  if (!browserSupportsPush() || !config?.available || busy) return;
-  const input = new FormData(form);
-  const categories = input.getAll('category');
+  const target = rwisAlertScope(picker.value, branches);
+  if (!target) return;
+  const data = new FormData(form);
+  const categories = data.getAll('category');
   if (!categories.length) {
-    if (prefs?.stored) action(pausePush);
-    else find('pushResult').textContent = '받을 알림을 한 가지 이상 선택하세요.';
+    result.hidden = false;
+    result.textContent = '받을 알림을 한 가지 이상 선택해 주세요.';
     return;
   }
-  const permission = Notification.permission === 'default' ? Notification.requestPermission() : Promise.resolve(Notification.permission);
-  action(async () => {
-    if (await permission !== 'granted') return '기기 알림 권한을 확인하세요.';
-    const registration = await readyPushWorker();
-    let token = credential();
-    if (!token) {
-      token = (await api('installations', 'POST', null, null)).token;
-      localStorage.setItem(roadPushCredential, token);
-    }
-    const existing = await registration.pushManager.getSubscription();
-    const key = Uint8Array.from(atob(config.vapidPublicKey.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
-    const previousKey = existing?.options?.applicationServerKey && new Uint8Array(existing.options.applicationServerKey);
-    const matches = !previousKey || (previousKey.length === key.length && key.every((byte, i) => byte === previousKey[i]));
-    if (!matches) await existing.unsubscribe();
-    const subscription = (matches && existing) || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-    const current = (await api('preferences')).preferences;
-    const duration = input.get('duration');
-    await api('preferences', 'PUT', { categories, duration: duration === 'continuous' ? null : Number(duration),
-      revision: prefs?.revision ?? current.revision, subscription: subscription.toJSON() });
-    return '감시 설정을 서버에 저장했습니다.';
+  if (target.id !== defaultAlertScope.id && !categories.includes('ice')) {
+    result.hidden = false;
+    result.textContent = '이 관할에서는 도로살얼음 알림을 선택해 주세요.';
+    return;
+  }
+  const duration = data.get('duration') === 'continuous' ? null : Number(data.get('duration'));
+  void action(async () => {
+    if (!saveRwisAlertSettings(target, true, null, { categories, duration })) return;
+    edited = categoriesEdited = false;
+    await requestRwisAlertPermission();
+    await syncRoadWebPush();
+    render({ fill: true });
+    if (roadWebPushStatus().failed) return '화면 알림 설정을 저장했습니다. ' + roadWebPushStatus().description;
+    return browserAlertPermission() === 'granted' ? '알림 설정을 저장했습니다.' : '기기 알림 권한을 허용해 주세요.';
   });
 });
 
-find('roadPushStop').addEventListener('click', () => action(pausePush));
-find('roadPushDelete').addEventListener('click', () => action(async () => {
-  if (credential()) await api('subscription?remove=1', 'DELETE');
-  const subscription = await readSubscription();
-  if (subscription) await subscription.unsubscribe();
-  localStorage.removeItem(roadPushCredential);
-  localStorage.removeItem(roadPushStatus);
-  for (const input of form.querySelectorAll('input[type="checkbox"]')) input.checked = input.name !== 'recovery';
-  form.elements.duration.value = '8';
-  return '이 기기 구독을 삭제했습니다.';
-}));
-find('roadPushTest').addEventListener('click', () => action(async () => {
-  const result = await api('test', 'POST');
-  if (result.state === 'accepted') return '푸시 서비스에 시험 알림이 접수됐습니다. 이 기기에서 실제 표시 여부를 확인하세요.';
-  if (result.state === 'result_unknown' || ['sending', 'pending'].includes(result.state)) {
-    return '푸시 서비스 접수 여부를 확인하지 못했습니다. 이 기기 알림 이력에서 다시 확인하세요.';
-  }
-  if (result.code === 'endpoint_gone') return '이 기기의 구독이 만료됐습니다. 삭제 후 다시 켜세요.';
-  return '시험 알림을 접수하지 못했습니다. 구독 상태를 확인하세요.';
+find('roadPushStop').addEventListener('click', () => action(async () => {
+  const current = readRwisAlertSettings();
+  saveRwisAlertSettings({ id: current.scopeId, name: current.scopeName || rwisAlertScope(current.scopeId, branches)?.name }, false);
+  edited = categoriesEdited = false;
+  await syncRoadWebPush();
+  render({ fill: true });
+  return roadWebPushStatus().failed ? '화면 알림을 껐습니다. ' + roadWebPushStatus().description : '알림을 껐습니다.';
 }));
 
-dialog.querySelector('details').addEventListener('toggle', async event => {
-  if (!event.currentTarget.open) return;
+find('roadPushTest').addEventListener('click', () => action(async () => {
+  const current = readRwisAlertSettings();
+  if (roadWebPushStatus().active) return testRoadWebPush();
+  const target = rwisAlertScope(current.scopeId, branches);
+  if (!target) throw new Error('UNKNOWN_SCOPE');
+  return (await testRwisAlertScope(target)) + ' · 이 기기의 시험 알림을 확인해 주세요.';
+}));
+
+find('roadPushDelete').addEventListener('click', () => {
+  if (!window.confirm('이 기기의 알림 구독과 설정을 삭제할까요?')) return;
+  void action(async () => {
+    await removeRoadWebPush();
+    edited = categoriesEdited = false;
+    render({ fill: true });
+    return '이 기기의 알림 구독을 삭제했습니다.';
+  });
+});
+
+historyPanel.addEventListener('toggle', async () => {
+  if (!historyPanel.open) return;
   try {
-    const { events } = await api('history');
-    const summary = { accepted: '푸시 서비스 접수', sending: '전송 중', pending: '전송 대기',
+    const events = await readRoadWebPushHistory();
+    const states = { accepted: '푸시 서비스 접수', sending: '전송 중', pending: '전송 대기',
       retry_wait: '재시도 대기', cancelled: '취소', expired: '만료', result_unknown: '접수 확인 불가', permanent_failure: '전송 실패' };
     find('pushHistory').replaceChildren(...events.map(item => {
       let label = '시험';
       if (item.kind === 'warning') label = `${item.notice.region} ${warningNoticeTitle(item.notice, item.detectedAt)}`;
       else if (item.kind !== 'test') {
-        const stage = item.kind === 'cleared' ? '해제' : item.kind === 'reduced' ? '주의로 완화' : labels[item.level];
+        const stage = item.kind === 'cleared' ? '해제' : item.kind === 'reduced' ? '주의로 완화' : item.level === 3 ? '위험' : '주의';
         label = `${sectionName.get(item.section)} ${stage}`;
       }
       return Object.assign(document.createElement('li'), {
-        textContent: `${pushClock.format(item.detectedAt)} KST · ${label} · ${summary[item.state] || item.state}`
+        textContent: `${clock.format(item.detectedAt)} KST · ${label} · ${states[item.state] || item.state}`,
       });
     }));
     if (!events.length) find('pushHistory').textContent = '전송 이력 없음';
-  } catch {
-    find('pushHistory').textContent = '전송 이력을 확인할 수 없습니다.';
-  }
+  } catch { find('pushHistory').textContent = '전송 이력을 확인할 수 없습니다.'; }
 });
+
+async function open() {
+  edited = categoriesEdited = false;
+  result.hidden = true;
+  if (!dialog.open) dialog.showModal();
+  render({ fill: true });
+  try {
+    branches = await loadRwisAlertBranches();
+    const priorSelection = picker.value;
+    const groups = new Map();
+    for (const branch of branches.filter(branch => branch.rwis_km > 0)) {
+      const id = 'hq-' + branch.headquartersId;
+      if (!groups.has(id)) {
+        const group = document.createElement('optgroup');
+        group.label = branch.headquarters;
+        group.append(new Option(branch.headquarters + ' 전체', id));
+        groups.set(id, group);
+      }
+      groups.get(id).append(new Option(branch.name, branch.id));
+    }
+    if (groups.size) picker.replaceChildren(...groups.values());
+    if (edited) picker.value = priorSelection;
+    render({ fill: !edited });
+  } catch {}
+  await refreshRoadWebPush();
+  render({ fill: !edited });
+}
 
 if (button) {
   document.body.append(dialog);
-  button.addEventListener('click', () => {
-    if (!dialog.open) dialog.showModal();
-    refresh({ fill: true });
-  });
-  window.addEventListener('storage', event => {
-    if (event.key === roadPushCredential) refresh();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !busy && (credential() || dialog.open)) refresh();
-  });
-  setInterval(() => {
-    if (!document.hidden && !busy && (credential() || dialog.open)) refresh();
-  }, 60000);
-  refresh();
+  button.addEventListener('click', open);
+  warningButton?.addEventListener('click', open);
+  watchRwisAlertSettings(() => render({ fill: !edited && dialog.open }));
+  watchRoadWebPush(() => render());
+  window.addEventListener('focus', () => render());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshRoadWebPush(); });
+  setInterval(() => { if (!document.hidden && (dialog.open || roadWebPushStatus().stored)) void refreshRoadWebPush(); }, 60000);
+  startRwisIceWatch();
+  if (button.hasAttribute('data-official-warnings')) {
+    startOfficialWarningNotices(null, { deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning') });
+  }
+  render();
+  void refreshRoadWebPush();
 }

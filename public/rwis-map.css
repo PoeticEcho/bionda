@@ -43,7 +43,11 @@ details[open] .hud-toggle { transform: rotate(135deg); }
 .hud-panel { max-height: min(49dvh, 460px); overflow: auto; overscroll-behavior: contain; background: var(--card-bg); border-top: 1px solid var(--border); padding: 12px 16px; }
 .watch-actions, .map-options { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 11px; }
 .watch-actions button { font-size: 13px; }
-#watch-status, #browser-status, #test-alert-status, .headquarters, #status { margin: 5px 0 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+#watch-status, #browser-status, #test-alert-status, #alert-target-note, .headquarters, #status { margin: 5px 0 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+#map-category-status, #map-alert-feedback { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.map-alert-categories { display: flex; flex-wrap: wrap; gap: 8px 12px; min-width: 0; margin: 4px 0 0; padding: 6px 9px 9px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.map-alert-categories label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.map-alert-categories input { margin: 0; accent-color: var(--accent); }
 #test-alert-status:empty { display: none; }
 .map-options { margin: 12px 0; font-size: 13px; }
 .map-options label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
@@ -98,6 +102,9 @@ button.span-item:hover { border-color: var(--accent); }
 .settings-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .settings-header h2 { font-size: 18px; margin: 0; }
 .settings-header button { min-height: 34px; }
+.settings-alert-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; padding: 9px 10px; margin-bottom: 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); font-size: 13px; }
+.settings-alert-summary strong { padding: 3px 7px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); }
+.settings-alert-summary strong[data-active="true"] { color: #c7ed94; border-color: #608066; }
 #map-settings details { border-top: 1px solid var(--border); }
 #map-settings summary { padding: 12px 0; cursor: pointer; font-weight: 750; }
 .settings-content { display: grid; gap: 8px; padding: 0 0 10px; }
