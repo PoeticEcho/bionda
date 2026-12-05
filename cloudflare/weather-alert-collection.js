@@ -4,6 +4,7 @@ import { ROAD_PUSH_POLICY } from './road-push-policy.js';
 export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
 const NOTICE_HISTORY_MS = 24 * 60 * MINUTE;
+const NOTICE_WINDOW_MS = 30 * MINUTE;
 const WARNING_NOTICE_SOURCE = 'official-warning-notices';
 const FSM_RECOVERY_OFFSETS = [20, 30, 45, 60];
 const FSM_RECOVERY_WINDOW = 120 * MINUTE;
@@ -33,7 +34,7 @@ function normalize(source, data) {
       const key = `${warning.regId}|${warning.kind}`;
       if (!rows[key] || rows[key].tmFc <= warning.tmFc) rows[key] = { ...warning, region: region.name };
     }
-    return { complete: true, rows };
+    return { complete: true, rows, timing: data.warningTiming };
   }
 
   if (source === 'fsm' || source === 'vir') {
@@ -307,7 +308,7 @@ export class AlertCollection {
     const token = crypto.randomUUID();
     this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
       WHERE source = ? AND slot = ?`, token, now + 55000, minute, source, row.slot);
-    head.recoveryAfter = (minute + 1) * MINUTE;
+    head.recoveryAfter = source === 'warnings' ? now + 5 * MINUTE : (minute + 1) * MINUTE;
     if (source === 'warnings') head.recoverRecent = !recent;
     this.saveHead(source, head);
     return { slot: row.slot, token, late: true, recovery: true };
@@ -432,6 +433,13 @@ export class AlertCollection {
       }
       if (!claim.recovery && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       const currentAttempt = !late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot);
+      if (source === 'warnings') {
+        const timing = (snapshot ? snapshot.timing : failure?.warningTiming) ?? null;
+        if (timing && (late || currentAttempt)) head[late ? 'backfillTiming' : 'currentTiming'] = timing;
+        if (claim.recovery && Number.isFinite(failure?.retryAt)) {
+          head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+        }
+      }
       if (currentAttempt) {
         const consecutiveFailures = head.consecutiveFailures || 0;
         Object.assign(head, {
@@ -502,7 +510,7 @@ export class AlertCollection {
       const previous = this.head(WARNING_NOTICE_SOURCE);
       if (previous.attemptMinute >= minute || previous.retryAt > now) return null;
       this.saveHead(WARNING_NOTICE_SOURCE, { ...previous, attemptMinute: minute, lastAttemptAt: now });
-      return { from: Math.max(now - NOTICE_HISTORY_MS, (previous.lastReceivedAt || 0) - 30 * MINUTE) };
+      return { from: now - NOTICE_WINDOW_MS };
     });
     if (!claim) return;
     let events;
@@ -518,20 +526,85 @@ export class AlertCollection {
       if (head.attemptMinute !== minute) return;
       if (failure) {
         this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'failed',
+          currentTiming: failure.warningTiming ?? null,
           retryAt: failure.retryAt || null, error: String(failure.message || '특보 통보자료 수신 오류').slice(0, 160) });
         return;
       }
-      for (const event of events) {
-        if (event.announcedAt < claim.from || event.announcedAt > receivedAt) continue;
-        const stored = this.sql.exec(`INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data)
-          VALUES (?, ?, ?, ?) RETURNING id`, event.key, event.announcedAt, receivedAt, JSON.stringify(event));
-        if ([...stored].length && this.roadPush && !isReplacedWarningNotice(event, events)) {
-          this.roadPush.observeWarning(event, receivedAt);
-        }
+      this.storeWarningNotices(events, claim.from, now + 1, receivedAt, true);
+      const previousEnd = head.coveredUntil ?? head.lastReceivedAt ?? now - NOTICE_HISTORY_MS;
+      if (previousEnd < claim.from) {
+        head.recoveryFrom = Math.min(head.recoveryFrom ?? previousEnd, previousEnd);
+        head.recoveryUntil = Math.max(head.recoveryUntil ?? claim.from, claim.from);
       }
       this.sql.exec('DELETE FROM warning_notices WHERE announced_at < ?', receivedAt - NOTICE_HISTORY_MS);
-      this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'complete', lastReceivedAt: receivedAt, retryAt: null, error: null });
+      this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'complete', lastReceivedAt: receivedAt,
+        coveredUntil: now, currentTiming: events.warningTiming ?? null, retryAt: null, error: null });
     });
+    if (!failure) await this.recoverWarningNotices(now, minute);
+  }
+
+  storeWarningNotices(events, from, until, receivedAt, live) {
+    const eligible = events.filter(event => event.announcedAt >= from && event.announcedAt < until);
+    for (const event of eligible) {
+      const stored = this.sql.exec(`INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data)
+        VALUES (?, ?, ?, ?) RETURNING id`, event.key, event.announcedAt, receivedAt, JSON.stringify(event));
+      if ([...stored].length && live && this.roadPush && !isReplacedWarningNotice(event, eligible)) {
+        this.roadPush.observeWarning(event, receivedAt);
+      }
+    }
+  }
+
+  async recoverWarningNotices(now, minute) {
+    const claim = this.storage.transactionSync(() => {
+      const head = this.head(WARNING_NOTICE_SOURCE);
+      if (head.attemptMinute !== minute || head.recoveryAfter > now || !Number.isFinite(head.recoveryFrom)) return null;
+      const end = head.recoveryUntil;
+      const start = Math.max(head.recoveryFrom, now - NOTICE_HISTORY_MS);
+      if (start >= end) {
+        this.saveHead(WARNING_NOTICE_SOURCE, { ...head, recoveryFrom: null, recoveryUntil: null });
+        return null;
+      }
+      this.saveHead(WARNING_NOTICE_SOURCE, { ...head, recoveryFrom: start, recoveryAfter: now + 5 * MINUTE });
+      return { from: Math.max(start, end - NOTICE_WINDOW_MS), until: end };
+    });
+    if (!claim) return;
+    let events;
+    let failure;
+    try {
+      events = await this.sources.officialWarnings(claim.from, claim.until, true);
+    } catch (error) {
+      failure = error;
+    }
+    const receivedAt = Date.now();
+    this.storage.transactionSync(() => {
+      const head = this.head(WARNING_NOTICE_SOURCE);
+      if (head.recoveryUntil !== claim.until || head.recoveryAfter !== now + 5 * MINUTE) return;
+      head.backfillTiming = (events?.warningTiming ?? failure?.warningTiming) ?? null;
+      if (failure) {
+        if (failure.retryAt > receivedAt) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
+        this.saveHead(WARNING_NOTICE_SOURCE, head);
+        return;
+      }
+      this.storeWarningNotices(events, claim.from, claim.until, receivedAt, false);
+      head.recoveryUntil = claim.from > head.recoveryFrom ? claim.from : null;
+      if (head.recoveryUntil === null) head.recoveryFrom = null;
+      this.saveHead(WARNING_NOTICE_SOURCE, head);
+    });
+  }
+
+  warningRecovery(now) {
+    const warnings = this.head('warnings');
+    const notices = this.head(WARNING_NOTICE_SOURCE);
+    const [{ oldest }] = this.sql.exec(`SELECT MIN(slot) AS oldest FROM alert_slots
+      WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status <> 'complete'`,
+      now - NOTICE_HISTORY_MS, currentSlot('warnings', now));
+    return {
+      oldestUnresolvedSlot: oldest ?? null,
+      oldestUnresolvedAgeMinutes: oldest == null ? null : Math.floor((now - oldest) / MINUTE),
+      noticeGap: notices.recoveryFrom == null ? null : { from: notices.recoveryFrom, until: notices.recoveryUntil },
+      current: warnings.currentTiming ?? null, backfill: warnings.backfillTiming ?? null,
+      noticeCurrent: notices.currentTiming ?? null, noticeBackfill: notices.backfillTiming ?? null
+    };
   }
 
   warningNoticeStatus() {
@@ -568,7 +641,7 @@ export class AlertCollection {
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
       const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
-      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningCoverage: 'current_list',
+      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningRecovery: this.warningRecovery(Date.now()), warningCoverage: 'current_list',
         warningNotices: this.warningNoticeStatus(),
         scheduler: this.head('scheduler').lastRunAt ?? null, sources, recentGaps, cursor: latest.id ?? 0 });
     }

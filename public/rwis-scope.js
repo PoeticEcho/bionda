@@ -96,7 +96,8 @@ export function summarizeAlertCollector(report, nowMs = Date.now()) {
     || overdue(notices.lastReceivedAt);
   const warningBacklogOnly = !currentIssue && report.warningHealth?.delayed === false && report.warningHealth.unresolved > 0;
   const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
-  return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth, warningNotices: notices, sources };
+  return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth,
+    ...(report.warningRecovery ? { warningRecovery: report.warningRecovery } : {}), warningNotices: notices, sources };
 }
 
 export function warningNoticeTitle(event, now = Date.now()) {
