@@ -74,6 +74,71 @@ def resolve_span(span, branch, counts, db):
     }
 
 
+def project_junction(points, latitude, longitude):
+    """Project an interchange recorded on a crossing route onto this route's mileposts."""
+    scale = 111.2 * math.cos(math.radians(latitude))
+    best = (float("inf"), None)
+    for (km, lat, lon), (next_km, next_lat, next_lon) in zip(points, points[1:]):
+        x, y = (lon - longitude) * scale, (lat - latitude) * 111.2
+        dx, dy = (next_lon - lon) * scale, (next_lat - lat) * 111.2
+        length_squared = dx * dx + dy * dy
+        fraction = max(0, min(1, -(x * dx + y * dy) / length_squared)) if length_squared else 0
+        squared_distance = (x + fraction * dx) ** 2 + (y + fraction * dy) ** 2
+        if squared_distance < best[0]:
+            best = (squared_distance, km + fraction * (next_km - km))
+    return best
+
+
+def branch_junctions(db, spans, sections):
+    names = defaultdict(set)
+    for _, road, name, _ in sections.values():
+        names[road].update(normalized(part) for part in name.split("-"))
+
+    junctions = {}
+    for span in spans:
+        if "route" not in span:
+            continue
+        route = span["route"]
+        low, high = sorted((span["fromKm"], span["toKm"]))
+        points = db.execute("SELECT mp, lat, lon FROM x_route_points WHERE route = ? ORDER BY mp", (route,)).fetchall()
+        endpoints = {normalized(span["from_ic"]): span["fromKm"], normalized(span["to_ic"]): span["toKm"]}
+        named = {name for name in names[span["road"]] | endpoints.keys() if name.endswith(("IC", "JC"))}
+
+        def add(name, km, approximate):
+            clipped = max(points[0][0], min(km, points[-1][0]))
+            record = [name, span["road"], route, round(km, 2), *position(points, clipped), approximate or clipped != km]
+            key = (route, name)
+            if key not in junctions or (junctions[key][-1] and not record[-1]):
+                junctions[key] = record
+
+        for name, km in db.execute("""
+            SELECT name, mp_km FROM x_facilities
+            WHERE route = ? AND category = 'IC/JC' AND mp_km BETWEEN ? AND ?
+            ORDER BY mp_km, name
+        """, (route, low - 0.75, high + 0.75)):
+            name = normalized(name)
+            if low <= km <= high or name in endpoints:
+                add(name, km, False)
+
+        clipped_points = [point for point in points if low - 0.11 <= point[0] <= high + 0.11]
+        for name in sorted(named):
+            if (route, name) in junctions:
+                continue
+            crossings = db.execute("""
+                SELECT lat, lon FROM x_facilities
+                WHERE category = 'IC/JC' AND name = ? AND lat IS NOT NULL AND lon IS NOT NULL
+            """, (name,))
+            distance_squared, km = min(
+                (project_junction(clipped_points, lat, lon) for lat, lon in crossings),
+                default=(float("inf"), None),
+            )
+            if km is not None and distance_squared <= 0.5 ** 2 and low - 0.05 <= km <= high + 0.05:
+                add(name, round(km, 1), True)
+            elif name in endpoints:
+                add(name, endpoints[name], True)
+    return list(junctions.values())
+
+
 def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
 
@@ -170,6 +235,7 @@ def export(db, output, revision):
                     facilities.add((kind, name or kind, km, round(lat, 5), round(lon, 5)))
         write_json(output / f"{branch_id}.json", {
             "spans": spans, "facilities": sorted(facilities),
+            "junctions": branch_junctions(db, spans, sections),
             "fallback": [{"road": road, "approx": approx, "lines": sorted(lines)}
                          for (road, approx), lines in sorted(fallback.items())],
         })
