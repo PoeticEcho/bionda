@@ -817,7 +817,7 @@ test('STEP 2 도로위험(012): null(정보 없음) vs 0(안전) 엄격 분리, 
     assert.ok(cc.includes('max-age=120') && cc.includes('s-maxage=210'), '5분 주기 API허브에 맞춘 단축 Edge 캐시');
     const rr = await res.json();
     assert.equal(Object.hasOwn(rr, 'mapLinks'), false);
-    const mapResponse = await worker.fetch(new Request('https://bionda.pages.dev/api/road-risk?roadNum=012&view=links'), env);
+    const mapResponse = await worker.fetch(new Request('https://bionda.pages.dev/api/rwis-map-risk'), env);
     assert.equal(mapResponse.status, 200);
     const map = await mapResponse.json();
     assert.equal(map.tmKst, rr.sources.frgTmKst);

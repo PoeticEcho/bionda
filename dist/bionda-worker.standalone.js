@@ -7988,11 +7988,11 @@ export default {
       }
     }
 
-    if (pathname === '/api/road-risk') {
+    if (pathname === '/api/road-risk' || pathname === '/api/rwis-map-risk') {
       if (!getRoadKey(env)) {
         return jsonResponse(request, env, 503, { code: 'ROAD_KEY_MISSING', error: '도로 위험기상정보 API 키가 설정되지 않았습니다.' });
       }
-      const linksView = requestUrl.searchParams.get('view') === 'links';
+      const linksView = pathname === '/api/rwis-map-risk';
       const roadNum = requestUrl.searchParams.get('roadNum') || '012';
       if (linksView && roadNum !== '012') return jsonResponse(request, env, 400, { error: '지도 ZIP 지원 노선: 012' });
       try {

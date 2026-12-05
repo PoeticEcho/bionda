@@ -231,7 +231,7 @@ async function refreshRisk() {
   if (!enabled && !(saved && supportsZip(watchedData))) return;
   try {
     if (!refreshing) {
-      refreshing = fetch('./api/road-risk?roadNum=012&view=links', { signal: AbortSignal.timeout(16000) })
+      refreshing = fetch('./api/rwis-map-risk', { signal: AbortSignal.timeout(16000) })
         .then(response => response.ok ? response.json() : null)
         .finally(() => { refreshing = null; });
     }
