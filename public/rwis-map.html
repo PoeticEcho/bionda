@@ -26,9 +26,9 @@
   <link rel="apple-touch-icon" href="./rwis-map-touch-icon.png" sizes="180x180">
   <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="./rwis-map.css?v=station-status">
+  <link rel="stylesheet" href="./rwis-map.css?v=test-alert">
   <script src="./vendor/leaflet/leaflet.js" defer></script>
-  <script src="./rwis-map.js?v=validated-snapshot" type="module"></script>
+  <script src="./rwis-map.js?v=test-alert" type="module"></script>
 </head>
 <body class="dark-mode">
   <header class="map-header">
@@ -117,8 +117,12 @@
     <details name="rwis-settings">
       <summary>알림 설정</summary>
       <div class="settings-content">
-        <div class="watch-actions"><button id="browser-alert" type="button" aria-describedby="browser-status" disabled>알림 켜기</button></div>
+        <div class="watch-actions">
+          <button id="browser-alert" type="button" aria-describedby="browser-status" disabled>알림 켜기</button>
+          <button id="test-alert" type="button" aria-describedby="browser-status test-alert-status" disabled>테스트 알림 보내기</button>
+        </div>
         <p id="browser-status" role="status"></p>
+        <p id="test-alert-status" role="status"></p>
       </div>
     </details>
     <details name="rwis-settings">
