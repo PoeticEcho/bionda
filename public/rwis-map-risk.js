@@ -1,5 +1,6 @@
 export const riskNames = ['정상', '관심', '주의', '위험'];
-export const riskColors = ['#267c61', '#bd8d00', '#d96711', '#b92622'];
+export const riskColors = ['#16171a', '#f4c434', '#ff8000', '#f52646'];
+export const unknownRiskColor = '#555960';
 const maximumAge = 45 * 60000;
 
 export function freshRisk(snapshot, now = Date.now()) {
@@ -29,13 +30,119 @@ export function readSections(network, branchIds, levels) {
 }
 
 export function riskChanges(previous, observed) {
-  const grades = { ...previous };
-  const raised = [];
+  const previousGrades = previous?.grades || {};
+  const grades = {};
+  let current = 0;
   for (const section of observed) {
-    if (section.grade === null) continue;
-    if (section.grade >= 2 && section.grade > (grades[section.id] ?? 0)) raised.push(section);
-    if (section.complete || section.grade >= (grades[section.id] ?? 0)) grades[section.id] = section.grade;
+    const held = previousGrades[section.id] ?? 0;
+    if (section.grade !== null) current = Math.max(current, section.grade);
+    if (section.grade === null) {
+      if (held >= 2) grades[section.id] = held;
+    } else {
+      grades[section.id] = section.complete ? section.grade : Math.max(held, section.grade);
+    }
   }
-  raised.sort((a, b) => b.grade - a.grade);
-  return { grades, raised };
+  const previousPeak = previous?.peak ?? Math.max(previous?.level ?? 0, ...Object.values(previousGrades));
+  const active = Object.values(grades).some(grade => grade >= 2);
+  // A branch stays in its episode until every previously active segment has a confirmed lower grade.
+  const peak = active ? Math.max(previousPeak, current) : 0;
+  const alert = current >= 2 && (previousPeak < 2 || (current === 3 && previousPeak < 3)) ? current : null;
+  return { grades, peak, alert };
+}
+
+export function mergeRiskLocations(sections) {
+  const groups = new Map();
+  for (const section of sections) {
+    const key = section.grade + '/' + section.road;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(section);
+  }
+  const ranges = [];
+  for (const group of groups.values()) {
+    const degree = new Map();
+    const links = group.map(section => section.name.split('-').map(name => name.trim()));
+    for (const ends of links) {
+      if (ends.length !== 2) continue;
+      for (const end of ends) degree.set(end, (degree.get(end) || 0) + 1);
+    }
+    const remaining = new Set(links.keys());
+    for (const index of remaining) {
+      remaining.delete(index);
+      const [first, last] = links[index];
+      let from = first;
+      let to = last;
+      let count = 1;
+      if (links[index].length === 2) {
+        for (const side of ['from', 'to']) {
+          let end = side === 'from' ? from : to;
+          while (degree.get(end) === 2) {
+            const next = [...remaining].find(candidate => links[candidate].length === 2 && links[candidate].includes(end));
+            if (next === undefined) break;
+            const other = links[next].find(name => name !== end);
+            if (!other || other === (side === 'from' ? to : from)) break;
+            remaining.delete(next);
+            count++;
+            end = other;
+          }
+          if (side === 'from') from = end;
+          else to = end;
+        }
+      }
+      const { road, name } = group[index];
+      ranges.push({ label: road + ' ' + (last ? from + '↔' + to : name), count });
+    }
+  }
+  return ranges;
+}
+
+const stationRoadAliases = {
+  무안광주선: '무안광주대구선', 광주대구선: '무안광주대구선',
+  서해안선: '서해안', 중부내륙선: '중부내륙',
+  통영대전선: '통영대전중부선', 중부선: '통영대전중부선',
+  당진영덕선: '서산영덕선', '새만금포항선(완주장수)': '새만금포항선',
+};
+
+function stationRoad(name) {
+  const normalized = String(name || '').replace(/[\s-]/g, '');
+  return stationRoadAliases[normalized] || normalized;
+}
+
+function nearPath(station, path) {
+  const limitKm = 0.75;
+  const lonScale = 111.2 * Math.cos(station.lat * Math.PI / 180);
+  for (let i = 1; i < path.length; i++) {
+    const [aLat, aLon] = path[i - 1];
+    const [bLat, bLon] = path[i];
+    if (station.lat < Math.min(aLat, bLat) - 0.007 || station.lat > Math.max(aLat, bLat) + 0.007 ||
+        station.lon < Math.min(aLon, bLon) - 0.009 || station.lon > Math.max(aLon, bLon) + 0.009) continue;
+    const y = (aLat - station.lat) * 111.2;
+    const x = (aLon - station.lon) * lonScale;
+    const dy = (bLat - aLat) * 111.2;
+    const dx = (bLon - aLon) * lonScale;
+    const fraction = dx || dy ? Math.max(0, Math.min(1, -(x * dx + y * dy) / (dx * dx + dy * dy))) : 0;
+    if ((x + fraction * dx) ** 2 + (y + fraction * dy) ** 2 <= limitKm ** 2) return true;
+  }
+  return false;
+}
+
+export function temperatureSummary(sections, stations, now = Date.now()) {
+  const pathsByRoad = new Map();
+  for (const section of sections) {
+    const road = stationRoad(section.road);
+    if (!pathsByRoad.has(road)) pathsByRoad.set(road, []);
+    pathsByRoad.get(road).push(...section.paths.flat());
+  }
+  const matched = new Set();
+  let roadMin = Infinity;
+  let airMin = Infinity;
+  for (const station of stations || []) {
+    const age = now - Date.parse(station.observedAt);
+    if (!(age >= 0 && age <= 10 * 60000)) continue;
+    const paths = pathsByRoad.get(stationRoad(station.road));
+    if (!paths?.some(path => nearPath(station, path))) continue;
+    if (Number.isFinite(station.roadTemp)) roadMin = Math.min(roadMin, station.roadTemp);
+    if (Number.isFinite(station.airTemp)) airMin = Math.min(airMin, station.airTemp);
+    if (Number.isFinite(station.roadTemp) || Number.isFinite(station.airTemp)) matched.add(station.id);
+  }
+  return { count: matched.size, roadMin: Number.isFinite(roadMin) ? roadMin : null, airMin: Number.isFinite(airMin) ? airMin : null };
 }
