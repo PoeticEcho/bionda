@@ -2176,7 +2176,11 @@ export default {
         return jsonResponse(request, env, 400, { error: '유효한 국내 위도·경도를 입력해 주세요.' });
       }
       try {
-        const obs = await getObservationForPlace(env, lat, lon, bypassNow);
+        const precipView = requestUrl.searchParams.get('view') === 'precipitation';
+        const grid = precipView ? latlonToGrid(lat, lon) : null;
+        const obs = grid
+          ? parseNcstValues(await fetchWithFallback(env, 'getUltraSrtNcst', grid, baseObservation(Date.now()), 60), grid)
+          : await getObservationForPlace(env, lat, lon, bypassNow);
         const res = jsonResponse(request, env, 200, obs, {
           'Cache-Control': bypassNow ? 'no-store' : 'public, max-age=60, s-maxage=90'
         });

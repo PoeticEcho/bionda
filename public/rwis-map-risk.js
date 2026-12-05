@@ -151,3 +151,16 @@ export function temperatureSummary(sections, stations, now = Date.now()) {
   }
   return { count: matched.size, roadMin: Number.isFinite(roadMin) ? roadMin : null, airMin: Number.isFinite(airMin) ? airMin : null };
 }
+
+
+export function strongestWarning(warnings) {
+  const levels = { 경보: 3, 주의보: 2, 예비특보: 1 };
+  const eligible = (warnings || []).filter(warning => levels[warning.level] &&
+    (warning.level === '예비특보' || warning.isFutureEffective === false));
+  eligible.sort((a, b) => levels[b.level] - levels[a.level] || (a.priorityScore ?? 99) - (b.priorityScore ?? 99));
+  const first = eligible[0];
+  if (!first) return null;
+  const names = [...new Set(eligible.filter(warning => warning.title === first.title)
+    .map(warning => warning.regKo).filter(Boolean))];
+  return { warning: first, names };
+}
