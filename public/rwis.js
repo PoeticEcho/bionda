@@ -48,6 +48,7 @@ import {
   parseKmaStampMs,
   advanceVisibilityAlerts,
   VISIBILITY_VALID_MS,
+  selectFsmDisplay,
   enrichZonesWithBionda,
   branchAlertItems,
   buildCompactBulletin,
@@ -402,7 +403,7 @@ function zoneSourcesLabel(zone) {
   const { liveLevel, analysisLevel } = zone.fsm;
   const collected = sharedReport?.zones[zone.suffix];
   const tm = getRwisCore()?.tm;
-  const fsmSlot = collected ? collected.slot : typeof tm === 'string' ? tm : tm?.FR;
+  const fsmSlot = currentFsmDisplay()?.slot ?? (collected ? collected.slot : typeof tm === 'string' ? tm : tm?.FR);
   const frgSlot = collected ? collected.frgSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst;
   const label = (level, slot) => Number.isFinite(level)
     ? `${LEVEL_NAME[level]}(${level}) ${formatKstHm(slot).slice(6) || '시각 미상'}` : '자료 없음';
@@ -443,18 +444,24 @@ function getRwisCore() {
   return null;
 }
 
-function getEnriched() {
+function currentFsmDisplay() {
+  return sharedReport ? selectFsmDisplay(getRwisCore(), sharedReport.fsmDisplay) : null;
+}
+
+function getEnriched({ forAlerts = false } = {}) {
   const core = getRwisCore();
   const rwisZones = core?.zones || [];
-  return enrichZonesWithBionda({
+  const fsmDisplay = forAlerts ? null : currentFsmDisplay();
+  return { ...enrichZonesWithBionda({
     rwisZones,
     roadStations: state.roadStations,
     roadObsTime: state.roadObsTm,
     roadRisk: state.roadRisk,
     shortTerm13: state.shortTerm13,
-    collectedZones: sharedReport?.zones,
+    collectedZones: fsmDisplay ? Object.fromEntries(Object.entries(fsmDisplay.zones).map(([id, zone]) =>
+      [id, { ...zone, frgLevel: sharedReport.zones[id]?.frgLevel }])) : sharedReport?.zones,
     collectedVisibility: sharedReport?.visibilityZones
-  });
+  }), fsmDisplay };
 }
 
 function showDetailedRwisMap(stage) {
@@ -469,10 +476,11 @@ function currentRwisLinks(enriched) {
   const tm = typeof core?.tm === 'string' && code === 'FR' ? core.tm : core?.tm?.[code];
   const slot = /^\d{12}$/.test(tm) ? parseTm12ToMs(tm) : Date.parse(tm);
   const age = Date.now() - slot;
-  const official = metric === 'vir' ? sharedReport?.visibilityZones : sharedReport?.zones;
+  const displayedFsm = metric === 'fsm' ? enriched.fsmDisplay : null;
+  const official = metric === 'vir' ? sharedReport?.visibilityZones : displayedFsm?.zones ?? sharedReport?.zones;
   const maxAge = (metric === 'vir' ? 35 : 25) * 60000;
   const records = new Map();
-  if (!Number.isFinite(age) || age < 0 || age > maxAge || sharedDelayed ||
+  if (!Number.isFinite(age) || age < 0 || age > maxAge || (sharedDelayed && !displayedFsm) ||
       core?.sources?.[code]?.status === 'held' || core?.sources?.[code]?.status === 'unavailable') return records;
 
   const byZone = new Map(enriched.zones.map(zone => [zone.suffix, zone]));
@@ -578,7 +586,7 @@ function renderCorridorMap(enriched) {
 
   const rwisCore = getRwisCore();
   const rwisTmObj = rwisCore?.tm;
-  const sharedFrSlot = sharedReport?.sources.fsm.lastReceivedSlot;
+  const sharedFrSlot = enriched.fsmDisplay?.slot ?? sharedReport?.sources.fsm.lastReceivedSlot;
   const frRaw = sharedReport
     ? (Number.isFinite(sharedFrSlot) ? new Date(sharedFrSlot).toISOString() : '')
     : typeof rwisTmObj === 'string' ? rwisTmObj
@@ -611,6 +619,7 @@ function renderCorridorMap(enriched) {
   const hasFrg = state.metric === 'fsm' && enriched.zones.some(z => z.fsm.mergedFrom);
   const usingFog = enriched.zones.some(zone => zone.vir.mergedFrom);
   const srcName = state.metric === 'vir' ? `기상청 RWIS VIR${usingFog ? ' · 결측 구간 012 FOG 참고' : ''}`
+    : enriched.fsmDisplay?.direct ? '기상청 RWIS FSM'
     : sharedReport ? '서버 수집 살얼음 경보'
     : hasFrg ? 'RWIS · 결측 구간 012 분석' : '기상청 RWIS FSM';
 
@@ -1111,7 +1120,7 @@ function renderZoneCards(enriched) {
     const lv = rawLv ?? 0;
     const isMissing = rawLv === null;
     const held = !isMissing && (isVir ? holdsVisibility(z)
-      : sharedReport ? sharedDelayed || sharedReport.zones[z.suffix]?.held
+      : sharedReport ? !enriched.fsmDisplay && (sharedDelayed || sharedReport.zones[z.suffix]?.held)
       : bucket.hasLive && getRwisCore()?.sources?.FR?.status === 'held');
     const fmtDirLv = v => (v === null || v === undefined ? '정보 없음' : LEVEL_NAME[v]);
     const badgeText = isMissing
@@ -1643,7 +1652,7 @@ function renderBulletin(enriched) {
   const { complete, entries, payload } = currentWarningsForBulletin();
   const tm = getRwisCore()?.tm;
   const sources = branchAlertItems(enriched.zones, {
-    fsmTime: typeof tm === 'string' ? tm : tm?.FR,
+    fsmTime: enriched.fsmDisplay?.slot ?? (typeof tm === 'string' ? tm : tm?.FR),
     frgTime: state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst
   });
   const iceZones = sources.map((item, index) => {
@@ -1656,8 +1665,8 @@ function renderBulletin(enriched) {
       && episode.fromLevel < item.iceLevel;
     return {
       level: item.iceLevel, name: zone.name,
-      reference: collected?.slot ?? parseKmaStampMs(item.referenceTime) ?? Date.parse(item.referenceTime || ''),
-      escalatedAt: confirmed
+      reference: enriched.fsmDisplay?.slot ?? collected?.slot ?? parseKmaStampMs(item.referenceTime) ?? Date.parse(item.referenceTime || ''),
+      escalatedAt: confirmed && (!enriched.fsmDisplay || collected?.slot === enriched.fsmDisplay.slot)
         ? (collected ? episode.escalatedAt : Date.parse(episode.escalatedAt.replace(' ', 'T') + ':00+09:00'))
         : null
     };
@@ -2177,7 +2186,7 @@ function updateVisibilityAlerts(zones) {
 function syncBranchIceAlertModal() {
   if (!iceAlertModal || branchAlertMode === 'checking') return;
   if (sharedReport) {
-    const { zones } = getEnriched();
+    const { zones } = getEnriched({ forAlerts: true });
     iceAlertModal.update({ items: sharedIceAlertItems(zones, sharedReport, sharedDelayed), roadStations: state.roadStations });
     return;
   }
@@ -2204,10 +2213,11 @@ function updateStampUI(isError = false) {
   const core = getRwisCore();
   const tm = core?.tm;
   const collected = sharedReport?.sources;
+  const display = currentFsmDisplay();
   const sources = [
     ['노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
-    ['살얼음 FSM', collected ? collected.fsm?.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR,
-      collected ? collected.fsm?.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held'],
+    ['살얼음 FSM', display?.slot ?? (collected ? collected.fsm?.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR),
+      !display && (collected ? collected.fsm?.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held')],
     ['가시거리 VIR', collected?.vir?.lastReceivedSlot ?? tm?.VR,
       collected?.vir ? collected.vir.stale : core?.tmFallback?.VR || core?.sources?.VR?.status === 'held'],
     ['012 FRG', collected ? collected.frg?.lastReceivedSlot : state.roadRisk?.sources?.frgTmKst || state.roadRisk?.tmKst,

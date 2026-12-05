@@ -9,6 +9,12 @@ export function freshRisk(snapshot, now = Date.now()) {
     Number.isFinite(stamp) && stamp <= now && now - stamp <= maximumAge;
 }
 
+export function acceptRiskSnapshot(next, previous, now = Date.now()) {
+  return freshRisk(next, now) && !Array.isArray(next.levels) &&
+    Object.values(next.levels).some(level => Number.isInteger(level) && level >= 0 && level <= 3) &&
+    (!previous || Date.parse(next.tmKst) >= Date.parse(previous.tmKst));
+}
+
 export function readSections(network, branchIds, levels) {
   const sections = [];
   for (const branchId of branchIds) {

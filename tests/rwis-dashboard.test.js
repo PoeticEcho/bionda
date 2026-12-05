@@ -1571,3 +1571,20 @@ test('6시간 표는 자정과 전체 지역의 공백 회차를 보존하고 �
   assert.equal(forecastPrecipitationText(rows[0].cells6[1]), '1~3cm');
   assert.equal(forecastPrecipitationText(rows[0].cells6[3]), '1mm 미만');
 });
+
+test('살얼음 표시 회차는 최신의 완전한 FR을 적용하고 동률이면 수집 자료를 유지한다', async () => {
+  const { RWIS_MASTER, selectFsmDisplay } = await import('../public/rwis-data.js');
+  const now = Date.parse('2026-12-05T18:20:00+09:00');
+  const direct = { tm: { FR: '202612051800' }, zones: RWIS_MASTER.zones.flatMap(({ suffix }) =>
+    ['E', 'S'].map(dir => ({ suffix, dir, fsm: { level: suffix === '220' ? 0 : 1, totalLinks: 1, knownLinks: 1 } }))) };
+  const collected = { slot: now - 25 * 60000, zones: Object.fromEntries(RWIS_MASTER.zones.map(({ suffix }) =>
+    [suffix, { E: 2, S: 2, level: 2 }])) };
+  const view = selectFsmDisplay(direct, collected, now);
+  assert.equal(view.slot, now - 20 * 60000);
+  assert.equal(view.zones['180'].level, 1);
+  assert.equal(view.zones['220'].level, 0);
+  const same = { ...collected, slot: view.slot };
+  assert.equal(selectFsmDisplay(direct, same, now), same);
+  assert.equal(selectFsmDisplay({ ...direct, zones: direct.zones.slice(1) }, collected, now), collected);
+  assert.equal(selectFsmDisplay({ ...direct, sources: { FR: { status: 'held' } } }, null, now), null);
+});

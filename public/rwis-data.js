@@ -447,6 +447,29 @@ function zoneCardObservation(suffix, stations, snapshotTime = '') {
 const completeVisibility = value => normalizeZoneGrade(value?.level) !== null &&
   (value.totalLinks == null || (value.totalLinks > 0 && value.knownLinks === value.totalLinks));
 
+export function selectFsmDisplay(core, collected, now = Date.now()) {
+  const recent = slot => Number.isFinite(slot) && slot <= now && now - slot <= 25 * 60000;
+  const valid = level => Number.isInteger(level) && level >= 0 && level <= 3;
+  const stored = recent(collected?.slot) && RWIS_MASTER.zones.every(({ suffix }) =>
+    valid(collected.zones?.[suffix]?.E) && valid(collected.zones?.[suffix]?.S)) ? collected : null;
+  const stamp = typeof core?.tm === 'string' ? core.tm : core?.tm?.FR;
+  const slot = parseKmaStampMs(stamp) ?? Date.parse(stamp);
+  if (!recent(slot) || (stored && stored.slot >= slot) || ['held', 'unavailable'].includes(core?.sources?.FR?.status)) {
+    return stored;
+  }
+  const directions = new Map((core.zones || []).filter(row => !row.fromRoadRiskFallback)
+    .map(row => [`${row.suffix}:${row.dir}`, row.fsm]));
+  const zones = {};
+  for (const { suffix } of RWIS_MASTER.zones) {
+    const east = directions.get(`${suffix}:E`);
+    const south = directions.get(`${suffix}:S`);
+    if (![east, south].every(row => valid(row?.level) && Number.isInteger(row.totalLinks) &&
+      row.totalLinks > 0 && row.totalLinks === row.knownLinks)) return stored;
+    zones[suffix] = { E: east.level, S: south.level, level: Math.max(east.level, south.level), source: 'FSM', slot };
+  }
+  return { slot, zones, direct: true };
+}
+
 export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadObsTime = '', roadRisk = null, shortTerm13 = null, collectedZones = null, collectedVisibility = null } = {}) {
   const stnById = new Map();
   for (const s of roadStations || []) {

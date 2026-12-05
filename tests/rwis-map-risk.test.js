@@ -60,3 +60,18 @@ test('알림은 현재 관할 특보 가운데 경보, 주의보, 예비특보 �
   assert.equal(strongestWarning(warnings.slice(0, 3)).warning.title, '대설주의보');
   assert.equal(strongestWarning(warnings.slice(0, 1)).warning.title, '대설 예비특보');
 });
+
+test('전국 위험정보는 빈 응답과 미래·역행·지연 회차를 현재로 채택하지 않는다', async () => {
+  const { acceptRiskSnapshot } = await import('../public/rwis-map-risk.js');
+  const now = Date.parse('2026-12-05T18:30:00+09:00');
+  const snapshot = (stamp, levels = { 123: 0, 124: 2 }) => ({ ok: true, tmKst: stamp, levels });
+  const previous = snapshot('2026-12-05T18:10:00+09:00');
+  assert.ok(acceptRiskSnapshot(snapshot('2026-12-05T09:15:00Z'), previous, now));
+  for (const value of [
+    snapshot('2026-12-05T18:31:00+09:00'),
+    snapshot('2026-12-05T18:09:00+09:00'),
+    snapshot('2026-12-05T17:44:00+09:00'),
+    snapshot('2026-12-05T18:20:00+09:00', {}),
+    snapshot('2026-12-05T18:20:00+09:00', { 123: null }),
+  ]) assert.equal(acceptRiskSnapshot(value, previous, now), false);
+});

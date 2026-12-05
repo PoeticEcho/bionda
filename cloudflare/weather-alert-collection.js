@@ -5,6 +5,8 @@ export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
 const NOTICE_HISTORY_MS = 24 * 60 * MINUTE;
 const WARNING_NOTICE_SOURCE = 'official-warning-notices';
+const FSM_RECOVERY_OFFSETS = [20, 30, 45, 60];
+const FSM_RECOVERY_WINDOW = 120 * MINUTE;
 const SCHEDULE = {
   warnings: { interval: 2, delay: 0 },
   fsm: { interval: 5, delay: 9, regularAttempts: 5, backfillAt: 14 },
@@ -329,9 +331,9 @@ export class AlertCollection {
         if (head.lastExpectedSlot != null && previous?.status !== 'complete') {
           this.history(source, head.lastExpectedSlot, now, 'gap', { reason: previous?.status || 'not_attempted' });
         }
-        if (source !== 'fsm' && head.lastExpectedSlot != null) {
-          // Materialize unattempted slots after a scheduler interruption (up to 48h per interruption).
-          const first = Math.max(head.lastExpectedSlot, slot - 2 * NOTICE_HISTORY_MS);
+        if (head.lastExpectedSlot != null) {
+          const window = source === 'fsm' ? FSM_RECOVERY_WINDOW : 2 * NOTICE_HISTORY_MS;
+          const first = Math.max(head.lastExpectedSlot, slot - window);
           this.sql.exec(`WITH RECURSIVE missing(tm) AS (SELECT ? UNION ALL SELECT tm + ? FROM missing WHERE tm + ? < ?)
             INSERT OR IGNORE INTO alert_slots(source, slot, attempts, status)
             SELECT ?, tm, 0, 'not_attempted' FROM missing`, first, step, step, slot, source);
@@ -367,8 +369,38 @@ export class AlertCollection {
     });
   }
 
+  claimFsmRecovery(now) {
+    return this.storage.transactionSync(() => {
+      const head = this.head('fsm');
+      if (head.retryAt > now || head.nextFsmRecovery > now) return null;
+      const minute = Math.floor(now / MINUTE);
+      const rows = [...this.sql.exec(`SELECT slot, attempt_minute FROM alert_slots
+        WHERE source = 'fsm' AND status <> 'complete' AND slot > ? AND slot <= ?
+        AND COALESCE(lease_until,0) <= ? ORDER BY slot`,
+        now - FSM_RECOVERY_WINDOW, now - FSM_RECOVERY_OFFSETS[0] * MINUTE, now)];
+      // A missed opportunity is superseded by the latest eligible offset, never replayed in a burst.
+      const eligible = rows.filter(row => {
+        const due = FSM_RECOVERY_OFFSETS.findLast(offset => row.slot + offset * MINUTE <= now);
+        return (row.attempt_minute ?? -1) < row.slot / MINUTE + due;
+      });
+      const row = head.recoverFsmOldest ? eligible[0] : eligible.at(-1);
+      if (!row) return null;
+      const token = crypto.randomUUID();
+      this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
+        WHERE source = 'fsm' AND slot = ?`, token, now + 55000, minute, row.slot);
+      head.nextFsmRecovery = now + 5 * MINUTE;
+      head.recoverFsmOldest = !head.recoverFsmOldest;
+      this.saveHead('fsm', head);
+      return { slot: row.slot, token, late: true };
+    });
+  }
+
   async collect(source, now) {
-    const claim = this.claim(source, now);
+    await this.collectClaim(source, now, this.claim(source, now));
+    if (source === 'fsm') await this.collectClaim(source, now, this.claimFsmRecovery(now));
+  }
+
+  async collectClaim(source, now, claim) {
     if (!claim) return;
     const { slot, token, late } = claim;
     let snapshot;
@@ -446,6 +478,21 @@ export class AlertCollection {
     const heads = Object.fromEntries(Object.keys(SCHEDULE).filter(source => source !== 'vir' || this.sources.vir)
       .map(source => [source, this.head(source)]));
     return alertDashboard(heads, now);
+  }
+
+  fsmDisplay(now) {
+    const [record] = this.sql.exec(`SELECT slot, data FROM alert_slots WHERE source = 'fsm'
+      AND slot BETWEEN ? AND ? AND status = 'complete' ORDER BY slot DESC LIMIT 1`, now - 25 * MINUTE, now);
+    if (!record) return null;
+    const { rows } = JSON.parse(record.data);
+    const zones = {};
+    for (const [zone] of ZONES) {
+      const E = rows[`${zone}:E`];
+      const S = rows[`${zone}:S`];
+      if (!E?.complete || !S?.complete || grade(E.level) === null || grade(S.level) === null) return null;
+      zones[zone] = { E: E.level, S: S.level, level: Math.max(E.level, S.level), source: 'FSM', slot: record.slot };
+    }
+    return { slot: record.slot, zones };
   }
 
   async collectWarningNotices(now) {
@@ -534,7 +581,8 @@ export class AlertCollection {
         ORDER BY id DESC LIMIT 100`, now - 24 * 60 * MINUTE)].map(row => ({ ...row, data: JSON.parse(row.data) }));
       const dashboard = this.dashboardHeads(now);
       this.roadPush?.attachEventIds(dashboard.zones);
-      const report = { ok: true, ...dashboard, ended, cursor: latest.id ?? 0 };
+      const fsmDisplay = this.fsmDisplay(now);
+      const report = { ok: true, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended, cursor: latest.id ?? 0 };
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       const etag = `"${version}"`;
