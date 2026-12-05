@@ -4640,8 +4640,16 @@ function summarizeAlertCollector(report, nowMs = Date.now()) {
     ...(report.warningRecovery ? { warningRecovery: report.warningRecovery } : {}), warningNotices: notices, sources };
 }
 
+function isWarningNoticeClear(event) {
+  return ['해제', '대치해제', '변경해제'].includes(event.action);
+}
+
+function warningNoticeTimeLabel(event) {
+  if (event.action === '해제' && event.level === '예비특보') return '취소';
+  return isWarningNoticeClear(event) ? '해제' : '발효';
+}
+
 function warningNoticeTitle(event, now = Date.now()) {
-  const isClear = ['해제', '대치해제', '변경해제'].includes(event.action);
   const pending = event.effectiveAt > now ? ' 예정' : '';
   if (event.action === '해제' && event.level === '예비특보') return `${event.kind} 예비특보 취소${pending}`;
   const warning = event.level === '예비특보' ? `${event.kind} 예비특보` : `${event.kind}${event.level}`;
@@ -4650,7 +4658,7 @@ function warningNoticeTitle(event, now = Date.now()) {
     const action = levels.indexOf(event.level) > levels.indexOf(event.previousLevel) ? '격상' : '하향';
     return `${warning} ${action}${pending}`;
   }
-  return `${warning} ${event.action}${isClear ? pending : ''}`;
+  return `${warning} ${event.action}${isWarningNoticeClear(event) ? pending : ''}`;
 }
 
 function isReplacedWarningNotice(event, notices) {
@@ -4867,7 +4875,7 @@ function roadPushPayload(event) {
     return {
       v: 1, id: event.id, kind: event.kind, at: event.slot, expiresAt: event.expiresAt,
       title: `[비온다] ${warningNoticeTitle(notice, event.detectedAt)}`,
-      body: `${notice.region} · ${effective.slice(5, 10)} ${effective.slice(11, 16)} KST 발효 기준`
+      body: `${notice.region} · ${warningNoticeTimeLabel(notice)} ${effective.slice(5, 10)} ${effective.slice(11, 16)} KST`
     };
   }
   const section = PUSH_SECTIONS.get(event.section);
