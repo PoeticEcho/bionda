@@ -904,7 +904,7 @@ async function showScope() {
   document.querySelector('#display-scope-note').hidden = Boolean(branch);
   document.querySelector('#headquarters').textContent = branch?.headquarters || '';
   document.querySelector('#branch-name').textContent = scope.name;
-  document.title = scope.name + ' RWIS 지도 | 비온다?';
+  document.title = `도공살얼음지도 · ${scope.name}`;
   statusText.textContent = branch ? '관할 구간을 불러오는 중입니다.' : '관할 지사 ' + scope.branchIds.length + '곳';
   detail = null;
   updateWatch();
