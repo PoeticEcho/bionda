@@ -1006,7 +1006,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
           (!force
             ? readEdgeCachedJson('/api/short-term-12?roster=13')
             : Promise.resolve(null)
-          ).then(hit => hit || fetchShortTerm12(env, { force, refreshShort: false, refreshUltra: force })),
+          ).then(hit => getForecastFreshness(hit, nowMs).status === 'fresh' ? hit
+            : fetchShortTerm12(env, { force, refreshShort: false, refreshUltra: force })),
           11500,
           '13개소 단기예보 조회 지연'
         )
@@ -1827,10 +1828,12 @@ export default {
       if (edgeHit) {
         try {
           const cached = withForecastFreshness(await edgeHit.json());
-          return jsonResponse(request, env, edgeHit.status, cached, {
-            'Cache-Control': edgeHit.headers.get('Cache-Control') || 'no-store',
-            'X-Bionda-Cache': 'HIT-FRESH'
-          });
+          if (cached.sources?.freshness?.status === 'fresh' && !cached.sources.freshness.servedFromLastGood) {
+            return jsonResponse(request, env, edgeHit.status, cached, {
+              'Cache-Control': edgeHit.headers.get('Cache-Control') || 'no-store',
+              'X-Bionda-Cache': 'HIT-FRESH'
+            });
+          }
         } catch { /* Re-fetch when the cached body is invalid. */ }
       }
     }
@@ -1997,7 +2000,8 @@ export default {
       }
 
       // Fresh 캐시 미적중 시: 직전 성공 공유 스냅샷(Last-Good)을 즉시 반환(<50ms)하고 백그라운드에서 KMA 최신화
-      const hasFreshMem = !bypassEdge && Boolean(getCached(shortTerm12FreshCacheKey(Date.now())));
+      const freshMem = !bypassEdge && getCached(shortTerm12FreshCacheKey(Date.now()));
+      const hasFreshMem = Boolean(freshMem && getForecastFreshness(freshMem).status === 'fresh' && !freshMem.sources?.servedFromLastGood);
       if (!bypassEdge && !hasFreshMem && !isArchivalBot) {
         let lastGood = getCached('short12-global-last-good');
         if (!lastGood) {
@@ -2023,9 +2027,7 @@ export default {
                     'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
                   }));
                 }
-              } catch {} finally {
-                workerHourlyRevalidateUntil = 0;
-              }
+              } catch { /* Keep the retry interval when the source is still delayed. */ }
             })());
           }
           return jsonResponse(request, env, 200, aligned, {

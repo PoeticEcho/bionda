@@ -1,6 +1,6 @@
 import { alignBoundForecast } from '../../lib/bound-forecast.mjs';
 import { servePagesCctv } from '../../lib/cctv-pages.mjs';
-import { getServiceKey } from '../../lib/bionda-core.js';
+import { getServiceKey, withForecastFreshness } from '../../lib/bionda-core.js';
 import { completeBoundHourlyResponse, servePagesShortTerm12 } from '../../lib/hourly-roster.mjs';
 import worker from '../../cloudflare/worker.js';
 import { CARTO_TILE_PATH, getCartoKey, serveCartoTile } from '../../lib/carto-tiles.mjs';
@@ -22,6 +22,22 @@ export async function onRequest(context) {
   }
   const method = String(context.request?.method || 'GET').toUpperCase();
   if ((method === 'GET' || method === 'HEAD') && typeof context.next === 'function') {
+    if (url.pathname === '/api/short-term-12.json') {
+      const headers = new Headers(context.request.headers);
+      for (const name of ['If-None-Match', 'If-Modified-Since', 'Range', 'If-Range']) headers.delete(name);
+      const asset = await context.next(new Request(url, { method: 'GET', headers }));
+      if (!asset.ok) return method === 'HEAD' ? new Response(null, asset) : asset;
+      try {
+        const body = withForecastFreshness(await asset.clone().json());
+        const responseHeaders = new Headers(asset.headers);
+        for (const name of ['content-length', 'content-encoding', 'etag', 'last-modified']) responseHeaders.delete(name);
+        responseHeaders.set('Content-Type', 'application/json; charset=utf-8');
+        responseHeaders.set('Cache-Control', 'no-store');
+        return new Response(method === 'HEAD' ? null : JSON.stringify(body), { headers: responseHeaders });
+      } catch {
+        return method === 'HEAD' ? new Response(null, asset) : asset;
+      }
+    }
     if (/\.(?:json|png|jpe?g|webp|svg|txt)$/i.test(url.pathname)) return context.next();
   }
   if (method === 'GET' && url.pathname === '/api/cctv') {
@@ -36,11 +52,19 @@ export async function onRequest(context) {
     const bundle = url.pathname === '/api/overview-bundle';
     if (method === 'GET' && (comparison || bundle || url.pathname === '/api/forecast')) {
       async function loadComparison(request) {
+        const params = new URL(request.url).searchParams;
+        const explicitRefresh = ['force', 'hard', 'refresh', 'refreshShort', 'refreshUltra'].some(key => params.get(key) === '1');
+        let bound;
+        if (comparison && !explicitRefresh) {
+          bound = await service.fetch(request).catch(() => null);
+          if (bound?.ok) return completeBoundHourlyResponse(bound, request, service);
+          if (!getServiceKey(context.env) && bound) return bound;
+        }
         if (getServiceKey(context.env)) {
           const local = await worker.fetch(request, context.env, context);
           if (local.ok) return completeBoundHourlyResponse(local, request, service);
         }
-        return completeBoundHourlyResponse(await service.fetch(request), request, service);
+        return completeBoundHourlyResponse(bound ?? await service.fetch(request), request, service);
       }
       if (comparison) return servePagesShortTerm12(context, loadComparison);
       if (getServiceKey(context.env) && (!bundle || context.env.KMA_ROAD_KEY)) {

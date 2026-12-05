@@ -1009,6 +1009,11 @@ async function serve(req, res, pathname) {
   if (!file.startsWith(PUBLIC + path.sep)) return sendJson(res, 403, { error: '접근할 수 없습니다.' });
   try {
     const data = await fs.readFile(file);
+    if (safe === '/api/short-term-12.json') {
+      const body = withForecastFreshness(JSON.parse(data));
+      res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' });
+      return res.end(req.method === 'HEAD' ? undefined : JSON.stringify(body));
+    }
     res.writeHead(200, {
       'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
       'Cache-Control': safe === '/index.html' || safe === '/hourly.html' || safe === '/rwis.html' || safe === '/rwis-map.html' ? 'no-cache' : 'public, max-age=300'
