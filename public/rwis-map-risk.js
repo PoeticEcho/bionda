@@ -125,21 +125,26 @@ function nearPath(station, path) {
   return false;
 }
 
-export function temperatureSummary(sections, stations, now = Date.now()) {
+export function scopedObservations(stations, sections, now = Date.now()) {
   const pathsByRoad = new Map();
-  for (const section of sections) {
+  for (const section of sections || []) {
     const road = stationRoad(section.road);
     if (!pathsByRoad.has(road)) pathsByRoad.set(road, []);
     pathsByRoad.get(road).push(...section.paths.flat());
   }
+  return (stations || []).filter(station => {
+    const age = now - Date.parse(station.observedAt);
+    if (!(age >= 0 && age <= 10 * 60000)) return false;
+    if (!sections) return true;
+    return pathsByRoad.get(stationRoad(station.road))?.some(path => nearPath(station, path));
+  });
+}
+
+export function temperatureSummary(sections, stations, now = Date.now()) {
   const matched = new Set();
   let roadMin = Infinity;
   let airMin = Infinity;
-  for (const station of stations || []) {
-    const age = now - Date.parse(station.observedAt);
-    if (!(age >= 0 && age <= 10 * 60000)) continue;
-    const paths = pathsByRoad.get(stationRoad(station.road));
-    if (!paths?.some(path => nearPath(station, path))) continue;
+  for (const station of scopedObservations(stations, sections, now)) {
     if (Number.isFinite(station.roadTemp)) roadMin = Math.min(roadMin, station.roadTemp);
     if (Number.isFinite(station.airTemp)) airMin = Math.min(airMin, station.airTemp);
     if (Number.isFinite(station.roadTemp) || Number.isFinite(station.airTemp)) matched.add(station.id);

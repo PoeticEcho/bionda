@@ -29,7 +29,7 @@ function overlaps(a, b) {
   return a[0] < b[2] && a[1] < b[3] && a[2] > b[0] && a[3] > b[1];
 }
 
-export function placeRoadLabel(point, width, height, viewport, roadSegments, occupied) {
+export function placeRoadLabel(point, width, height, viewport, roadOverlaps, occupied) {
   if (point.x < 0 || point.x > viewport.x || point.y < 0 || point.y > viewport.y) return null;
 
   // Try space above and below the anchor before shifting sideways or farther away.
@@ -43,11 +43,35 @@ export function placeRoadLabel(point, width, height, viewport, roadSegments, occ
         const space = expands(box, labelGap);
         if (occupied.some(other => overlaps(space, other))) continue;
         const clearance = expands(box, roadClearance);
-        if (roadSegments.some(segment => crossesBox(segment, clearance))) continue;
+        if (roadOverlaps(clearance)) continue;
         occupied.push(box);
         return box;
       }
     }
   }
   return null;
+}
+
+
+// Only inspect the rendered road pieces near each label, even in the national view.
+export function roadLabelCollisions(segments, viewport) {
+  const cellSize = 48;
+  const columns = Math.ceil(viewport.x / cellSize);
+  const rows = Math.ceil(viewport.y / cellSize);
+  const cells = Array.from({ length: columns * rows }, () => []);
+  function visitCells(left, top, right, bottom, visit) {
+    for (let y = Math.max(0, Math.floor(top / cellSize)); y <= Math.min(rows - 1, Math.floor(bottom / cellSize)); y++) {
+      for (let x = Math.max(0, Math.floor(left / cellSize)); x <= Math.min(columns - 1, Math.floor(right / cellSize)); x++) {
+        if (visit(cells[y * columns + x])) return true;
+      }
+    }
+    return false;
+  }
+  for (const segment of segments) {
+    const [x1, y1, x2, y2] = segment;
+    visitCells(Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2), cell => {
+      cell.push(segment);
+    });
+  }
+  return box => visitCells(...box, cell => cell.some(segment => crossesBox(segment, box)));
 }

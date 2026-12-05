@@ -2712,9 +2712,9 @@ async function serveCartoTile(request, env, ctx) {
     return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
   }
   const url = new URL(request.url);
-  const match = /^(0|[1-9]\d?)\/(0|[1-9]\d{0,5})\/(0|[1-9]\d{0,5})$/.exec(url.pathname.slice(CARTO_TILE_PATH.length));
+  const match = /^(?:(color)\/)?(0|[1-9]\d?)\/(0|[1-9]\d{0,5})\/(0|[1-9]\d{0,5})$/.exec(url.pathname.slice(CARTO_TILE_PATH.length));
   if (!url.pathname.startsWith(CARTO_TILE_PATH) || !match) return cartoError(404, 'TILE_NOT_FOUND');
-  const [z, x, y] = match.slice(1).map(Number);
+  const [z, x, y] = match.slice(2).map(Number);
   if (z > 19 || x >= 2 ** z || y >= 2 ** z) return cartoError(404, 'TILE_NOT_FOUND');
   const key = getCartoKey(env);
   if (!key) return cartoError(503, 'CARTO_KEY_MISSING');
@@ -2727,7 +2727,8 @@ async function serveCartoTile(request, env, ctx) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const tileUrl = new URL(`https://basemaps.cartocdn.com/light_all/${z}/${x}/${y}.png`);
+    const style = match[1] === 'color' ? 'rastertiles/voyager' : 'light_all';
+    const tileUrl = new URL(`https://basemaps.cartocdn.com/${style}/${z}/${x}/${y}.png`);
     tileUrl.searchParams.set('key', key);
     const upstream = await fetch(tileUrl.toString(), {
       headers: { Accept: 'image/png', Referer: url.origin + '/' },
@@ -4450,15 +4451,15 @@ async function handleNationwideRisk(env) {
   }
 }
 
-function stationTemperature(raw) {
+function stationValue(raw, min, max) {
   if (raw == null || String(raw).trim() === '') return null;
   const value = Number(raw);
-  return Number.isFinite(value) && value >= -70 && value <= 90 ? value : null;
+  return Number.isFinite(value) && value >= min && value <= max ? value : null;
 }
 
 async function handleNationwideObservations(env) {
   try {
-    const { data } = await withCache('rwis:nationwide:observations:v1', 60, false, async () => {
+    const { data } = await withCache('rwis:nationwide:observations:v2', 60, false, async () => {
       const result = await postForm(
         `${rwisBase(env)}/ops/gis/getRoadTxtDataList.do`,
         { condition: '', keyword: '', excludeNamhae: 'false' },
@@ -4471,13 +4472,17 @@ async function handleNationwideObservations(env) {
       const stations = result.data.flatMap(row => {
         const [lat, lon] = [Number(row.lat), Number(row.lon)];
         const time = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(row.tm);
-        const roadTemp = stationTemperature(row.tr1);
-        const airTemp = stationTemperature(row.ta);
+        const roadTemp = stationValue(row.tr1, -70, 90);
+        const airTemp = stationValue(row.ta, -70, 70);
+        const humidity = stationValue(row.hm, 0, 100);
         if (!(lat >= 32 && lat <= 40 && lon >= 124 && lon <= 132) ||
-            !row.roadNm || !row.stnId || !time || (roadTemp === null && airTemp === null)) return [];
+            !row.roadNm || !row.stnId || !time || (roadTemp === null && airTemp === null && humidity === null)) return [];
         const [, year, month, day, hour, minute] = time;
         const observedAt = `${year}-${month}-${day}T${hour}:${minute}:00+09:00`;
-        return [{ id: String(row.stnId), road: row.roadNm, lat, lon, observedAt, roadTemp, airTemp }];
+        return [{
+          id: String(row.stnId), name: row.stnKo || String(row.stnId), road: row.roadNm,
+          lat, lon, observedAt, roadTemp, airTemp, humidity,
+        }];
       });
       return { ok: true, stations };
     });
