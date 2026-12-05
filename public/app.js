@@ -1,7 +1,7 @@
-import './road-push-ui.js?v=shared-web-alerts';
+import './road-push-ui.js?v=warning-details';
 import { canReceiveRwisAlert, defaultAlertScope, hasRwisAlertPreference } from './rwis-browser-alerts.js';
 import { sharedAlertTimes, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
-import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=shared-web-alerts';
+import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=warning-details';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
 import { matchWatchedWarningZone } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
@@ -2971,10 +2971,10 @@ startOfficialWarningNotices(null, {
   deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning'),
   onStatus: ready => { officialWarningFeedReady = ready; },
   onNotice: events => {
-    const latest = events[0];
-    const cleared = events.every(event => ['해제', '변경해제'].includes(event.action) && event.effectiveAt <= Date.now());
-    const count = events.length > 1 ? ` 외 ${events.length - 1}건` : '';
-    showAlertToast(null, '기상청 특보 통보', `${latest.region} ${warningNoticeTitle(latest)}${count}`, cleared);
+    const now = Date.now();
+    const cleared = events.every(event => ['해제', '변경해제'].includes(event.action) && event.effectiveAt <= now);
+    const message = events.map(event => `${event.region} ${warningNoticeTitle(event, now)}`).join(' / ');
+    showAlertToast(null, '기상청 특보 통보', message, cleared);
     playAlertTone(cleared ? 'clear' : 'warning', { repeat: true });
   }
 });
