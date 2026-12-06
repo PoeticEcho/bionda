@@ -1,10 +1,12 @@
 {
-  "checkedAt": "2026-12-05T18:57:07.338Z",
+  "checkedAt": "2026-12-06T01:13:21.691Z",
   "night": "2026-12-05",
   "received": {
-    "areas": 13,
+    "areas": 12,
     "stations": 20
   },
-  "errors": [],
+  "errors": [
+    "sudong · HTTP 502"
+  ],
   "delayed": []
 }
