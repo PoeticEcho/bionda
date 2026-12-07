@@ -1258,6 +1258,8 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
   let upstreamAwsCalls = 0;
   let returnEmpty = false;
   let returnUnavailable = false;
+  let awsNow = Date.parse('2026-12-01T17:11:20+09:00');
+  t.mock.method(Date, 'now', () => awsNow);
 
   globalThis.caches = {
     default: {
@@ -1325,8 +1327,7 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
     assert.equal(forced.status, 502, '원천 점검은 직전 관측으로 대체하지 않음');
     assert.equal((await forced.json()).code, 'UPSTREAM_HTTP_ERROR');
 
-    const later = Date.now() + 15 * 60000;
-    t.mock.method(Date, 'now', () => later);
+    awsNow += 15 * 60000;
     const expired = await worker.fetch(request(), env, {});
     assert.equal(expired.status, 502, '15분 이상 지난 관측은 현재값으로 반환하지 않음');
   } finally {
