@@ -1529,13 +1529,7 @@ function renderSidePanel(enriched) {
           ? '<span class="rwis-stn-fault" title="수신한 관측 자료의 노면·기온 결측">⚠ 결측</span>'
           : esc(s.surfaceState && s.surfaceState !== '관측중' ? s.surfaceState : '—');
         const trHtml = tr !== null ? `${tr.toFixed(1)}°C` : '결측';
-        const taHtml = ta !== null
-          ? `${ta.toFixed(1)}°C`
-          : isStnFault
-            ? '결측'
-            : isBridgeOnly
-              ? '<span style="color:#6d8dad;font-size:11px;" title="교량 결빙전용 관측소(대기온도 센서 미설치)">교량</span>'
-              : '결측';
+        const taHtml = ta !== null ? `${ta.toFixed(1)}°C` : (isBridgeOnly ? '—' : '결측');
         return `
           <tr>
             <td>${esc(s.name)} <span style="color:#7da0c4;font-size:11.5px;">${kmTxt}</span>${typeBadge}</td>
