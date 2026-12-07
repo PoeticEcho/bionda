@@ -774,3 +774,100 @@ test('통보문 장애는 현재 30분을 먼저 복구하고 과거 구간은 5
   assert.deepEqual(deliveries, ['recent']);
   assert.equal(data.status, 'complete');
 });
+
+test('조건부 대시보드와 특보 통보를 재조회해도 SQL을 반복하지 않고 24시간 만료와 신규 이력을 반영한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const minute = 60000;
+  const day = 24 * 60 * minute;
+  let now = Date.parse('2026-12-07T09:00:00+09:00') + 1000;
+  t.mock.method(Date, 'now', () => now);
+  const ctx = sqliteContext();
+  const collector = new AlertCollection(ctx, {});
+  const recordedAt = now - day + 1000;
+  collector.history('warnings', recordedAt, recordedAt, 'no_longer_listed', {});
+  collector.storeWarningNotices([{ key: 'notice-1', announcedAt: recordedAt }], recordedAt, recordedAt + 1, recordedAt, false);
+  const get = (path, headers) => collector.fetch(new Request('https://collector.local/' + path, { headers }));
+  const sql = t.mock.method(ctx.storage.sql, 'exec');
+  const initial = await get('dashboard');
+  let etag = initial.headers.get('ETag');
+  assert.equal((await initial.json()).ended.length, 1);
+  assert.equal((await (await get('warning-notices')).json()).events.length, 1);
+  const firstReads = sql.mock.callCount();
+  assert.equal((await get('dashboard', { 'If-None-Match': etag })).status, 304);
+  assert.equal((await (await get('warning-notices')).json()).events.length, 1);
+  assert.equal(sql.mock.callCount(), firstReads);
+
+  collector.history('warnings', now, now, 'attempt', {});
+  const changed = await get('dashboard', { 'If-None-Match': etag });
+  assert.equal(changed.status, 200);
+  assert.equal((await changed.json()).ended.length, 1);
+  assert.equal(sql.mock.calls.filter(call => call.arguments[0].includes('INDEXED BY alert_history_ended')).length, 1);
+  etag = changed.headers.get('ETag');
+
+  now += 1000;
+  assert.equal((await get('dashboard', { 'If-None-Match': etag })).status, 304);
+  now += 1;
+  const expired = await get('dashboard', { 'If-None-Match': etag });
+  assert.equal(expired.status, 200);
+  assert.equal((await expired.json()).ended.length, 0);
+  assert.deepEqual((await (await get('warning-notices')).json()).events, []);
+
+  collector.history('warnings', now, now, 'no_longer_listed', {});
+  collector.storeWarningNotices([{ key: 'notice-2', announcedAt: now }], now, now + 1, now, false);
+  assert.equal((await (await get('dashboard')).json()).ended.length, 1);
+  assert.deepEqual((await (await get('warning-notices')).json()).events.map(event => event.key), ['notice-2']);
+});
+
+test('특보 24시간 완료 건수에 늦은 백필과 창 양쪽의 경계를 정확히 반영한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const step = 120000;
+  const day = 720 * step;
+  let now = Date.parse('2026-12-07T09:00:00+09:00');
+  t.mock.method(Date, 'now', () => now);
+  const ctx = sqliteContext();
+  const collector = new AlertCollection(ctx, { warnings: async () => [] });
+  const first = now - day;
+  const slots = ctx.storage.sql;
+  collector.saveHead('warnings', { active: {}, firstExpectedSlot: first, lastCompleteSlot: now });
+  for (const slot of [first, now - step, now]) {
+    slots.exec("INSERT INTO alert_slots (source, slot, attempts, status) VALUES ('warnings', ?, 1, 'complete')", slot);
+  }
+  const recovered = now - 2 * step;
+  slots.exec("INSERT INTO alert_slots (source, slot, attempts, status, token) VALUES ('warnings', ?, 1, 'partial', 'audit')", recovered);
+  const sql = t.mock.method(slots, 'exec');
+  const counts = () => sql.mock.calls.filter(call => call.arguments[0].includes('COUNT(*)')).length;
+  assert.equal(collector.warningHealth(now).unresolved, 718);
+  assert.equal(collector.warningHealth(now).unresolved, 718);
+  assert.equal(counts(), 1);
+  await collector.collectClaim('warnings', now, { slot: recovered, token: 'audit', late: true, recovery: true });
+  assert.equal(collector.warningHealth(now).unresolved, 717);
+  assert.equal(counts(), 1);
+  now += step;
+  assert.equal(collector.warningHealth(now).unresolved, 717);
+  assert.equal(counts(), 3);
+  now -= step;
+  assert.equal(collector.warningHealth(now).unresolved, 717);
+  assert.equal(counts(), 4, '시계가 역행하면 DB에서 창을 다시 계산한다');
+});
+
+test('푸시 기준 이벤트가 바뀌면 같은 시각에도 대시보드 ETag가 갱신된다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const now = Date.parse('2026-12-07T09:00:00+09:00') + 1000;
+  t.mock.method(Date, 'now', () => now);
+  const collector = new AlertCollection(sqliteContext(), {});
+  t.mock.method(collector, 'dashboardHeads', () => ({ zones: { '160': { level: 2 } } }));
+  collector.roadPush = { baselineRevision: 1, attachEventIds(zones) {
+    zones['160'].eventId = `event-${this.baselineRevision}`;
+  } };
+  const get = etag => collector.fetch(new Request('https://collector.local/dashboard', {
+    headers: etag ? { 'If-None-Match': etag } : {}
+  }));
+  const first = await get();
+  const etag = first.headers.get('ETag');
+  assert.equal((await first.json()).zones['160'].eventId, 'event-1');
+  assert.equal((await get(etag)).status, 304);
+  collector.roadPush.baselineRevision++;
+  const updated = await get(etag);
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).zones['160'].eventId, 'event-2');
+});

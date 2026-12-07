@@ -4936,6 +4936,7 @@ class RoadPushStore {
     this.env = env;
     this.getZones = getZones;
     this.transmit = transmit;
+    this.baselineRevision = 0;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS road_push_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS road_push_installations (
@@ -4958,6 +4959,7 @@ class RoadPushStore {
         lease TEXT, lease_until INTEGER, code TEXT, PRIMARY KEY(credential, event)
       );
       CREATE INDEX IF NOT EXISTS road_push_due ON road_push_deliveries(next_at) WHERE state IN ('pending','retry_wait');
+      CREATE INDEX IF NOT EXISTS road_push_sending_lease ON road_push_deliveries(lease_until) WHERE state = 'sending';
       CREATE INDEX IF NOT EXISTS road_push_delivery_event ON road_push_deliveries(event);
       CREATE TABLE IF NOT EXISTS road_push_limits (bucket TEXT PRIMARY KEY, resets_at INTEGER NOT NULL, count INTEGER NOT NULL);
     `);
@@ -4976,6 +4978,7 @@ class RoadPushStore {
     if (this.row("SELECT value FROM road_push_meta WHERE key = 'mode'")?.value === mark) return;
     this.sql.exec("INSERT INTO road_push_meta VALUES ('mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", mark);
     this.sql.exec('DELETE FROM road_push_baseline');
+    this.baselineRevision++;
     this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'mode_change'
       WHERE state IN ('pending','retry_wait')`, now);
   }
@@ -4992,6 +4995,7 @@ class RoadPushStore {
       if (!result) continue;
       this.sql.exec(`INSERT INTO road_push_baseline VALUES (?, ?) ON CONFLICT(section) DO UPDATE SET data = excluded.data`,
         section, JSON.stringify(result.state));
+      this.baselineRevision++;
       const event = result.event;
       if (!event) continue;
       this.recordEvent(event);
@@ -5286,7 +5290,7 @@ class RoadPushStore {
   async tick(now) {
     this.storage.transactionSync(() => {
       this.observe(now, this.mode === 'off' ? {} : this.getZones(now));
-      this.sql.exec(`UPDATE road_push_deliveries SET state = 'result_unknown', code = 'interrupted',
+      this.sql.exec(`UPDATE road_push_deliveries INDEXED BY road_push_sending_lease SET state = 'result_unknown', code = 'interrupted',
         checked_at = ?, lease = NULL, lease_until = NULL WHERE state = 'sending' AND lease_until <= ?`, now, now);
       this.sql.exec(`UPDATE road_push_deliveries SET state = 'expired', code = 'ttl', checked_at = ?
         WHERE state IN ('pending','retry_wait') AND EXISTS
@@ -5364,6 +5368,11 @@ const SCHEDULE = {
   frg: { interval: 5, delay: 3, backfillAt: 16 }
 };
 const ZONES = Object.entries(ZONE_INTEGRATION_MAP);
+
+function nextMinuteChange(now) {
+  // Some freshness comparisons are inclusive at the minute boundary.
+  return now % MINUTE === 0 ? now + 1 : (Math.floor(now / MINUTE) + 1) * MINUTE;
+}
 
 function currentSlot(source, now) {
   const { interval, delay } = SCHEDULE[source];
@@ -5557,6 +5566,8 @@ class AlertCollection {
         data TEXT, error TEXT, PRIMARY KEY (source, slot)
       );
       CREATE INDEX IF NOT EXISTS alert_slots_unfinished ON alert_slots(source, slot) WHERE status <> 'complete';
+      CREATE INDEX IF NOT EXISTS alert_slots_retry_order ON alert_slots(source, COALESCE(attempt_minute,-1), slot)
+        WHERE status <> 'complete';
       CREATE TABLE IF NOT EXISTS alert_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, slot INTEGER NOT NULL,
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
@@ -5581,11 +5592,15 @@ class AlertCollection {
   saveHead(source, head) {
     this.sql.exec('INSERT INTO alert_heads VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data',
       source, JSON.stringify(head));
+    if (Object.hasOwn(SCHEDULE, source)) this.dashboardCache = null;
+    if (source === 'warnings' || source === WARNING_NOTICE_SOURCE) this.noticeCache = null;
   }
 
   history(source, slot, at, kind, data) {
     this.sql.exec('INSERT INTO alert_history(source, slot, recorded_at, kind, data) VALUES (?, ?, ?, ?, ?)',
       source, slot, at, kind, JSON.stringify(data));
+    this.dashboardCache = null;
+    if (kind === 'no_longer_listed' || kind === 'reduced') this.endedHistoryCache = null;
   }
 
   recordFsmTransition(slot, recordedAt) {
@@ -5622,13 +5637,27 @@ class AlertCollection {
     });
   }
 
+  countCompleteWarningSlots(from, until) {
+    if (from >= until) return 0;
+    const [{ count }] = this.sql.exec(`SELECT COUNT(*) AS count FROM alert_slots
+      WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status = 'complete'`, from, until);
+    return count;
+  }
+
   warningHealth(now) {
     const head = this.head('warnings');
     const step = SCHEDULE.warnings.interval * MINUTE;
     const expected = currentSlot('warnings', now);
     const first = Math.max(expected - NOTICE_HISTORY_MS, head.firstExpectedSlot ?? expected);
-    const [{ count }] = this.sql.exec(`SELECT COUNT(*) AS count FROM alert_slots
-      WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status = 'complete'`, first, expected);
+    const previous = this.warningWindow;
+    let count;
+    if (previous && previous.first <= first && first <= previous.expected && previous.expected <= expected) {
+      count = previous.count - this.countCompleteWarningSlots(previous.first, first)
+        + this.countCompleteWarningSlots(previous.expected, expected);
+    } else {
+      count = this.countCompleteWarningSlots(first, expected);
+    }
+    this.warningWindow = { first, expected, count };
     const unresolved = Math.max(0, (expected - first) / step - count);
     const delayed = !head.lastCompleteAt || (head.lastCompleteSlot !== expected &&
       (head.lastAttemptedSlot === expected || now >= expected + MINUTE || head.lastCompleteSlot !== expected - step));
@@ -5648,7 +5677,7 @@ class AlertCollection {
       AND status <> 'complete' AND slot BETWEEN ? AND ? AND COALESCE(lease_until,0) <= ?
       AND COALESCE(attempt_minute,-1) < ? ORDER BY slot DESC LIMIT 1`,
       current - 60 * MINUTE, eligibleSlot, now, minute - 2) : [];
-    const [oldest] = recentRow ? [] : this.sql.exec(`SELECT slot FROM alert_slots WHERE source = ?
+    const [oldest] = recentRow ? [] : this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY alert_slots_retry_order WHERE source = ?
       AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
       AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
       source, eligibleSlot, now, minute);
@@ -5761,6 +5790,7 @@ class AlertCollection {
       failure = error;
     }
     const checkedAt = Date.now();
+    let warningCompletionChange = 0;
     this.storage.transactionSync(() => {
       const row = [...this.sql.exec('SELECT token, status FROM alert_slots WHERE source = ? AND slot = ?', source, slot)][0];
       if (row?.token !== token) return;
@@ -5774,6 +5804,8 @@ class AlertCollection {
       this.sql.exec(`UPDATE alert_slots SET status = ?, checked_at = ?, data = COALESCE(?, data),
         error = ?, token = NULL, lease_until = NULL WHERE source = ? AND slot = ?`,
       status, checkedAt, snapshot ? JSON.stringify(snapshot) : null, error, source, slot);
+      if (source === 'warnings') warningCompletionChange = Number(status === 'complete') - Number(row.status === 'complete');
+      if (source === 'fsm') this.dashboardCache = null;
       this.history(source, slot, checkedAt, 'attempt', { status, error, errorCode, backfill: Boolean(late), snapshot });
       if (claim.recovery) {
         head.recoveryFailures = snapshot?.complete ? 0 : Math.min(5, (head.recoveryFailures || 0) + 1);
@@ -5829,6 +5861,10 @@ class AlertCollection {
         this.roadPush.observe(checkedAt, this.dashboardHeads(checkedAt).zones);
       }
     });
+    const window = this.warningWindow;
+    if (warningCompletionChange && window && slot >= window.first && slot < window.expected) {
+      window.count += warningCompletionChange;
+    }
   }
 
   dashboardHeads(now) {
@@ -5894,6 +5930,7 @@ class AlertCollection {
 
   storeWarningNotices(events, from, until, receivedAt, live) {
     const eligible = events.filter(event => event.announcedAt >= from && event.announcedAt < until);
+    if (eligible.length) this.noticeCache = null;
     for (const event of eligible) {
       const stored = this.sql.exec(`INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data)
         VALUES (?, ?, ?, ?) RETURNING id`, event.key, event.announcedAt, receivedAt, JSON.stringify(event));
@@ -5964,6 +6001,56 @@ class AlertCollection {
     };
   }
 
+  endedHistory(now) {
+    const existing = this.endedHistoryCache;
+    if (existing && now >= existing.now && now < existing.until) return existing;
+    const rows = [...this.sql.exec(`SELECT id, source, slot, recorded_at, data
+      FROM alert_history INDEXED BY alert_history_ended
+      WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
+        OR (kind = 'reduced' AND json_extract(data, '$.previous.level') >= 2 AND json_extract(data, '$.value.level') <= 1))
+      ORDER BY id DESC LIMIT 100`, now - NOTICE_HISTORY_MS)].map(row => ({ ...row, data: JSON.parse(row.data) }));
+    const until = rows.reduce((next, row) => Math.min(next, row.recorded_at + NOTICE_HISTORY_MS + 1), Infinity);
+    return this.endedHistoryCache = { now, until, rows };
+  }
+
+  dashboardSnapshot(now) {
+    const existing = this.dashboardCache;
+    const pushRevision = this.roadPush?.baselineRevision;
+    if (existing && now >= existing.now && now < existing.until && existing.pushRevision === pushRevision) {
+      return existing.snapshot;
+    }
+    const [latest] = this.sql.exec('SELECT MAX(id) AS id FROM alert_history');
+    const ended = this.endedHistory(now);
+    const dashboard = this.dashboardHeads(now);
+    this.roadPush?.attachEventIds(dashboard.zones);
+    const fsmDisplay = this.fsmDisplay(now);
+    const report = { ok: true, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
+    const until = Math.min(ended.until, nextMinuteChange(now));
+    const snapshot = crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report))).then(hash => {
+      const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+      return { etag: `"${version}"`, body: { ...report, version } };
+    });
+    this.dashboardCache = { now, until, pushRevision, snapshot };
+    return snapshot;
+  }
+
+  noticeSnapshot(now) {
+    const existing = this.noticeCache;
+    if (existing && now >= existing.now && now < existing.until) return existing.body;
+    const rows = [...this.sql.exec(
+      'SELECT id, announced_at, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
+      now - NOTICE_HISTORY_MS
+    )];
+    const body = { ok: true, warningHealth: this.warningHealth(now), ...this.warningNoticeStatus(),
+      cursor: rows[0]?.id || 0, events: rows.map(row => ({
+        ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
+      })) };
+    const until = rows.reduce((next, row) => Math.min(next, row.announced_at + NOTICE_HISTORY_MS + 1),
+      nextMinuteChange(now));
+    this.noticeCache = { now, until, body };
+    return body;
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/tick') {
@@ -5995,32 +6082,12 @@ class AlertCollection {
         scheduler: this.head('scheduler').lastRunAt ?? null, sources, recentGaps, cursor: latest.id ?? 0 });
     }
     if (url.pathname === '/dashboard') {
-      const now = Date.now();
-      const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
-      const ended = [...this.sql.exec(`SELECT id, source, slot, recorded_at, data FROM alert_history
-        WHERE recorded_at >= ? AND kind IN ('no_longer_listed', 'reduced') AND (kind = 'no_longer_listed'
-          OR (kind = 'reduced' AND json_extract(data, '$.previous.level') >= 2 AND json_extract(data, '$.value.level') <= 1))
-        ORDER BY id DESC LIMIT 100`, now - 24 * 60 * MINUTE)].map(row => ({ ...row, data: JSON.parse(row.data) }));
-      const dashboard = this.dashboardHeads(now);
-      this.roadPush?.attachEventIds(dashboard.zones);
-      const fsmDisplay = this.fsmDisplay(now);
-      const report = { ok: true, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended, cursor: latest.id ?? 0 };
-      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
-      const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
-      const etag = `"${version}"`;
+      const { etag, body } = await this.dashboardSnapshot(Date.now());
       if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
-      return Response.json({ ...report, version }, { headers: { ETag: etag } });
+      return Response.json(body, { headers: { ETag: etag } });
     }
     if (url.pathname === '/warning-notices') {
-      const rows = [...this.sql.exec(
-        'SELECT id, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
-        Date.now() - NOTICE_HISTORY_MS
-      )];
-      return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), ...this.warningNoticeStatus(),
-        cursor: rows[0]?.id || 0, events: rows.map(row => ({
-          ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
-        }))
-      });
+      return Response.json(this.noticeSnapshot(Date.now()));
     }
     if (url.pathname === '/history') {
       const source = url.searchParams.get('source') || '';
