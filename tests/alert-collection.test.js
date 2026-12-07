@@ -149,7 +149,35 @@ test('전국 특보 후보는 공식 코드·관할 이정으로 대조하고 �
   assert.equal(candidate.warningNames.L1072100, '울릉도.독도');
   assert.ok(!Object.keys(candidate.branches).some(id => codesFor(id).has('L1072100')));
   assert.ok(candidate.branches.hapcheon.spans.some(span => span.basis === 'supplement' && span.startKm === 25.8 && span.endKm === 41.7));
-  assert.ok(candidate.branches.hapcheon.issues.some(issue => issue[0] === 'overlapping-branch'));
+});
+
+test('창녕의 공유 관할과 강진JC 양쪽에 같은 공식 특보구역을 연결한다', async () => {
+  const candidate = require('../docs/warning-scope-candidates.json');
+  const { selectScopedWarningEvents } = await import('../cloudflare/warning-scopes.js');
+  const { branches, sharedWarningIntervals, warningNames, administrativeNames } = candidate;
+  const [shared] = sharedWarningIntervals;
+  assert.deepEqual(shared, { route: '밀양울산선', startKm: 70.94, endKm: 72.4, branches: ['hapcheon', 'miryang'] });
+  const changnyeong = 'L1081300';
+  for (const id of shared.branches) {
+    const overlaps = branches[id].spans.flatMap(span => span.route === shared.route ? span.intervals : [])
+      .filter(([start, end]) => start < shared.endKm && end > shared.startKm);
+    assert.ok(overlaps.length && overlaps.every(([, , , codes]) => codes.includes(changnyeong)));
+    assert.ok(!branches[id].issues.some(([kind, route, other]) => kind === 'overlapping-branch' &&
+      route === shared.route && shared.branches.includes(other)));
+  }
+  const fixture = { branches, approved: { hapcheon: [changnyeong], miryang: [changnyeong] }, names: warningNames };
+  const notice = { key: 'shared', nationwide: true, regionCode: changnyeong };
+  for (const scope of [...shared.branches, `hq-${branches.hapcheon.headquarters}`]) {
+    assert.deepEqual(selectScopedWarningEvents(fixture, scope, [notice]).events.map(event => event.key), ['shared']);
+  }
+  const west = branches.yeongam.spans.find(span => span.basis === 'gangjin-roster-boundary');
+  const east = branches.boseong.spans.find(span => span.basis === 'gangjin-roster-boundary');
+  assert.deepEqual([west.startKm, west.endKm, east.startKm, east.endKm], [0, 22.66, 22.66, 106.84]);
+  for (const [, , admins, codes] of [west.intervals.at(-1), east.intervals[0]]) {
+    assert.ok(codes.includes('L1181000'));
+    assert.ok(admins.some(code => administrativeNames[code].includes('강진군')));
+  }
+  assert.ok(branches.yeongam.issues.some(([kind, route]) => kind === 'missing-management' && route === '강진광주선'));
 });
 
 test('지도와 구독 관할을 한 번에 조회하고 구독을 바꿔도 과거 특보가 재생되지 않는다', async t => {

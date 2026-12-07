@@ -84,6 +84,29 @@ PILOT_SPLITS = {
     "L1083420": "합천군", "L1140210": "달성군", "L1140220": "달성군",
 }
 PROVINCE_NAMES = {"강원도": "강원특별자치도", "전북자치도": "전북특별자치도", "제주도": "제주특별자치도"}
+SHARED_WARNING_INTERVALS = {("밀양울산선", frozenset({"hapcheon", "miryang"})): (70.94, 72.4)}
+
+
+def span_key(row):
+    return tuple(row[name] for name in ("id", "road", "from_ic", "to_ic"))
+
+
+def gangjin_roster_spans(rows, management):
+    """Split the full EX-map interval only when the two adjacent roster lengths agree."""
+    west = ("yeongam", "남해선", "서영암IC", "강진JC")
+    east = ("boseong", "남해선", "강진JC", "해룡IC")
+    lengths = {span_key(row): row["km"] for row in rows if span_key(row) in (west, east)}
+    whole = [item for item in management["보성지사"] if item["route"] == "남해선(영암순천)"
+             and item["section"] == "서영암-해룡"]
+    if not (west in lengths and east in lengths and len(whole) == 1):
+        return {}
+    source, = whole
+    start, end = source["from_km"], source["to_km"]
+    from_west, from_east = round(start + lengths[west], 2), round(end - lengths[east], 2)
+    if from_west != from_east or not start < from_west < end:
+        return {}
+    route = source["route"]
+    return {west: (route, start, from_west), east: (route, from_west, end)}
 
 
 def load_guide(path):
@@ -145,7 +168,8 @@ def spans_from_db(db):
     rows = db.execute("""
         SELECT b.id, b.name AS branch, s.road, s.from_ic, s.to_ic, s.km, s.origin
         FROM branches b JOIN branch_spans s ON s.branch_id = b.id ORDER BY b.id, s.sort_order
-    """)
+    """).fetchall()
+    gangjin = gangjin_roster_spans(rows, management)
     for row in rows:
         branch, road, first, last, length, origin = (row[key] for key in ("branch", "road", "from_ic", "to_ic", "km", "origin"))
         expected = [compact_name(first), compact_name(last)]
@@ -156,6 +180,9 @@ def spans_from_db(db):
             continue
         if exact:
             yield row, None, "conflicting-management"
+            continue
+        if span_key(row) in gangjin:
+            yield row, gangjin[span_key(row)], "gangjin-roster-boundary"
             continue
         candidates = []
         for route in aliases[compact_name(road)]:
@@ -195,6 +222,7 @@ def build(db, admin, warning):
                 for key, name, hq in db.execute("SELECT id, name, hq_id FROM branches ORDER BY id")}
     points = defaultdict(list)
     by_route = defaultdict(list)
+    shared_intervals = []
     for route, km, lon, lat in db.execute("SELECT route, mp, lon, lat FROM x_route_points ORDER BY route, mp"):
         points[route].append((km, lon, lat))
     for span, resolved, basis in spans_from_db(db):
@@ -210,7 +238,7 @@ def build(db, admin, warning):
         mapped_km = sum(b - a for a, b, admins, warnings in rows if admins and warnings)
         if end - start - mapped_km > .02:
             branch["issues"].append(["uncovered-km", *label, round(end - start - mapped_km, 3)])
-        if basis != "ex-map-management":
+        if basis not in ("ex-map-management", "gangjin-roster-boundary"):
             branch["issues"].append(["verify-chainage", *label, basis])
         branch["spans"].append({"road": label, "route": route, "startKm": start, "endKm": end, "basis": basis,
                                 "intervals": [[round(a, 4), round(b, 4), adm, wrn] for a, b, adm, wrn in rows
@@ -222,9 +250,15 @@ def build(db, admin, warning):
                 if next_start >= end:
                     break
                 if owner != other and overlap > .02:
-                    branches[owner]["issues"].append(["overlapping-branch", route, other, round(overlap, 3)])
-                    branches[other]["issues"].append(["overlapping-branch", route, owner, round(overlap, 3)])
-    return branches
+                    interval = (round(max(start, next_start), 2), round(min(end, next_end), 2))
+                    approved_shared = SHARED_WARNING_INTERVALS.get((route, frozenset({owner, other})))
+                    if interval == approved_shared:
+                        shared_intervals.append({"route": route, "startKm": interval[0], "endKm": interval[1],
+                                                 "branches": sorted((owner, other))})
+                    else:
+                        branches[owner]["issues"].append(["overlapping-branch", route, other, round(overlap, 3)])
+                        branches[other]["issues"].append(["overlapping-branch", route, owner, round(overlap, 3)])
+    return branches, shared_intervals
 
 
 def main():
@@ -244,7 +278,7 @@ def main():
                               lambda p: p["regid"].startswith("L") and p["ground"] in ("local", "global"))
     with sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True) as db:
         db.row_factory = sqlite3.Row
-        branches = build(db, admin, warning)
+        branches, shared_intervals = build(db, admin, warning)
     guide_check(branches, admin, warning, load_guide(args.warning_guide))
     result = {
         "sources": {"exmap": {"revision": args.database_revision, "sha256": file_sha(args.database)},
@@ -257,6 +291,7 @@ def main():
         "administrativeNames": {code: admin.names[code] for code in sorted({code for branch in branches.values()
                                 for span in branch["spans"] for _, _, codes, _ in span["intervals"] for code in codes})},
         "warningNames": dict(sorted(warning.names.items())),
+        "sharedWarningIntervals": shared_intervals,
         "branches": branches,
     }
     args.output.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf8")
