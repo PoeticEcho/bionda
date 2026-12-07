@@ -182,9 +182,9 @@ export function watchRwisAlertSettings(update) {
   });
 }
 
-export function canReceiveRwisAlert(scopeId, category) {
+export function canReceiveRwisAlert(scopeId, category, scopedWarnings = false) {
   const saved = readRwisAlertSettings();
-  const available = saved.categories.filter(id => id === 'ice' || scopeId === defaultAlertScope.id);
+  const available = saved.categories.filter(id => id === 'ice' || scopeId === defaultAlertScope.id || scopedWarnings);
   return saved.scopeId === scopeId && saved.enabled && browserAlertPermission() === 'granted' &&
     (category ? available.includes(category) : available.length > 0);
 }

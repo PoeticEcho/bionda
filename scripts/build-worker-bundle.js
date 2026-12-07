@@ -16,6 +16,8 @@ const roadPushSrc = ['web-push.js', 'road-push-policy.js', 'road-push-store.js']
   .map(file => fs.readFileSync(path.join(ROOT, 'cloudflare', file), 'utf8')).join('\n')
   .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const collectionSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'weather-alert-collection.js'), 'utf8');
+const warningScopeSrc = ['warning-scope-data.js', 'warning-scopes.js']
+  .map(file => fs.readFileSync(path.join(ROOT, 'cloudflare', file), 'utf8')).join('\n').replace(/^export /gm, '');
 const awsRefreshSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'aws-refresh.js'), 'utf8');
 const workerSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'worker.js'), 'utf8');
 
@@ -26,13 +28,14 @@ const rwisClean = rwisSrc
   .replace(/^export\s+/gm, '')
   .replace(/^default\s+rwisWorker;\s*$/m, '');
 const rwisBlock = `// ─── 광주대구선 RWIS·CCTV (/rwis) ───\nconst { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } = (() => {\n${rwisClean}\nreturn { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch };\n})();\n`;
-const collectionBlock = scopeSrc.replace(/^export /gm, '') + '\n' + roadPushSrc + '\n' + collectionSrc.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const collectionBlock = scopeSrc.replace(/^export /gm, '') + '\n' + roadPushSrc + '\n' + warningScopeSrc + '\n' + collectionSrc.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const awsRefreshBlock = awsRefreshSrc.replace(/^import .*;\n/gm, '');
 const workerClean = workerSrc
   .replace("import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';", '')
   .replace('export { AwsRefresh };', '')
   .replace("import { CARTO_TILE_PATH, serveCartoTile } from '../lib/carto-tiles.mjs';", '')
   .replace("import { RoadPushStore } from './road-push-store.js';", '')
+  .replace("import { warningScopeData } from './warning-scope-data.js';", '')
   .replace("import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';", '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/bionda-core\.js['"];\s*/, '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/cctv-its\.js['"];\s*/, '')

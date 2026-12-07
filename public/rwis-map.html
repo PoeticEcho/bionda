@@ -26,9 +26,9 @@
   <link rel="apple-touch-icon" href="./rwis-map-touch-icon.png" sizes="180x180">
   <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="./rwis-map.css?v=shared-web-alerts">
+  <link rel="stylesheet" href="./rwis-map.css?v=warning-scopes">
   <script src="./vendor/leaflet/leaflet.js" defer></script>
-  <script src="./rwis-map.js?v=warning-details" type="module"></script>
+  <script src="./rwis-map.js?v=warning-scopes" type="module"></script>
 </head>
 <body class="dark-mode">
   <header class="map-header">
@@ -82,6 +82,10 @@
           <section id="cold-overflow" hidden aria-label="저온 관측소">
             <ul id="cold-overflow-list"></ul>
           </section>
+          <details id="map-warning-notices" class="official-warning-notices" hidden>
+            <summary>기상청 특보 통보 이력</summary>
+            <p></p><ul></ul>
+          </details>
           <section class="branch-summary" aria-label="관할 구간과 이정">
             <p id="headquarters" class="headquarters"></p>
             <p id="status" role="status">지사 정보를 불러오는 중입니다.</p>

@@ -83,6 +83,121 @@ function sqliteContext() {
   };
 }
 
+test('전국 공식 통보는 한 번 수집해 지사·본부에 연결하고 고령지사 및 기존 푸시를 보존한다', { skip: !DatabaseSync }, async t => {
+  const { WeatherAlertCollection } = await import('../cloudflare/worker.js');
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const now = Date.parse('2026-12-07T21:00:00+09:00');
+  t.mock.method(Date, 'now', () => now);
+  const heading = '#START7777\n# TM_FC, TM_EF, TM_IN, STN, REG_ID, WRN, LVL, CMD, EXP, STATUS,\n';
+  const notice = (code, cmd = 1, type = 'R') => `202612072059,202612072059,202612072059,108,${code},${type},2,${cmd},,4,=`;
+  const rows = ['L1083210', 'L1083310', 'L1083020', 'L1080000', 'L1180700', 'L1072100'].map(code => notice(code));
+  rows.push(notice('L1083020', 3), notice('L1083210', 1, 'W'), notice('L1180700', 1, 'W'));
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    calls.push(new URL(input));
+    return new Response(`${heading}${rows.join('\n')}\n#7777END`);
+  });
+  const ctx = sqliteContext();
+  const collector = new WeatherAlertCollection(ctx, { NATIONWIDE_WARNING_NOTICES: '1', KMA_SERVICE_KEY: 'fixture' });
+  // Pilot approvals are local test fixtures only. Both member branches can share a region code.
+  collector.warningScopes = {
+    branches: { jinju: { headquarters: 'pilot' }, suncheon: { headquarters: 'pilot' }, hapcheon: { headquarters: 'pilot' } },
+    approved: { jinju: ['L1083020', 'L1080000'], suncheon: ['L1083020', 'L1180700'] },
+    names: { L1083020: '하동군남부', L1080000: '경상남도', L1180700: '광양시' },
+  };
+  const push = [];
+  collector.roadPush = { observeWarning: event => push.push(event.regionCode) };
+  collector.saveHead('official-warning-notices', { coveredUntil: now - 30 * 60000 });
+  await collector.collectWarningNotices(now);
+  await collector.collectWarningNotices(now);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].pathname, /wrn_met_data\.php$/);
+  assert.equal(calls[0].searchParams.get('stn'), '0');
+  const fetchReport = async query => (await collector.fetch(new Request(`https://collector.local/warning-notices${query}`))).json();
+  const hq = await fetchReport('?scope=hq-pilot&watch=suncheon');
+  assert.equal(hq.scope.status, 'partial');
+  assert.equal(hq.scope.total, 3);
+  assert.deepEqual(hq.events.map(({ regionCode, kind, action }) => [regionCode, kind, action]).sort(),
+    [['L1080000', '호우', '발표'], ['L1083020', '호우', '발표'], ['L1083020', '호우', '해제'], ['L1180700', '강풍', '발표'], ['L1180700', '호우', '발표']]);
+  assert.deepEqual(hq.watch.events.map(row => row.region).sort(), ['광양시', '광양시', '하동군남부', '하동군남부']);
+  assert.deepEqual((await fetchReport('?scope=hapcheon')).events, []);
+  assert.deepEqual(push, ['L1083210']);
+  assert.equal(ctx.storage.sql.exec('SELECT count(*) AS count FROM warning_notices')[0].count, 9);
+  assert.equal((await fetchReport('')).events[0].region, '함양중부');
+  const legacy = new AlertCollection(ctx, {});
+  const oldView = await (await legacy.fetch(new Request('https://collector.local/warning-notices'))).json();
+  assert.deepEqual(oldView.events.map(row => row.regionCode), ['L1083210']);
+  assert.equal(oldView.cursor, 1);
+});
+
+test('전국 특보 후보는 공식 코드·관할 이정으로 대조하고 새 지사를 자동 승인하지 않는다', async () => {
+  const { warningScopeData } = await import('../cloudflare/warning-scope-data.js');
+  const candidate = require('../docs/warning-scope-candidates.json');
+  const codesFor = id => new Set(candidate.branches[id].spans.flatMap(span => span.intervals.flatMap(row => row[3])));
+  assert.equal(Object.keys(candidate.branches).length, 61);
+  assert.deepEqual(warningScopeData.approved, {});
+  const goryeong = codesFor('goryeong');
+  assert.ok(['L1083210', 'L1083320', 'L1083410', 'L1070800', 'L1140220'].every(code => goryeong.has(code)));
+  assert.equal(goryeong.has('L1083310'), false);
+  assert.equal(codesFor('jinju').has('L1180700'), false);
+  assert.equal(codesFor('suncheon').has('L1180700'), true);
+  const jinju = candidate.branches.jinju.spans.flatMap(span => span.intervals);
+  for (const town of ['고전면', '진교면']) {
+    assert.ok(jinju.some(([, , admins, areas]) => areas.includes('L1083020') && admins.some(code =>
+      candidate.administrativeNames[code].endsWith(`하동군 ${town}`))));
+  }
+  assert.equal(candidate.warningNames.L1072100, '울릉도.독도');
+  assert.ok(!Object.keys(candidate.branches).some(id => codesFor(id).has('L1072100')));
+  assert.ok(candidate.branches.hapcheon.spans.some(span => span.basis === 'supplement' && span.startKm === 25.8 && span.endKm === 41.7));
+  assert.ok(candidate.branches.hapcheon.issues.some(issue => issue[0] === 'overlapping-branch'));
+});
+
+test('지도와 구독 관할을 한 번에 조회하고 구독을 바꿔도 과거 특보가 재생되지 않는다', async t => {
+  const { startOfficialWarningNotices } = await import('../public/official-warning-notices.js');
+  const now = Date.parse('2026-12-07T21:00:00+09:00');
+  const calls = [], delivered = [], reported = [];
+  const cursor = new Map([['weather-watch:official-warning-notice-cursor:v1:suncheon', '7']]);
+  for (const [key, value] of Object.entries({
+    document: { hidden: false, getElementById: () => null, addEventListener() {} },
+    navigator: {},
+    localStorage: { getItem: key => cursor.get(key) ?? null, setItem: (key, id) => cursor.set(key, id) },
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setInterval', () => {});
+  let selected = { view: 'goryeong', watch: 'jinju' };
+  let latest = 8;
+  const event = id => ({ id, announcedAt: now - 1000, action: '발표', kind: '호우', regionCode: 'L1083020' });
+  t.mock.method(globalThis, 'fetch', async input => {
+    const { searchParams } = new URL(input, 'https://test.local');
+    calls.push(Object.fromEntries(searchParams));
+    return Response.json({ ok: true, cursor: latest, status: 'complete', lastReceivedAt: now,
+      scope: { id: searchParams.get('scope'), status: 'ready' }, events: [],
+      watch: { scope: { id: searchParams.get('watch'), status: 'ready' }, events: [event(latest)] } });
+  });
+  const refresh = startOfficialWarningNotices(null, { immediate: false, scopes: () => selected,
+    onNotice: events => delivered.push(...events.map(event => event.id)), onReport: report => reported.push(report.scope.id) });
+  await refresh();
+  assert.deepEqual(delivered, []);
+  latest = 9;
+  await refresh();
+  assert.deepEqual(delivered, [9]);
+  selected = { view: 'hapcheon', watch: 'suncheon' };
+  latest = 10;
+  await refresh();
+  await refresh();
+  assert.deepEqual(delivered, [9]);
+  latest = 11;
+  await refresh();
+  assert.deepEqual(delivered, [9, 11]);
+  assert.deepEqual(reported, ['goryeong', 'goryeong', 'hapcheon', 'hapcheon', 'hapcheon']);
+  assert.deepEqual(calls[0], { scope: 'goryeong', watch: 'jinju' });
+  assert.equal(calls.length, 5);
+});
+
 test('브라우저 없이 Cron이 정상·결측·복구 회차를 저장하고 첫 조회에서 이력을 제공한다', { skip: !DatabaseSync }, async t => {
   const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
   const { default: worker } = await import('../cloudflare/worker.js');

@@ -6,7 +6,7 @@ import {
   browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, deliverRwisTestAlert, fetchRwisAlertObservations,
   notifyRwisWatch, readRwisAlertSettings, requestRwisAlertPermission, saveRwisAlertSettings, watchRwisAlertSettings,
 } from './rwis-browser-alerts.js';
-import { startOfficialWarningNotices } from './official-warning-notices.js?v=warning-details';
+import { renderOfficialWarningNotices, startOfficialWarningNotices } from './official-warning-notices.js?v=warning-scopes';
 import { refreshRoadWebPush, roadWebPushStatus, syncRoadWebPush, watchRoadWebPush } from './rwis-web-push.js';
 
 const watchButton = document.querySelector('#watch-branch');
@@ -50,6 +50,9 @@ const categoryInputs = [...document.querySelectorAll('.map-alert-categories inpu
 const categoryStatus = document.querySelector('#map-category-status');
 const saveCategories = document.querySelector('#save-alert-categories');
 const alertFeedback = document.querySelector('#map-alert-feedback');
+const mapWarningSection = document.querySelector('#map-warning-notices');
+let warningScopeStatus = null;
+let availableWarningScopes = new Set();
 const selectedCategories = () => categoryInputs.filter(input => input.checked).map(input => input.value);
 let categoryEdited = false;
 let savingAlert = false;
@@ -396,7 +399,7 @@ function store(key, value) {
 }
 
 function eligibleAlertScope(target) {
-  return target?.branchIds.some(id => network[id]?.sections.length > 0);
+  return target && (availableWarningScopes.has(target.id) || target.branchIds.some(id => network[id]?.sections.length > 0));
 }
 
 function setHudLevel(level) {
@@ -415,14 +418,15 @@ function updateBrowserStatus() {
   const target = alertScopes.get(alertScopeSelect.value);
   const name = confirmed?.name || saved.scopeName || '저장된 지사·본부';
   const permission = browserAlertPermission();
-  const receiving = eligibleAlertScope(confirmed) && canReceiveRwisAlert(saved.scopeId);
+  const receiving = eligibleAlertScope(confirmed) && canReceiveRwisAlert(saved.scopeId, undefined, availableWarningScopes.has(saved.scopeId));
   const changed = eligibleAlertScope(target) && target.id !== saved.scopeId;
   if (!categoryEdited) {
     for (const input of categoryInputs) input.checked = saved.categories.includes(input.value);
   }
   const ice = saved.categories.includes('ice') ? '포함' : '제외';
   const warning = !saved.categories.includes('warning') ? '제외'
-    : saved.scopeId === defaultAlertScope.id ? '포함' : '고령지사 관할에서 제공';
+    : saved.scopeId === defaultAlertScope.id || warningScopeStatus?.id === saved.scopeId && warningScopeStatus.status === 'ready' ? '포함'
+    : warningScopeStatus?.id === saved.scopeId && warningScopeStatus.status === 'partial' ? '검수된 지사만 포함' : '관할 검수 대기';
   categoryStatus.textContent = '저장된 알림 종류 · 도로살얼음 ' + ice + ' · 재난 특보 ' + warning;
   saveCategories.disabled = !categoryEdited || !confirmed || savingAlert;
   alertState.textContent = receiving ? '알림 ON' : '알림 OFF';
@@ -532,7 +536,24 @@ watchRoadWebPush(updateBrowserStatus);
 navigator.serviceWorker?.getRegistration().then(registration => {
   if (registration) void refreshRoadWebPush();
 }).catch(() => {});
-startOfficialWarningNotices(null, { deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning') });
+const refreshWarnings = startOfficialWarningNotices(null, {
+  immediate: false,
+  scopes: () => ({ view: scope?.id || defaultAlertScope.id, watch: readRwisAlertSettings().scopeId }),
+  deviceAlerts: () => canReceiveRwisAlert(warningScopeStatus?.id, 'warning', availableWarningScopes.has(warningScopeStatus?.id)),
+  onReport(report) {
+    warningScopeStatus = (report.watch || report).scope || { id: defaultAlertScope.id, status: 'ready' };
+    availableWarningScopes = new Set(report.availableScopes || []);
+    for (const option of alertScopeSelect.options) option.disabled = !eligibleAlertScope(alertScopes.get(option.value));
+    updateBrowserStatus();
+    mapWarningSection.hidden = !report.expansionEnabled;
+    if (mapWarningSection.hidden) return;
+    renderOfficialWarningNotices(mapWarningSection, report);
+    if (report.scope.status !== 'ready') {
+      const coverage = report.scope.status === 'partial' ? `검수 완료 ${report.scope.covered.length}/${report.scope.total}개 지사` : '관할 검수 대기';
+      mapWarningSection.querySelector('summary').textContent = `기상청 특보 통보 이력 · ${coverage}`;
+    }
+  },
+});
 navigator.permissions?.query({ name: 'notifications' }).then(permission => {
   permission.addEventListener('change', syncBrowserPermission);
 }).catch(() => {});
@@ -841,6 +862,7 @@ async function refreshRisk(force = false) {
 watchRwisAlertSettings(() => {
   showRisk();
   syncBrowserPermission();
+  void refreshWarnings(true);
 });
 setInterval(() => refreshRisk(), 60000);
 refreshButton.addEventListener('click', () => {
@@ -858,6 +880,8 @@ async function showScope() {
   map.closePopup();
   visibleBranch = branch || null;
   scope = alertScopes.get(requested) || { id: 'all', name: '전국 전체', branchIds: branches.map(item => item.id) };
+  mapWarningSection.hidden = true;
+  void refreshWarnings(true);
   quickBranch.value = scope.id;
   document.querySelector('#display-scope-note').hidden = Boolean(branch);
   document.querySelector('#headquarters').textContent = branch?.headquarters || '';

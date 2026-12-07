@@ -1,5 +1,6 @@
 import { isReplacedWarningNotice, matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
 import { ROAD_PUSH_POLICY } from './road-push-policy.js';
+import { readyWarningScopes, selectScopedWarningEvents } from './warning-scopes.js';
 
 export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
@@ -199,10 +200,12 @@ function alertDashboard(heads, now) {
 }
 
 export class AlertCollection {
-  constructor(ctx, sources) {
+  constructor(ctx, sources, warningScopes = null) {
     this.storage = ctx.storage;
     this.sql = ctx.storage.sql;
     this.sources = sources;
+    this.warningScopes = warningScopes;
+    this.readyWarningScopes = readyWarningScopes(warningScopes);
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS alert_heads (
         source TEXT PRIMARY KEY, data TEXT NOT NULL
@@ -553,7 +556,8 @@ export class AlertCollection {
       failure = error;
     }
     const receivedAt = Date.now();
-    this.storage.transactionSync(() => {
+    const knownKeys = this.readWarningNoticeKeys(receivedAt);
+    const storedKeys = this.storage.transactionSync(() => {
       const head = this.head(WARNING_NOTICE_SOURCE);
       if (head.attemptMinute !== minute) return;
       if (failure) {
@@ -562,7 +566,7 @@ export class AlertCollection {
           retryAt: failure.retryAt || null, error: String(failure.message || '특보 통보자료 수신 오류').slice(0, 160) });
         return;
       }
-      this.storeWarningNotices(events, claim.from, now + 1, receivedAt, true);
+      const stored = this.storeWarningNotices(events, claim.from, now + 1, receivedAt, true, knownKeys);
       const previousEnd = head.coveredUntil ?? head.lastReceivedAt ?? now - NOTICE_HISTORY_MS;
       if (previousEnd < claim.from) {
         head.recoveryFrom = Math.min(head.recoveryFrom ?? previousEnd, previousEnd);
@@ -571,20 +575,43 @@ export class AlertCollection {
       this.sql.exec('DELETE FROM warning_notices WHERE announced_at < ?', receivedAt - NOTICE_HISTORY_MS);
       this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'complete', lastReceivedAt: receivedAt,
         coveredUntil: now, currentTiming: events.warningTiming ?? null, retryAt: null, error: null });
+      return stored;
     });
+    for (const [key, announcedAt] of storedKeys || []) knownKeys?.set(key, announcedAt);
     if (!failure) await this.recoverWarningNotices(now, minute);
   }
 
-  storeWarningNotices(events, from, until, receivedAt, live) {
+  readWarningNoticeKeys(now) {
+    if (!this.warningScopes) return null;
+    const cutoff = now - NOTICE_HISTORY_MS;
+    if (!this.warningNoticeKeys) {
+      this.warningNoticeKeys = new Map([...this.sql.exec('SELECT event_key, announced_at FROM warning_notices WHERE announced_at >= ?', cutoff)]
+        .map(row => [row.event_key, row.announced_at]));
+    }
+    for (const [key, announcedAt] of this.warningNoticeKeys) {
+      if (announcedAt < cutoff) this.warningNoticeKeys.delete(key);
+    }
+    return this.warningNoticeKeys;
+  }
+
+  storeWarningNotices(events, from, until, receivedAt, live, knownKeys) {
     const eligible = events.filter(event => event.announcedAt >= from && event.announcedAt < until);
-    if (eligible.length) this.noticeCache = null;
+    const inserted = new Map();
     for (const event of eligible) {
+      if (knownKeys?.has(event.key) || inserted.has(event.key)) continue;
       const stored = this.sql.exec(`INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data)
         VALUES (?, ?, ?, ?) RETURNING id`, event.key, event.announcedAt, receivedAt, JSON.stringify(event));
-      if ([...stored].length && live && this.roadPush && !isReplacedWarningNotice(event, eligible)) {
+      if (![...stored].length) continue;
+      inserted.set(event.key, event.announcedAt);
+      if (live && this.roadPush && !event.nationwide && !isReplacedWarningNotice(event, eligible)) {
         this.roadPush.observeWarning(event, receivedAt);
       }
     }
+    if (inserted.size) {
+      this.noticeCache = null;
+      this.noticeEventCache = null;
+    }
+    return inserted;
   }
 
   async recoverWarningNotices(now, minute) {
@@ -609,7 +636,8 @@ export class AlertCollection {
       failure = error;
     }
     const receivedAt = Date.now();
-    this.storage.transactionSync(() => {
+    const knownKeys = this.readWarningNoticeKeys(receivedAt);
+    const storedKeys = this.storage.transactionSync(() => {
       const head = this.head(WARNING_NOTICE_SOURCE);
       if (head.recoveryUntil !== claim.until || head.recoveryAfter !== now + 5 * MINUTE) return;
       head.backfillTiming = (events?.warningTiming ?? failure?.warningTiming) ?? null;
@@ -618,11 +646,13 @@ export class AlertCollection {
         this.saveHead(WARNING_NOTICE_SOURCE, head);
         return;
       }
-      this.storeWarningNotices(events, claim.from, claim.until, receivedAt, false);
+      const stored = this.storeWarningNotices(events, claim.from, claim.until, receivedAt, false, knownKeys);
       head.recoveryUntil = claim.from > head.recoveryFrom ? claim.from : null;
       if (head.recoveryUntil === null) head.recoveryFrom = null;
       this.saveHead(WARNING_NOTICE_SOURCE, head);
+      return stored;
     });
+    for (const [key, announcedAt] of storedKeys || []) knownKeys?.set(key, announcedAt);
   }
 
   warningRecovery(now) {
@@ -684,18 +714,27 @@ export class AlertCollection {
   noticeSnapshot(now) {
     const existing = this.noticeCache;
     if (existing && now >= existing.now && now < existing.until) return existing.body;
-    const rows = [...this.sql.exec(
-      'SELECT id, announced_at, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC LIMIT 200',
+    const { events, until } = this.noticeEvents(now);
+    const body = { ok: true, warningHealth: this.warningHealth(now), ...this.warningNoticeStatus(),
+      cursor: events[0]?.id || 0, events };
+    this.noticeCache = { now, until: Math.min(until, nextMinuteChange(now)), body };
+    return body;
+  }
+
+  noticeEvents(now) {
+    const cached = this.noticeEventCache;
+    if (cached && now >= cached.now && now < cached.until) return cached;
+    const rows = [...this.sql.exec(this.warningScopes
+      ? 'SELECT id, announced_at, received_at, data FROM warning_notices WHERE announced_at >= ? ORDER BY id DESC'
+      : `SELECT id, announced_at, received_at, data FROM warning_notices WHERE announced_at >= ?
+          AND json_extract(data, '$.nationwide') IS NULL ORDER BY id DESC LIMIT 200`,
       now - NOTICE_HISTORY_MS
     )];
-    const body = { ok: true, warningHealth: this.warningHealth(now), ...this.warningNoticeStatus(),
-      cursor: rows[0]?.id || 0, events: rows.map(row => ({
-        ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at
-      })) };
-    const until = rows.reduce((next, row) => Math.min(next, row.announced_at + NOTICE_HISTORY_MS + 1),
-      nextMinuteChange(now));
-    this.noticeCache = { now, until, body };
-    return body;
+    const events = rows.map(row => ({ ...JSON.parse(row.data), id: row.id, receivedAt: row.received_at }));
+    const until = rows.reduce((next, row) => Math.min(next, row.announced_at + NOTICE_HISTORY_MS + 1), Infinity);
+    const snapshot = { now, until, events };
+    if (this.warningScopes) this.noticeEventCache = snapshot;
+    return snapshot;
   }
 
   async fetch(request) {
@@ -734,7 +773,16 @@ export class AlertCollection {
       return Response.json(body, { headers: { ETag: etag } });
     }
     if (url.pathname === '/warning-notices') {
-      return Response.json(this.noticeSnapshot(Date.now()));
+      const scopeId = url.searchParams.get('scope');
+      const watchId = url.searchParams.get('watch');
+      const { events, ...meta } = this.noticeSnapshot(Date.now());
+      const view = selectScopedWarningEvents(this.warningScopes, scopeId || 'goryeong', events);
+      if (!scopeId) return Response.json({ ...meta, events: view.events,
+        cursor: view.events[0]?.id || 0 });
+      const watch = watchId && watchId !== scopeId
+        ? selectScopedWarningEvents(this.warningScopes, watchId, events) : null;
+      return Response.json({ ...meta, ...view, expansionEnabled: Boolean(this.warningScopes),
+        availableScopes: this.readyWarningScopes, ...(watch && { watch }) });
     }
     if (url.pathname === '/history') {
       const source = url.searchParams.get('source') || '';

@@ -41,6 +41,10 @@ details[open] .hud-toggle { transform: rotate(135deg); }
 #risk-status:empty { display: none; }
 #risk-alert { margin: 0; padding: 7px 16px 11px; font-weight: 700; font-size: 14px; line-height: 1.4; }
 .hud-panel { max-height: min(49dvh, 460px); overflow: auto; overscroll-behavior: contain; background: var(--card-bg); border-top: 1px solid var(--border); padding: 12px 16px; }
+#map-warning-notices { margin: .75rem 0; border: 1px solid var(--border); border-radius: .75rem; }
+#map-warning-notices > :is(summary, p) { margin: .5rem .75rem; }
+#map-warning-notices ul { margin: .5rem .75rem .75rem; padding-inline-start: 1.25rem; }
+#map-warning-notices ul:empty { display: none; }
 .watch-actions, .map-options { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 11px; }
 .watch-actions button { font-size: 13px; }
 #watch-status, #browser-status, #test-alert-status, #alert-target-note, .headquarters, #status { margin: 5px 0 0; font-size: 13px; color: var(--muted); line-height: 1.5; }

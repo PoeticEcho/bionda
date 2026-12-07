@@ -75,6 +75,7 @@ import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from 
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
 import { CARTO_TILE_PATH, serveCartoTile } from '../lib/carto-tiles.mjs';
 import { RoadPushStore } from './road-push-store.js';
+import { warningScopeData } from './warning-scope-data.js';
 import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';
 import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';
 
@@ -1562,7 +1563,8 @@ async function fetchOfficialWarningNotices(env, from, until, backfill = false) {
   const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
   u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
     disp: '0', help: '2', authKey: deEncodedKey(key) });
-  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices);
+  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current',
+    text => parseWarningNotices(text, env.NATIONWIDE_WARNING_NOTICES === '1'));
 }
 
 function collectionSources(env) {
@@ -1580,7 +1582,7 @@ function collectionSources(env) {
 
 export class WeatherAlertCollection extends AlertCollection {
   constructor(ctx, env) {
-    super(ctx, collectionSources(env));
+    super(ctx, collectionSources(env), env.NATIONWIDE_WARNING_NOTICES === '1' ? warningScopeData : null);
     this.pushEnvironment = env;
   }
 
