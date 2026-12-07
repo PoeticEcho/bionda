@@ -1,12 +1,10 @@
 {
-  "checkedAt": "2026-12-07T00:37:55.413Z",
+  "checkedAt": "2026-12-07T08:57:01.652Z",
   "night": "2026-12-06",
   "received": {
-    "areas": 12,
+    "areas": 13,
     "stations": 20
   },
-  "errors": [
-    "gajo · HTTP 502"
-  ],
+  "errors": [],
   "delayed": []
 }
