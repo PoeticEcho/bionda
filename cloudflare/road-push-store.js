@@ -47,6 +47,7 @@ export class RoadPushStore {
     this.env = env;
     this.getZones = getZones;
     this.transmit = transmit;
+    this.baselineRevision = 0;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS road_push_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS road_push_installations (
@@ -69,6 +70,7 @@ export class RoadPushStore {
         lease TEXT, lease_until INTEGER, code TEXT, PRIMARY KEY(credential, event)
       );
       CREATE INDEX IF NOT EXISTS road_push_due ON road_push_deliveries(next_at) WHERE state IN ('pending','retry_wait');
+      CREATE INDEX IF NOT EXISTS road_push_sending_lease ON road_push_deliveries(lease_until) WHERE state = 'sending';
       CREATE INDEX IF NOT EXISTS road_push_delivery_event ON road_push_deliveries(event);
       CREATE TABLE IF NOT EXISTS road_push_limits (bucket TEXT PRIMARY KEY, resets_at INTEGER NOT NULL, count INTEGER NOT NULL);
     `);
@@ -87,6 +89,7 @@ export class RoadPushStore {
     if (this.row("SELECT value FROM road_push_meta WHERE key = 'mode'")?.value === mark) return;
     this.sql.exec("INSERT INTO road_push_meta VALUES ('mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", mark);
     this.sql.exec('DELETE FROM road_push_baseline');
+    this.baselineRevision++;
     this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'mode_change'
       WHERE state IN ('pending','retry_wait')`, now);
   }
@@ -103,6 +106,7 @@ export class RoadPushStore {
       if (!result) continue;
       this.sql.exec(`INSERT INTO road_push_baseline VALUES (?, ?) ON CONFLICT(section) DO UPDATE SET data = excluded.data`,
         section, JSON.stringify(result.state));
+      this.baselineRevision++;
       const event = result.event;
       if (!event) continue;
       this.recordEvent(event);
@@ -397,7 +401,7 @@ export class RoadPushStore {
   async tick(now) {
     this.storage.transactionSync(() => {
       this.observe(now, this.mode === 'off' ? {} : this.getZones(now));
-      this.sql.exec(`UPDATE road_push_deliveries SET state = 'result_unknown', code = 'interrupted',
+      this.sql.exec(`UPDATE road_push_deliveries INDEXED BY road_push_sending_lease SET state = 'result_unknown', code = 'interrupted',
         checked_at = ?, lease = NULL, lease_until = NULL WHERE state = 'sending' AND lease_until <= ?`, now, now);
       this.sql.exec(`UPDATE road_push_deliveries SET state = 'expired', code = 'ttl', checked_at = ?
         WHERE state IN ('pending','retry_wait') AND EXISTS

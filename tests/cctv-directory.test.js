@@ -43,3 +43,20 @@ test('거창휴게소 CCTV는 실제 목록 ID가 달라도 연결하고 이동�
   updateCameraNavigation(previous, next, list, selected, onSelect);
   assert.equal(previous.disabled, true);
 });
+
+test('기산리 CCTV는 ITS 좌표로 이정을 다시 계산하지 않고 사부1교 다음에 표시한다', async () => {
+  const { cameraDirectory, catalogCameraEntry } = await import('../public/cctv-order.js');
+  const url = 'https://example.com/live';
+  const id = '[광주대구선] 기산리|35.7234|128.297';
+  const gisanri = { id, name: '[광주대구선] 기산리', x: 128.297, y: 35.7234, url };
+  const entries = cameraDirectory({ cctvs: [
+    gisanri,
+    { name: '[광주대구선] 기산2교', url },
+    { name: '[광주대구선] 사부1교', url },
+    { name: '[광주대구선] 양전교', url }
+  ] });
+  assert.deepEqual(entries.map(entry => entry.displayName), ['양전교', '사부1교', '기산리', '기산2교']);
+  assert.equal(entries[2].position, '161.70k');
+  assert.equal(entries[2].camera, gisanri);
+  assert.equal(catalogCameraEntry(id).km, 161.7);
+});
