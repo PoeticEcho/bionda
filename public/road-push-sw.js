@@ -6,7 +6,12 @@ self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 function safePushPayload(message) {
   if (message?.v !== 1 || !/^[a-zA-Z0-9_-]{1,90}$/.test(message.id || '') ||
       typeof message.title !== 'string' || message.title.length > 65 ||
-      typeof message.body !== 'string' || message.body.length > 160) return null;
+      typeof message.body !== 'string' || message.body.length > 512) return null;
+  if (message.branch === true && ['raised', 'test'].includes(message.kind)) {
+    if (!Number.isSafeInteger(message.expiresAt) || message.expiresAt <= Date.now()) return null;
+    if (message.section != null && !/^(160|170|180|190|200|210|220|230)$/.test(message.section)) return null;
+    return { ...message, path: './rwis-map#goryeong' + (message.section ? '/0120CZ' + message.section : '') };
+  }
   if (message.kind === 'test') return { ...message, path: './rwis.html' };
   if (!Number.isSafeInteger(message.at) || !Number.isSafeInteger(message.expiresAt) ||
       message.at > Date.now() || message.expiresAt <= Date.now()) return null;

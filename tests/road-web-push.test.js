@@ -345,7 +345,7 @@ test('관할 전체 구독은 공식 특보와 살얼음 변경을 종류별로 
     body: body ? JSON.stringify(body) : undefined
   }), '203.0.113.60');
   const { categories } = await (await route('config')).json();
-  assert.deepEqual(categories.map(category => category.id), ['ice', 'warning']);
+  assert.deepEqual(categories.map(category => category.id), ['ice', 'warning', 'briefing']);
   async function enlist(id, selection) {
     const { token } = await (await route('installations', 'POST')).json();
     const get = async () => (await (await route('preferences', 'GET', token)).json()).preferences;
@@ -370,17 +370,160 @@ test('관할 전체 구독은 공식 특보와 살얼음 변경을 종류별로 
   };
   await tick(at, 0);
   const warningTitles = endpoint => sent.filter(item => item.endpoint === endpoint && item.kind === 'warning').map(item => item.title).sort();
-  const expected = ['[비온다] 대설경보 격상', '[비온다] 태풍 예비특보 발표', '[비온다] 호우주의보 해제'].sort();
+  const expected = ['🚨 고령지사 대설경보 격상 · 함양중부', '🌀 고령지사 태풍 예비특보 발표 · 거창군남부', '✅ 고령지사 호우주의보 해제 · 고령군'].sort();
   assert.deepEqual(warningTitles('both'), expected);
   assert.deepEqual(warningTitles('warning'), expected);
   assert.deepEqual(warningTitles('old'), []);
-  const release = sent.find(item => item.endpoint === 'warning' && item.title === '[비온다] 호우주의보 해제');
-  assert.match(release.body, /해제 12-04 08:10 KST$/);
+  const release = sent.find(item => item.endpoint === 'warning' && item.title.includes('호우주의보 해제'));
+  assert.match(release.body, /08:04 발표 · 08:10 해제$/);
   await tick(at + 5 * minute, 3);
   await tick(at + 10 * minute, 2);
   await tick(at + 15 * minute, 0);
-  assert.deepEqual(sent.filter(item => item.kind !== 'warning').map(item => [item.endpoint, item.section, item.kind]),
-    [['both', '230', 'raised'], ['both', '230', 'reduced'], ['both', '230', 'cleared']]);
+  assert.deepEqual(sent.filter(item => item.kind === 'raised' || item.kind === 'reduced' || item.kind === 'cleared').map(item => [item.endpoint, item.section, item.kind]),
+    [['both', '230', 'raised']]);
   assert.deepEqual(warningTitles('both'), expected);
   assert.equal([...storage.sql.exec('SELECT id FROM warning_notices')].length, 5);
+});
+
+test('구버전의 8구간 전체 구독은 재신청 없이 지사 알림으로 전환하고 개별 구독은 보존한다', { skip: !DatabaseSync }, async () => {
+  const { RoadPushStore } = await import('../cloudflare/road-push-store.js');
+  const env = await vapidEnv();
+  const storage = fixtureStorage();
+  const old = new RoadPushStore(storage, { ...env, ROAD_WEB_PUSH: 'off' }, () => ({}));
+  const scopes = JSON.stringify(['160','170','180','190','200','210','220','230']);
+  for (const [id, sections, levels, recovery] of [['branch', scopes, '[2,3]', 0], ['subset', '["160"]', '[2,3]', 0],
+    ['danger', scopes, '[3]', 0], ['recover', scopes, '[2,3]', 1]]) {
+    old.sql.exec('INSERT INTO road_push_installations(credential, scopes, levels, recovery, changed_at) VALUES (?, ?, ?, ?, 0)',
+      id, sections, levels, recovery);
+  }
+  const store = new RoadPushStore(storage, env, () => ({}));
+  assert.equal(store.installation('branch').categories, '["ice"]');
+  for (const id of ['subset', 'danger', 'recover']) assert.equal(store.installation(id).categories, null);
+  assert.equal(store.row('SELECT COUNT(*) AS count FROM road_push_deliveries').count, 0);
+});
+
+test('고령지사 휴대폰 알림 12가지 · 구독 → 수집 → 발송 대기열 → 서비스워커 표시', { skip: !DatabaseSync }, async t => {
+  const { RoadPushStore } = await import('../cloudflare/road-push-store.js');
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { RWIS_SECTIONS } = await import('../public/rwis-scope.js');
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const env = await vapidEnv();
+  const at = time => Date.parse('2026-12-09T' + time + ':00+09:00');
+  const categories = ['ice', 'warning', 'briefing'];
+  const four = { 170: 2, 180: 2, 190: 2, 210: 2 };
+  const render = readFileSync(require.resolve('../public/road-push-sw.js'), 'utf8');
+
+  async function setup(t, { initial = {}, selected = categories, snow = false } = {}) {
+    t.mock.timers.enable({ apis: ['Date'], now: at('17:00') });
+    const storage = fixtureStorage();
+    const collector = new AlertCollection({ storage }, {});
+    let zones;
+    const events = [];
+    const refresh = (time, levels, missing = []) => {
+      t.mock.timers.setTime(at(time));
+      zones = Object.fromEntries(RWIS_SECTIONS.map(({ suffix }) => [suffix, missing.includes(suffix)
+        ? { ...zones?.[suffix], held: true } : zone(Date.now() - 9 * minute, levels[suffix] ?? 0)]));
+    };
+    refresh('17:00', initial);
+    const listeners = {};
+    runInNewContext(render, { Date, self: { addEventListener(type, fn) { listeners[type] = fn; },
+      registration: { showNotification: async (title, options) => events.push({ title, ...options }) } } });
+    const store = new RoadPushStore(storage, env, () => zones, async (_v, _s, payload, _n, _e, _topic, allowed) => {
+      assert.ok(allowed());
+      let pending;
+      listeners.push({ data: { json: () => payload }, waitUntil(promise) { pending = promise; } });
+      await pending;
+      return { state: 'accepted' };
+    }, async now => ({
+      stations: ['14209', '14208', '14207'].map(stnId => ({ stnId, time: new Date(now - 4 * minute).toISOString(),
+        roadTemp: Object.values(zones).some(z => z.level === 3) ? -2.9 : Object.values(zones).some(z => z.level === 2) ? 1.8 : 4.2,
+        temp: Object.values(zones).some(z => z.level === 3) ? -1.7 : Object.values(zones).some(z => z.level === 2) ? 0.9 : 3.1 })),
+      precipitation: { time: new Date(now).toISOString(), description: Object.values(zones).some(z => z.level === 3) ? '눈' : '비' },
+      warnings: snow ? [{ kind: '대설', title: '대설경보', level: '경보', region: '합천군서북부' }] : []
+    }));
+    collector.roadPush = store;
+    let token;
+    const request = (path, method, body) => store.route(new Request(origin + '/push/' + path, { method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: body ? JSON.stringify(body) : undefined }), 'fixture');
+    token = (await (await request('installations', 'POST')).json()).token;
+    assert.equal((await request('preferences', 'PUT', { revision: 0, categories: selected, duration: null,
+      subscription: browserSubscription('isolated').subscription })).status, 200);
+    const tick = () => store.tick(Date.now());
+    await tick();
+    assert.equal(events.length, 1);
+    return { events, tick, refresh, test: () => request('test', 'POST'), collect(notices) {
+      collector.storeWarningNotices(notices, Date.now() - 1800000, Date.now() + 1, Date.now(), true);
+    } };
+  }
+  const titles = [
+    '🔔 고령지사 알림이 켜졌습니다', '⚠️ 고령지사 알림 시작 · 현재 살얼음 주의 4구간',
+    '🌙 고령지사 18시 브리핑 · 주의·위험 없음', '🌙 고령지사 18시 브리핑 · 살얼음 주의 4구간 지속',
+    '🌙 고령지사 18시 브리핑 · 2구간 확인 지연', '⚠️ 고령지사 도로살얼음 주의 · 4구간',
+    '🚨 고령지사 도로살얼음 위험 격상 · 2구간', '🚨 고령지사 도로살얼음 위험 · 1구간',
+    '🌧️ 고령지사 호우주의보 발효 · 2곳', '🚨 고령지사 호우경보 격상 · 함양중부',
+    '🔔 [시험] 고령지사 알림이 도착했습니다', '🔔 [시험] 고령지사 현재 살얼음 위험 · 1구간',
+  ];
+  const expectedLines = [
+    ['받을 알림 · 도로살얼음, 기상특보, 매일 18시 브리핑', '현재 관할 8구간 모두 확인 · 살얼음 주의·위험 없음'],
+    ['🛣️ 광주대구선 함양JC–거창IC 외 3구간', '🌡️ 관측 최저 노면 1.8°C · 기온 0.9°C (비)', '✔️ 주의 구간의 위치·온도·노면 상태를 확인하세요.'],
+    ['관할 8구간 모두 확인 · 발효 중인 기상특보 없음', '🌡️ 관측 최저 노면 4.2°C · 기온 3.1°C', '살얼음 17:51 기준 (FSM) · 도로관측 17:56'],
+    ['🛣️ 광주대구선 함양JC–거창IC 외 3구간', '🌡️ 관측 최저 노면 1.8°C · 기온 0.9°C (비)', '✔️ 야간 근무 전 주의 구간의 노면 상태를 확인하세요.'],
+    ['관할 8구간 중 6구간 확인 · 확인된 구간에는 주의·위험 없음', '2구간 확인 지연 · 마지막 자료 16:51','🗺️ 지도를 열어 해당 구간과 마지막 관측 시각을 확인하세요.'],
+    ['🛣️ 광주대구선 함양JC–거창IC 외 3구간', '🌡️ 관측 최저 노면 1.8°C · 기온 0.9°C (비)', '✔️ 주의 구간의 위치·온도·노면 상태를 확인하세요.'],
+    ['🛣️ 광주대구선 해인사IC–고령IC 외 1구간', '🌡️ 관측 최저 노면 −2.9°C · 기온 −1.7°C (눈)', '❗ 위험 구간에 즉시 살포작업을 수행하세요.'],
+    ['🛣️ 광주대구선 해인사IC–고령IC', '🌨️ 대설경보 발효 중 · 합천군서북부', '❗ 위험 구간에 즉시 살포작업을 수행하세요.'],
+    ['함양중부 · 거창군남부', '기상청 17:40 발표 · 18:00 발효'],
+    ['함양중부 호우주의보 → 호우경보', '기상청 19:20 발표 · 19:30 발효'],
+    ['현재 관할 8구간 모두 확인 · 살얼음 주의·위험 없음', '수신 설정 · 도로살얼음 켜짐 · 기상특보 꺼짐'],
+    ['🛣️ 광주대구선 해인사IC–고령IC', '🌡️ 관측 최저 노면 −2.9°C · 기온 −1.7°C', '⏰ 18:15 기준 상황입니다. 알림을 누르면 해당 구간을 엽니다.'],
+  ];
+  for (let n = 1; n <= 12; n++) await t.test(n + '. ' + titles[n - 1], async t => {
+    const check = await setup(t, { initial: [2, 4, 7].includes(n) ? four : n === 12 ? { 200: 3 } : {},
+      selected: n === 11 ? ['ice'] : n === 9 ? ['warning'] : categories, snow: n === 8 });
+    const { events, tick, refresh } = check;
+    if (n > 2) events.length = 0;
+    if (n >= 3 && n <= 5) {
+      refresh('18:00', n === 4 ? four : {}, n === 5 ? ['160', '170'] : []);
+      await tick();
+      await tick();
+    }
+    if (n >= 6 && n <= 8) {
+      refresh('17:15', n === 6 ? four : n === 7 ? { 200: 3, 210: 3 } : { 200: 3 });
+      await tick();
+      if (n === 6) { refresh('17:20', { ...four, 220: 2 }); await tick(); }
+    }
+    if (n === 9 || n === 10) {
+      refresh(n === 9 ? '18:00' : '19:30', {});
+      const notice = (region, code, clear) => ({ region, regionCode: code, key: 'R-' + code + (clear ? '-c' : '-i'),
+        kind: '호우', level: n === 9 ? '주의보' : '경보', action: n === 10 ? '대치' : clear ? '해제' : '발표',
+        previousLevel: n === 10 ? '주의보' : null,
+        announcedAt: at(n === 10 ? '19:20' : clear ? '18:00' : '17:40'), effectiveAt: Date.now() });
+      const notices = n === 9 ? [notice('함양중부', '1'), notice('거창군남부', '2'), notice('합천군서북부', '3', true), notice('고령군', '4', true)]
+        : [notice('함양중부', '1')];
+      check.collect(notices); check.collect(notices); await tick();
+    }
+    if (n >= 11) {
+      refresh('18:24', n === 12 ? { 200: 3 } : {});
+      assert.equal((await (await check.test()).json()).state, 'accepted');
+    }
+    assert.equal(events.length, n === 9 ? 2 : 1);
+    const received = events.find(e => e.title === titles[n - 1]);
+    assert.ok(received, JSON.stringify(events));
+    assert.equal(received.body, expectedLines[n - 1].join('\n'));
+    if (n === 9) {
+      const release = events.find(e => e.title === '✅ 고령지사 호우주의보 해제 · 2곳');
+      assert.equal(release.body, '합천군서북부 · 고령군\n기상청 18:00 해제');
+      assert.notEqual(release.tag, received.tag);
+    }
+    if (n === 12) assert.equal(received.data.path, './rwis-map#goryeong/0120CZ200');
+    if (n === 11) {
+      refresh('18:30', { 200: 3 }); await tick();
+      assert.equal(events.pop().title, '🚨 고령지사 도로살얼음 위험 · 1구간', '시험 후 실제 첫 위험도 발송');
+    }
+    if (process.env.BIONDA_PRINT_CASES === '1') {
+      for (const e of events) console.log(JSON.stringify({ scenario: n, title: e.title, body: e.body, path: e.data.path }));
+    }
+  });
 });

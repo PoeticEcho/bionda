@@ -113,6 +113,9 @@ function render({ fill = false } = {}) {
   find('roadPushTest').disabled = (busy && !testing) || !enabled;
   find('roadPushDelete').disabled = busy || (!saved.configured && !push.stored);
   for (const input of form.querySelectorAll('input, select')) input.disabled = busy;
+  const briefing = form.querySelector('[value="briefing"]');
+  briefing.disabled = busy || target?.id !== defaultAlertScope.id;
+  if (target && target.id !== defaultAlertScope.id) briefing.checked = false;
 }
 
 async function action(operation) {
@@ -229,7 +232,10 @@ historyPanel.addEventListener('click', async () => {
       retry_wait: '재시도 대기', cancelled: '취소', expired: '만료', result_unknown: '접수 확인 불가', permanent_failure: '전송 실패' };
     historyItems = events.map(item => {
       let label = '시험';
-      if (item.kind === 'warning') label = `${item.notice.region} ${warningNoticeTitle(item.notice, item.detectedAt)}`;
+      if (item.kind === 'welcome') label = '고령지사 알림 시작';
+      else if (item.kind === 'briefing') label = '고령지사 18시 브리핑';
+      else if (item.kind === 'branch') label = '고령지사 살얼음 ' + (item.level === 3 ? '위험' : '주의');
+      else if (item.kind === 'warning') label = `${[...new Set((item.notices || [item.notice]).map(n => n.region))].join(' · ')} ${warningNoticeTitle(item.notice, item.detectedAt)}`;
       else if (item.kind !== 'test') {
         const stage = item.kind === 'cleared' ? '해제' : item.kind === 'reduced' ? '주의로 완화' : item.level === 3 ? '위험' : '주의';
         label = `${sectionName.get(item.section)} ${stage}`;

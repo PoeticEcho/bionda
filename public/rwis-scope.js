@@ -128,6 +128,34 @@ export function isReplacedWarningNotice(event, notices) {
 }
 
 export const WEB_ALERT_CATEGORIES = [
-  { id: 'ice', label: '도로살얼음 변경 알림' },
-  { id: 'warning', label: '재난 특보 알림' }
+  { id: 'ice', label: '도로살얼음' },
+  { id: 'warning', label: '기상특보' },
+  { id: 'briefing', label: '18시 브리핑' }
 ];
+
+export function groupBranchNotices(notices) {
+  const groups = new Map();
+  for (const n of notices) {
+    const key = [n.announcedAt, n.effectiveAt, n.kind, n.level, n.action, n.previousLevel].join('|');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
+  }
+  return [...groups.values()];
+}
+
+export function branchNoticeText(notices, now) {
+  const n = notices[0];
+  const clear = isWarningNoticeClear(n);
+  const regions = [...new Set(notices.map(item => item.region))];
+  const time = at => new Date(at + 9 * 3600000).toISOString().slice(11, 16);
+  const name = n.kind + (n.level === '예비특보' ? ' ' : '') + n.level;
+  const upgrading = n.previousLevel && ['예비특보', '주의보', '경보'].indexOf(n.level) > ['예비특보', '주의보', '경보'].indexOf(n.previousLevel);
+  const icon = clear ? '✅' : upgrading ? '🚨' : ({ 호우: '🌧️', 대설: '🌨️', 태풍: '🌀' }[n.kind] || '📢');
+  const label = n.action === '발표' && n.level !== '예비특보' ? name + ' 발효' : warningNoticeTitle(n, now).replace(/ 예정$/, '');
+  const schedule = n.effectiveAt > now ? ' 예정' : '';
+  const change = n.previousLevel ? ' ' + n.kind + n.previousLevel + ' → ' + name : '';
+  const clock = clear && n.announcedAt === n.effectiveAt ? '기상청 ' + time(n.effectiveAt) + ' ' + warningNoticeTimeLabel(n)
+    : '기상청 ' + time(n.announcedAt) + ' 발표 · ' + time(n.effectiveAt) + ' ' + warningNoticeTimeLabel(n) + schedule;
+  return { title: icon + ' 고령지사 ' + label + schedule + ' · ' + (regions.length === 1 ? regions[0] : regions.length + '곳'),
+    body: regions.join(' · ') + change + '\n' + clock };
+}

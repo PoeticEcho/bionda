@@ -1,10 +1,12 @@
 import {
-  freshRisk, mergeRiskLocations, readSections, riskChanges, riskNames, scopedObservations,
+  freshRisk, readSections, riskChanges, riskNames, scopedObservations,
   strongestWarning, temperatureSummary,
 } from './rwis-map-risk.js?v=notification-sections';
 import { RWIS_SECTIONS, WEB_ALERT_CATEGORIES } from './rwis-scope.js';
 
 export const defaultAlertScope = { id: 'goryeong', name: '고령지사', branchIds: ['goryeong'] };
+const pushSetupKey = 'bionda:push:setup-started';
+const defaultCategories = ['ice', 'warning'];
 const categoryIds = WEB_ALERT_CATEGORIES.map(category => category.id);
 const settingsKey = 'bionda.rwis.alert-settings';
 const previousScopeKey = 'bionda.rwis-map.watch';
@@ -108,14 +110,14 @@ export function readRwisAlertSettings() {
     scopeId,
     scopeName: scopeId === defaultAlertScope.id ? defaultAlertScope.name : '',
     enabled: Boolean(previous) && (typeof enabled === 'boolean' ? enabled : browserAlertPermission() === 'granted'),
-    categories: [...categoryIds],
+    categories: [...defaultCategories],
     duration: previous ? 8 : null,
     configured: Boolean(previous),
   };
 }
 
 function normalizeCategories(categories) {
-  return Array.isArray(categories) ? categoryIds.filter(category => categories.includes(category)) : [...categoryIds];
+  return Array.isArray(categories) ? categoryIds.filter(category => categories.includes(category)) : [...defaultCategories];
 }
 
 function normalizeDuration(duration) {
@@ -146,6 +148,9 @@ export function saveRwisAlertSettings(scope, enabled, currentName, options = {})
   if (enabled && scope.id !== defaultAlertScope.id && !normalizeCategories(categories).includes('ice')) {
     throw new Error('이 관할에서는 도로살얼음 알림을 선택해 주세요. 재난 특보는 고령지사에서 제공됩니다.');
   }
+  if (scope.id === defaultAlertScope.id && enabled && 'PushManager' in window) {
+    localStorage.setItem(pushSetupKey, String(Date.now()));
+  }
   writeRwisAlertSettings({
     scopeId: scope.id, scopeName: scope.name, enabled,
     categories: categories === undefined ? undefined : normalizeCategories(categories),
@@ -169,7 +174,7 @@ export function adoptWebPushAlertSettings(preferences) {
 export function clearRwisAlertSettings() {
   writeRwisAlertSettings({
     scopeId: defaultAlertScope.id, scopeName: defaultAlertScope.name, enabled: false,
-    categories: [...categoryIds], duration: null, configured: false,
+    categories: [...defaultCategories], duration: null, configured: false,
   });
 }
 
@@ -189,6 +194,15 @@ export function canReceiveRwisAlert(scopeId, category) {
   const available = saved.categories.filter(id => id === 'ice' || scopeId === defaultAlertScope.id);
   return saved.scopeId === scopeId && saved.enabled && browserAlertPermission() === 'granted' &&
     (category ? available.includes(category) : available.length > 0);
+}
+
+export function finishBackgroundSetup() {
+  localStorage.removeItem(pushSetupKey);
+}
+
+function backgroundSetupPending(scope) {
+  const started = Number(localStorage.getItem(pushSetupKey));
+  return scope.id === defaultAlertScope.id && started > 0 && Date.now() - started < 60000;
 }
 
 function activeBackgroundPush() {
@@ -261,9 +275,9 @@ async function currentPrecipitation(stations, sections) {
 }
 
 function notificationLocations(sections) {
-  const range = mergeRiskLocations(sections)[0];
-  const remainder = sections.length - range.count;
-  return { sectionIds: range.sectionIds, text: range.label.replaceAll('↔', '–') + (remainder ? ' 외 ' + remainder + '구간' : '') };
+  const first = sections[0];
+  return { sectionIds: [first.id], text: first.road + ' ' + first.name.replaceAll('-', '–') +
+    (sections.length > 1 ? ' 외 ' + (sections.length - 1) + '구간' : '') };
 }
 
 function formatTemperatures({ count, roadMin, airMin }) {
@@ -323,8 +337,11 @@ export async function deliverRwisTestAlert(scope, network, snapshot, readObserva
   const complete = level >= 0 && observed.every(section => section.complete && section.grade !== null);
   const summary = risk ? '현재 살얼음 ' + riskNames[level] + ' · ' + risk.count + '구간'
     : current && complete ? '현재 주의·위험 구간이 없습니다.' : '자료 지연·미수신으로 현재 위험 여부를 확인할 수 없습니다.';
-  const title = '🔔 [시험] ' + scope.name + ' ' + (risk ? summary : '알림 수신 확인');
-  const lines = risk ? [...risk.lines] : ['📋 ' + summary];
+  const title = '🔔 [시험] ' + scope.name + ' ' + (risk ? summary : '알림이 도착했습니다');
+  const settings = readRwisAlertSettings();
+  const lines = risk ? [...risk.lines] : [current && complete
+    ? '현재 관할 ' + observed.length + '구간 모두 확인 · 살얼음 주의·위험 없음' : '📋 ' + summary,
+    '수신 설정 · 도로살얼음 켜짐 · 기상특보 ' + (settings.categories.includes('warning') ? '켜짐' : '꺼짐')];
   if (risk || (current && complete)) {
     const target = risk ? '해당 구간을' : '관할 지도를';
     lines.push('⏰ ' + kstClock.format(Date.parse(sample.tmKst)) + ' 기준 상황입니다. 알림을 누르면 ' + target + ' 엽니다.');
@@ -336,7 +353,7 @@ export async function deliverRwisTestAlert(scope, network, snapshot, readObserva
 }
 
 export async function notifyRwisWatch(scope, network, snapshot, readObservations, onAlert) {
-  if (!scope || !canReceiveRwisAlert(scope.id, 'ice') || !freshRisk(snapshot)) return;
+  if (!scope || backgroundSetupPending(scope) || !canReceiveRwisAlert(scope.id, 'ice') || !freshRisk(snapshot)) return;
   const key = episodeKey + ':' + scope.id;
   const previousEpisode = () => {
     const saved = readStored(key) || readStored(episodeKey);
@@ -369,6 +386,7 @@ export async function notifyRwisWatch(scope, network, snapshot, readObservations
       const push = scope.id === defaultAlertScope.id ? activeBackgroundPush() : null;
       const pushCovers = push?.categories?.includes('ice') && push.levels?.includes(alert) &&
         RWIS_SECTIONS.every(section => push.scopes?.includes(section.suffix));
+      if (backgroundSetupPending(scope)) return;
       if (!pushCovers) await showScopeNotification(registration, scope, title, body, false, sectionIds);
       localStorage.setItem(key, JSON.stringify(nextEpisode));
     } catch {}

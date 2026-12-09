@@ -12,7 +12,7 @@ const cartoSrc = fs.readFileSync(path.join(ROOT, 'lib', 'carto-tiles.mjs'), 'utf
 const cctvSrc = fs.readFileSync(path.join(ROOT, 'lib', 'cctv-its.js'), 'utf8');
 const rwisSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'rwis-worker.js'), 'utf8');
 const scopeSrc = fs.readFileSync(path.join(ROOT, 'public', 'rwis-scope.js'), 'utf8');
-const roadPushSrc = ['web-push.js', 'road-push-policy.js', 'road-push-store.js']
+const roadPushSrc = ['web-push.js', 'road-push-policy.js', 'branch-push.js', 'road-push-store.js']
   .map(file => fs.readFileSync(path.join(ROOT, 'cloudflare', file), 'utf8')).join('\n')
   .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const collectionSrc = fs.readFileSync(path.join(ROOT, 'cloudflare', 'weather-alert-collection.js'), 'utf8');

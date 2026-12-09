@@ -1,5 +1,5 @@
 import { apiUrl } from './config.js';
-import { isReplacedWarningNotice, isWarningNoticeClear, warningNoticeTimeLabel, warningNoticeTitle } from './rwis-scope.js?v=warning-clear';
+import { groupBranchNotices, branchNoticeText, isReplacedWarningNotice, isWarningNoticeClear, warningNoticeTimeLabel, warningNoticeTitle } from './rwis-scope.js?v=warning-clear';
 
 export { warningNoticeTitle };
 
@@ -57,17 +57,7 @@ function deviceWarningEnabled(deviceAlerts) {
 async function showDeviceWarning(notices, deviceAlerts) {
   const latest = notices[0];
   const now = Date.now();
-  const titles = notices.map(event => warningNoticeTitle(event, now));
-  const single = notices.length === 1;
-  const groupTitle = titles.every(title => title === titles[0]) ? titles[0]
-    : isWarningNoticeClear(latest) ? '기상특보 해제·취소' : '기상특보 발효·변경';
-  const icon = isWarningNoticeClear(latest) ? '✅' : !notices.every(event => event.kind === latest.kind) ? '📢'
-    : ({ 대설: '🌨️', 호우: '🌧️', 태풍: '🌀' }[latest.kind] || '📢');
-  const title = icon + ' ' + (single ? `${latest.region} ${titles[0]}` : `${groupTitle} · ${notices.length}건`);
-  const time = event => kstNoticeTime.format(Number.isFinite(event.effectiveAt) ? event.effectiveAt : event.announcedAt);
-  const body = single
-    ? `⏰ 기상청 특보 · ${warningNoticeTimeLabel(latest)} ${time(latest)} KST`
-    : notices.map((event, index) => `📍 ${event.region} ${titles[index]} · ${time(event)} KST`).join('\n');
+  const { title, body } = branchNoticeText(notices, now);
   const path = './diagnostics.html#officialWarningNotices';
   const options = { body,
     icon: './apple-touch-icon.png', tag: 'bionda-warning-' + String(latest.key || latest.id).replaceAll('|', '-'),
@@ -136,10 +126,7 @@ export function startOfficialWarningNotices(container, {
           now - event.announcedAt < 30 * MINUTE && !isReplacedWarningNotice(event, fresh));
         if (notices.length) {
           if (deviceAlerts) {
-            const releases = notices.filter(isWarningNoticeClear);
-            const updates = notices.filter(event => !isWarningNoticeClear(event));
-            if (updates.length) void showDeviceWarning(updates, deviceAlerts);
-            if (releases.length) void showDeviceWarning(releases, deviceAlerts);
+            for (const group of groupBranchNotices(notices)) void showDeviceWarning(group, deviceAlerts);
           }
           onNotice(notices);
         }

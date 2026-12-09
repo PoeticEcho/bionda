@@ -1,4 +1,4 @@
-import { RWIS_SECTIONS, warningNoticeTimeLabel, warningNoticeTitle } from '../public/rwis-scope.js';
+import { RWIS_SECTIONS, branchNoticeText } from '../public/rwis-scope.js';
 
 export const ROAD_PUSH_POLICY = '012-ice-both-v1';
 export const PUSH_SECTIONS = new Map(RWIS_SECTIONS.map(section => [section.suffix, section]));
@@ -61,19 +61,10 @@ export function warningPushEvent(notice, receivedAt) {
 }
 
 export function roadPushPayload(event) {
-  if (event.kind === 'test') return {
-    v: 1, id: event.id, kind: 'test', title: '[비온다] 시험 알림',
-    body: '현재 기기의 Web Push 수신 시험입니다.'
+  if (event.kind === 'warning') return {
+    v: 1, id: event.id, kind: 'warning', at: event.slot, expiresAt: event.expiresAt,
+    ...branchNoticeText(event.notices || [event.notice], event.detectedAt)
   };
-  if (event.kind === 'warning') {
-    const { notice } = event;
-    const effective = new Date(notice.effectiveAt + 9 * 3600000).toISOString();
-    return {
-      v: 1, id: event.id, kind: event.kind, at: event.slot, expiresAt: event.expiresAt,
-      title: `[비온다] ${warningNoticeTitle(notice, event.detectedAt)}`,
-      body: `${notice.region} · ${warningNoticeTimeLabel(notice)} ${effective.slice(5, 10)} ${effective.slice(11, 16)} KST`
-    };
-  }
   const section = PUSH_SECTIONS.get(event.section);
   const label = ['안전', '관심', '주의', '위험'];
   const localTime = new Date(event.slot + 9 * 3600000).toISOString().slice(11, 16);
