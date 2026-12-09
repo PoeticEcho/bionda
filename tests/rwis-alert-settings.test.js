@@ -77,3 +77,75 @@ test('RWIS alerts default to Goryeong without opting in and preserve the previou
   assert.equal(readRwisAlertSettings().configured, false);
   assert.equal(canReceiveRwisAlert('goryeong'), false);
 });
+
+test('시험 알림은 관할 위험 구간과 한국 기준시각을 표시하고 실제 알림 이력을 쓰지 않는다', async t => {
+  const { deliverRwisTestAlert, defaultAlertScope } = await import('../public/rwis-browser-alerts.js');
+  const tmKst = '2026-12-09T18:15:00+09:00';
+  t.mock.method(Date, 'now', () => Date.parse(tmKst));
+  const notifications = [];
+  const settings = { enabled: true, scopeId: 'goryeong', categories: ['ice', 'warning'] };
+  const registration = { active: true, showNotification: (title, options) => notifications.push({ title, ...options }) };
+  for (const [key, value] of Object.entries({
+    window: { Notification: {} }, Notification: { permission: 'granted' },
+    navigator: { serviceWorker: { register: async () => registration } },
+    localStorage: { getItem: key => key === 'bionda.rwis.alert-settings' ? JSON.stringify(settings) : null },
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const road = '광주대구선';
+  const network = { goryeong: { sections: [['0120CZ200', road, '해인사IC-고령IC', [
+    ['link', 0, [[[35, 128], [35, 128.03]]]],
+  ]]] } };
+  const observations = async () => [{
+    road, id: 1, lat: 35, lon: 128.01, observedAt: tmKst, roadTemp: -2.9, airTemp: -1.7,
+  }];
+  for (const levels of [{ link: 3 }, { link: 0 }, {}]) {
+    await deliverRwisTestAlert(defaultAlertScope, network, { ok: true, tmKst, levels }, observations);
+  }
+  assert.equal(notifications[0].title, '🔔 [시험] 고령지사 현재 살얼음 위험 · 1구간');
+  assert.equal(notifications[0].body, [
+    '🛣️ 광주대구선 해인사IC–고령IC', '🌡️ 관측 최저 노면 −2.9°C · 기온 −1.7°C',
+    '⏰ 18:15 기준 상황입니다. 알림을 누르면 해당 구간을 엽니다.',
+  ].join('\n'));
+  assert.equal(notifications[0].data.path, './rwis-map#goryeong/0120CZ200');
+  assert.match(notifications[1].body, /주의·위험 구간이 없습니다/);
+  assert.match(notifications[2].body, /확인할 수 없습니다/);
+  assert.equal(notifications[2].data.path, './rwis-map#goryeong');
+});
+
+test('설치 앱 최초 안내는 한 번만 표시하고 기기 권한은 사용자 요청 시에만 묻는다', async t => {
+  const { offerInstalledAlertSetup } = await import('../public/notification-permission-ui.js');
+  const { requestRwisAlertPermission } = await import('../public/rwis-browser-alerts.js');
+  const storage = new Map();
+  let installed = false;
+  let prompts = 0;
+  let introductions = 0;
+  const notification = { permission: 'default', requestPermission: async () => { prompts++; return 'default'; } };
+  for (const [key, value] of Object.entries({
+    window: { isSecureContext: true, Notification: notification }, Notification: notification,
+    navigator: { serviceWorker: {} }, matchMedia: () => ({ matches: installed }),
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const launch = () => offerInstalledAlertSetup(() => introductions++);
+  launch();
+  assert.equal(introductions, 0);
+  installed = true;
+  launch();
+  launch();
+  assert.equal(introductions, 1);
+  assert.equal(prompts, 0);
+  assert.equal(await requestRwisAlertPermission(), 'default');
+  notification.permission = 'denied';
+  assert.equal(await requestRwisAlertPermission(), 'denied');
+  assert.equal(prompts, 1);
+  storage.clear();
+  storage.set('bionda.rwis.alert-settings', JSON.stringify({ enabled: false, scopeId: 'goryeong' }));
+  launch();
+  assert.equal(introductions, 1);
+});

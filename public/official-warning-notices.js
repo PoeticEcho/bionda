@@ -61,11 +61,13 @@ async function showDeviceWarning(notices, deviceAlerts) {
   const single = notices.length === 1;
   const groupTitle = titles.every(title => title === titles[0]) ? titles[0]
     : isWarningNoticeClear(latest) ? '기상특보 해제·취소' : '기상특보 발효·변경';
-  const title = single ? `${latest.region} ${titles[0]}` : `${groupTitle} · ${notices.length}건`;
+  const icon = isWarningNoticeClear(latest) ? '✅' : !notices.every(event => event.kind === latest.kind) ? '📢'
+    : ({ 대설: '🌨️', 호우: '🌧️', 태풍: '🌀' }[latest.kind] || '📢');
+  const title = icon + ' ' + (single ? `${latest.region} ${titles[0]}` : `${groupTitle} · ${notices.length}건`);
   const time = event => kstNoticeTime.format(Number.isFinite(event.effectiveAt) ? event.effectiveAt : event.announcedAt);
   const body = single
-    ? `기상청 특보 · ${warningNoticeTimeLabel(latest)} ${time(latest)} KST`
-    : notices.map((event, index) => `${event.region} ${titles[index]} · ${time(event)} KST`).join('\n');
+    ? `⏰ 기상청 특보 · ${warningNoticeTimeLabel(latest)} ${time(latest)} KST`
+    : notices.map((event, index) => `📍 ${event.region} ${titles[index]} · ${time(event)} KST`).join('\n');
   const path = './diagnostics.html#officialWarningNotices';
   const options = { body,
     icon: './apple-touch-icon.png', tag: 'bionda-warning-' + String(latest.key || latest.id).replaceAll('|', '-'),
