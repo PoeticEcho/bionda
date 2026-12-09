@@ -1,6 +1,6 @@
 import {
   acceptRiskSnapshot, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
-} from './rwis-map-risk.js?v=validated-snapshot';
+} from './rwis-map-risk.js?v=notification-sections';
 import { placeRoadLabel, roadLabelCollisions } from './rwis-map-labels.js?v=station-status';
 import {
   browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, deliverRwisTestAlert, fetchRwisAlertObservations,
@@ -553,10 +553,11 @@ function drawScopeBase() {
   }).addTo(lines);
 }
 
-function fitScope() {
+function fitScope(sectionBounds) {
   const bounds = lines.getBounds();
   fitButton.disabled = !bounds.isValid();
-  if (fitButton.disabled) map.setView([36.1, 127.9], 7);
+  if (sectionBounds?.isValid()) fit(sectionBounds);
+  else if (fitButton.disabled) map.setView([36.1, 127.9], 7);
   else fit(bounds);
 }
 
@@ -763,12 +764,12 @@ async function sendTestAlert() {
   if (testingAlert || !target || !canReceiveRwisAlert(target.id)) return;
   testingAlert = true;
   updateBrowserStatus();
-  testAlertStatus.textContent = '테스트 알림을 준비하는 중입니다.';
+  testAlertStatus.textContent = '시험 알림을 준비하는 중입니다.';
   try {
     const summary = await deliverRwisTestAlert(target, network, riskAvailable ? snapshot : null, readObservations);
-    testAlertStatus.textContent = summary + ' · 기기 알림에서 [테스트]를 확인해 주세요.';
+    testAlertStatus.textContent = summary + ' · 기기 알림에서 [시험]를 확인해 주세요.';
   } catch {
-    testAlertStatus.textContent = '테스트 알림을 표시하지 못했습니다. 알림 대상과 브라우저 권한을 확인해 주세요.';
+    testAlertStatus.textContent = '시험 알림을 표시하지 못했습니다. 알림 대상과 브라우저 권한을 확인해 주세요.';
   } finally {
     testingAlert = false;
     updateBrowserStatus();
@@ -851,13 +852,22 @@ temperatureToggle.addEventListener('change', () => refreshObservationLayer());
 humidityToggle.addEventListener('change', () => refreshObservationLayer());
 
 async function showScope() {
-  const requested = alertScopes.has(location.hash.slice(1)) || location.hash === '#all'
-    ? location.hash.slice(1) : defaultAlertScope.id;
+  const [scopeId, selectedIds] = location.hash.slice(1).split('/');
+  const requested = alertScopes.has(scopeId) || scopeId === 'all' ? scopeId : defaultAlertScope.id;
   const branch = branches.find(entry => entry.id === requested);
   const currentRequest = ++requestId;
   map.closePopup();
   visibleBranch = branch || null;
   scope = alertScopes.get(requested) || { id: 'all', name: '전국 전체', branchIds: branches.map(item => item.id) };
+  let sectionBounds;
+  if (selectedIds && requested === scopeId) {
+    const ids = new Set(selectedIds.split(','));
+    const sections = scope.branchIds.flatMap(id => network[id]?.sections || []);
+    const points = sections.filter(([id]) => ids.has(id))
+      .flatMap(([, , , links]) => links.flatMap(([, , paths]) => paths.flat()));
+    sectionBounds = L.latLngBounds(points);
+    history.replaceState(history.state, '', location.pathname + location.search + '#' + scopeId);
+  }
   quickBranch.value = scope.id;
   document.querySelector('#display-scope-note').hidden = Boolean(branch);
   document.querySelector('#headquarters').textContent = branch?.headquarters || '';
@@ -873,7 +883,7 @@ async function showScope() {
   for (const layer of [marks, junctionMarkers, junctionLeaders, facilities]) layer.clearLayers();
   drawScopeBase();
   setStationLabels();
-  fitScope();
+  fitScope(sectionBounds);
   drawMarks();
   showRisk();
   if (!branch) return;
@@ -883,7 +893,7 @@ async function showScope() {
     detail = data;
     setStationLabels();
     drawBranch(data);
-    fitScope();
+    fitScope(sectionBounds);
     for (const control of [...controls, junctionToggle]) control.disabled = false;
     const total = data.spans.reduce((sum, span) => sum + span.km, 0);
     const missing = data.spans.filter(span => !span.line && !data.fallback.some(item => item.road === span.road)).length;

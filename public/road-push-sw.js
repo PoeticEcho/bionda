@@ -45,7 +45,7 @@ self.addEventListener('notificationclick', event => {
     if (path.href === previousWarnings.href) path = warnings;
     const branchMap = new URL('./rwis-map', scope);
     const isBranchMap = path.origin === branchMap.origin && path.pathname === branchMap.pathname &&
-      /^#[a-z0-9-]{1,48}$/.test(path.hash) && !path.search;
+      /^#[a-z0-9-]{1,48}(?:\/[A-Za-z0-9_-]{1,48}(?:,[A-Za-z0-9_-]{1,48})*)?$/.test(path.hash) && !path.search;
     if (!isBranchMap && path.href !== warnings.href &&
         (path.origin !== dashboard.origin || path.pathname !== dashboard.pathname)) return;
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

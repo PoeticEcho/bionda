@@ -77,7 +77,7 @@ export function mergeRiskLocations(sections) {
       const [first, last] = links[index];
       let from = first;
       let to = last;
-      let count = 1;
+      const sectionIds = [group[index].id];
       if (links[index].length === 2) {
         for (const side of ['from', 'to']) {
           let end = side === 'from' ? from : to;
@@ -87,7 +87,7 @@ export function mergeRiskLocations(sections) {
             const other = links[next].find(name => name !== end);
             if (!other || other === (side === 'from' ? to : from)) break;
             remaining.delete(next);
-            count++;
+            sectionIds.push(group[next].id);
             end = other;
           }
           if (side === 'from') from = end;
@@ -95,7 +95,7 @@ export function mergeRiskLocations(sections) {
         }
       }
       const { road, name } = group[index];
-      ranges.push({ label: road + ' ' + (last ? from + '↔' + to : name), count });
+      ranges.push({ label: road + ' ' + (last ? from + '↔' + to : name), count: sectionIds.length, sectionIds });
     }
   }
   return ranges;

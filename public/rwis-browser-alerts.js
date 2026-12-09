@@ -1,7 +1,7 @@
 import {
   freshRisk, mergeRiskLocations, readSections, riskChanges, riskNames, scopedObservations,
   strongestWarning, temperatureSummary,
-} from './rwis-map-risk.js?v=validated-snapshot';
+} from './rwis-map-risk.js?v=notification-sections';
 import { RWIS_SECTIONS, WEB_ALERT_CATEGORIES } from './rwis-scope.js';
 
 export const defaultAlertScope = { id: 'goryeong', name: '고령지사', branchIds: ['goryeong'] };
@@ -225,7 +225,7 @@ async function localWarning(stations) {
     const { warning, names } = match;
     const region = names.length ? ' (' + names[0] + (names.length > 1 ? ' 외 ' + (names.length - 1) + '곳' : '') + ')' : '';
     const icon = { 대설: '🌨', 호우: '🌧', 한파: '🥶' }[warning.kind] || '⚠️';
-    return icon + warning.title + (warning.level === '예비특보' ? ' 발표' : ' 발효 중') + region;
+    return icon + ' ' + warning.title + (warning.level === '예비특보' ? ' 발표' : ' 발효 중') + region;
   } catch {
     return '';
   }
@@ -257,33 +257,33 @@ async function currentPrecipitation(stations, sections) {
 function notificationLocations(sections) {
   const range = mergeRiskLocations(sections)[0];
   const remainder = sections.length - range.count;
-  return range.label.replaceAll('↔', '-') + (remainder ? ' 외 ' + remainder + '구간' : '');
+  return { sectionIds: range.sectionIds, text: range.label.replaceAll('↔', '–') + (remainder ? ' 외 ' + remainder + '구간' : '') };
 }
 
 function formatTemperatures({ count, roadMin, airMin }) {
   if (!count) return '인근 관측값 없음';
-  const format = value => value === null ? '미수신' : value.toFixed(1) + '°C';
+  const format = value => value === null ? '미수신' : value.toFixed(1).replace('-', '−') + '°C';
   return '관측 최저 노면 ' + format(roadMin) + ' · 기온 ' + format(airMin);
 }
 
-async function describeRiskNotification(scope, observed, level, readObservations) {
-  const sections = observed.filter(section => section.grade >= 2).sort((a, b) => b.grade - a.grade);
-  const title = '⚠️' + scope.name + ' 도로살얼음 ' + riskNames[level] + ' 알림 ❄️';
+async function describeRiskNotification(observed, level, readObservations, test = false) {
+  const sections = observed.filter(section => section.grade === level);
+  const location = notificationLocations(sections);
   const observations = await readObservations();
   const stations = scopedObservations(observations, sections);
   const [warning, precipitation] = await Promise.all([
-    readRwisAlertSettings().categories.includes('warning') ? localWarning(stations) : '', currentPrecipitation(stations, sections),
+    !test && readRwisAlertSettings().categories.includes('warning') ? localWarning(stations) : '', test ? '' : currentPrecipitation(stations, sections),
   ]);
   const temperatures = formatTemperatures(temperatureSummary(sections, observations));
   const weather = (readRwisAlertSettings().categories.includes('warning') ? warning : '') ||
-    '🌡' + temperatures + (precipitation ? ' (' + precipitation + ')' : '');
-  return { title, lines: ['🛣' + notificationLocations(sections), weather] };
+    '🌡️ ' + temperatures + (precipitation ? ' (' + precipitation + ')' : '');
+  return { count: sections.length, sectionIds: location.sectionIds, lines: ['🛣️ ' + location.text, weather] };
 }
 
-function showScopeNotification(registration, scope, title, body, test = false) {
+function showScopeNotification(registration, scope, title, body, test = false, sectionIds = []) {
   return registration.showNotification(title, {
     body, icon: './apple-touch-icon.png', tag: (test ? 'rwis-map-test-' : 'rwis-map-') + scope.id, renotify: true,
-    data: { path: './rwis-map#' + scope.id },
+    data: { path: './rwis-map#' + scope.id + (sectionIds.length ? '/' + sectionIds.join(',') : '') },
   });
 }
 
@@ -302,32 +302,30 @@ export async function deliverRwisTestAlert(scope, network, snapshot, readObserva
   if (!readRwisAlertSettings().categories.includes('ice')) {
     const registration = await getNotificationRegistration();
     if (!canReceiveRwisAlert(scope.id, 'warning')) throw new Error('알림 설정이 변경됐습니다.');
-    await showScopeNotification(registration, scope, '[테스트] ' + scope.name + ' 재난 특보 알림',
-      '재난 특보 알림 수신을 확인하는 시험 메시지입니다.', true);
+    await showScopeNotification(registration, scope, '🔔 [시험] ' + scope.name + ' 재난 특보 알림',
+      '📢 재난 특보 알림 수신을 확인하는 시험 메시지입니다.', true);
     return '재난 특보 수신 시험';
   }
   const sample = freshRisk(snapshot) ? snapshot : null;
   const observed = sample ? readSections(network, scope.branchIds, sample.levels) : [];
   const level = Math.max(-1, ...observed.map(section => section.grade ?? -1));
-  let title = scope.name + ' 도로살얼음 알림';
-  let summary = '현재 주의·위험 구간이 없습니다.';
-  let lines = [];
-  if (level >= 2) {
-    ({ title, lines } = await describeRiskNotification(scope, observed, level, readObservations));
-    summary = '현재 ' + riskNames[level] + ' 단계';
-  } else if (level < 0 || observed.some(section => section.grade === null || !section.complete)) {
-    summary = '자료 미수신 또는 지연으로 현재 주의·위험 여부를 확인할 수 없습니다.';
-  }
+  const report = level >= 2 ? await describeRiskNotification(observed, level, readObservations, true) : null;
   const registration = await getNotificationRegistration();
-  if (!canReceiveRwisAlert(scope.id)) throw new Error('설정이 바뀌었습니다. 알림 대상과 브라우저 권한을 확인해 주세요.');
-  if (sample && !freshRisk(sample)) {
-    title = scope.name + ' 도로살얼음 알림';
-    summary = '자료가 지연돼 현재 주의·위험 여부를 확인할 수 없습니다.';
-    lines = [];
+  if (!canReceiveRwisAlert(scope.id, 'ice')) throw new Error('설정이 바뀌었습니다. 알림 대상과 브라우저 권한을 확인해 주세요.');
+  const current = freshRisk(sample);
+  const risk = current && report;
+  const complete = level >= 0 && observed.every(section => section.complete && section.grade !== null);
+  const summary = risk ? '현재 살얼음 ' + riskNames[level] + ' · ' + risk.count + '구간'
+    : current && complete ? '현재 주의·위험 구간이 없습니다.' : '자료 지연·미수신으로 현재 위험 여부를 확인할 수 없습니다.';
+  const title = '🔔 [시험] ' + scope.name + ' ' + (risk ? summary : '알림 수신 확인');
+  const lines = risk ? [...risk.lines] : ['📋 ' + summary];
+  if (risk || (current && complete)) {
+    const target = risk ? '해당 구간을' : '관할 지도를';
+    lines.push('⏰ ' + kstClock.format(Date.parse(sample.tmKst)) + ' 기준 상황입니다. 알림을 누르면 ' + target + ' 엽니다.');
+  } else {
+    lines.push('🗺️ 알림을 누르면 관할 지도를 엽니다.');
   }
-  const basis = sample ? ' · 기상청 ' + kstClock.format(Date.parse(sample.tmKst)) + ' KST 기준' : '';
-  await showScopeNotification(registration, scope, '[테스트] ' + title,
-    [summary + basis, ...lines, '수신 확인용 테스트 알림입니다.'].join('\n'), true);
+  await showScopeNotification(registration, scope, title, lines.join('\n'), true, risk ? risk.sectionIds : []);
   return summary;
 }
 
@@ -353,8 +351,10 @@ export async function notifyRwisWatch(scope, network, snapshot, readObservations
         localStorage.setItem(key, JSON.stringify(nextEpisode));
         return;
       }
-      const { title, lines } = await describeRiskNotification(scope, observed, alert, readObservations);
-      const action = alert === 3 ? '❗️위험 구간에 즉시 살포작업을 수행하세요' : '✔️주의 구간의 위치·온도·노면 상태를 확인하세요';
+      const { lines, count, sectionIds } = await describeRiskNotification(observed, alert, readObservations);
+      const title = (alert === 3 ? '🚨 ' : '⚠️ ') + scope.name + ' 도로살얼음 ' + riskNames[alert] +
+        (alert === 3 && previous?.peak === 2 ? ' 격상' : '') + ' · ' + count + '구간';
+      const action = alert === 3 ? '❗ 위험 구간에 즉시 살포작업을 수행하세요.' : '✔️ 주의 구간의 위치·온도·노면 상태를 확인하세요.';
       const body = [...lines, action].join('\n');
       if (!canReceiveRwisAlert(scope.id, 'ice') || !freshRisk(snapshot)) return;
       onAlert?.(alert, title, body);
@@ -363,7 +363,7 @@ export async function notifyRwisWatch(scope, network, snapshot, readObservations
       const push = scope.id === defaultAlertScope.id ? activeBackgroundPush() : null;
       const pushCovers = push?.categories?.includes('ice') && push.levels?.includes(alert) &&
         RWIS_SECTIONS.every(section => push.scopes?.includes(section.suffix));
-      if (!pushCovers) await showScopeNotification(registration, scope, title, body);
+      if (!pushCovers) await showScopeNotification(registration, scope, title, body, false, sectionIds);
       localStorage.setItem(key, JSON.stringify(nextEpisode));
     } catch {}
   }

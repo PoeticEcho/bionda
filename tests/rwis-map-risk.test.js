@@ -27,13 +27,13 @@ test('경보 구간을 연결하고 같은 노선의 최신 관측값만 최저�
   const { mergeRiskLocations, temperatureSummary } = await import('../public/rwis-map-risk.js');
   const stationPath = [[35, 128], [35, 128.03]];
   const sections = [
-    { grade: 2, road: '광주대구선', name: 'AIC-BJC', paths: [[], [], [stationPath], [], []] },
-    { grade: 2, road: '광주대구선', name: 'CIC-BJC', paths: [[], [], [], [], []] },
-    { grade: 3, road: '광주대구선', name: 'CIC-DIC', paths: [[], [], [], [], []] },
+    { id: 'a', grade: 2, road: '광주대구선', name: 'AIC-BJC', paths: [[], [], [stationPath], [], []] },
+    { id: 'b', grade: 2, road: '광주대구선', name: 'CIC-BJC', paths: [[], [], [], [], []] },
+    { id: 'c', grade: 3, road: '광주대구선', name: 'CIC-DIC', paths: [[], [], [], [], []] },
   ];
   assert.deepEqual(mergeRiskLocations(sections), [
-    { label: '광주대구선 AIC↔CIC', count: 2 },
-    { label: '광주대구선 CIC↔DIC', count: 1 },
+    { label: '광주대구선 AIC↔CIC', count: 2, sectionIds: ['a', 'b'] },
+    { label: '광주대구선 CIC↔DIC', count: 1, sectionIds: ['c'] },
   ]);
   const fresh = { road: '무안광주대구선', lat: 35, lon: 128.01, observedAt: '2026-12-05T11:59:00+09:00' };
   const summary = temperatureSummary(sections, [
