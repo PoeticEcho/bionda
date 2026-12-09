@@ -98,7 +98,7 @@ export function readRwisAlertSettings() {
     return {
       ...saved,
       categories: normalizeCategories(saved.categories),
-      duration: normalizeDuration(saved.duration),
+      duration: saved.duration === undefined && saved.enabled ? 8 : normalizeDuration(saved.duration),
       configured: saved.configured !== false,
     };
   }
@@ -109,7 +109,7 @@ export function readRwisAlertSettings() {
     scopeName: scopeId === defaultAlertScope.id ? defaultAlertScope.name : '',
     enabled: Boolean(previous) && (typeof enabled === 'boolean' ? enabled : browserAlertPermission() === 'granted'),
     categories: [...categoryIds],
-    duration: 8,
+    duration: previous ? 8 : null,
     configured: Boolean(previous),
   };
 }
@@ -119,7 +119,7 @@ function normalizeCategories(categories) {
 }
 
 function normalizeDuration(duration) {
-  return [8, 24, 72, null].includes(duration) ? duration : 8;
+  return [8, 12, 24, 72, null].includes(duration) ? duration : null;
 }
 
 function writeRwisAlertSettings(settings) {
@@ -139,7 +139,7 @@ export function saveRwisAlertSettings(scope, enabled, currentName, options = {})
   )) return false;
   const previous = readStored(settingsKey);
   const categories = options.categories ?? previous?.categories;
-  const duration = options.duration === undefined ? previous?.duration : options.duration;
+  const duration = options.duration === undefined ? current.duration : options.duration;
   if (enabled && normalizeCategories(categories).length === 0) {
     throw new Error('받을 알림을 한 가지 이상 선택해 주세요.');
   }
@@ -149,7 +149,7 @@ export function saveRwisAlertSettings(scope, enabled, currentName, options = {})
   writeRwisAlertSettings({
     scopeId: scope.id, scopeName: scope.name, enabled,
     categories: categories === undefined ? undefined : normalizeCategories(categories),
-    duration: duration === undefined ? undefined : normalizeDuration(duration),
+    duration: normalizeDuration(duration),
   });
   return true;
 }
@@ -169,7 +169,7 @@ export function adoptWebPushAlertSettings(preferences) {
 export function clearRwisAlertSettings() {
   writeRwisAlertSettings({
     scopeId: defaultAlertScope.id, scopeName: defaultAlertScope.name, enabled: false,
-    categories: [...categoryIds], duration: 8, configured: false,
+    categories: [...categoryIds], duration: null, configured: false,
   });
 }
 

@@ -349,15 +349,17 @@ test('관할 전체 구독은 공식 특보와 살얼음 변경을 종류별로 
   async function enlist(id, selection) {
     const { token } = await (await route('installations', 'POST')).json();
     const get = async () => (await (await route('preferences', 'GET', token)).json()).preferences;
-    assert.deepEqual((await get()).categories, ['ice', 'warning']);
+    const initial = await get();
+    assert.deepEqual(initial.categories, ['ice', 'warning']);
+    assert.equal(initial.duration, null);
     const save = (revision, fields) => route('preferences', 'PUT', token,
-      { ...fields, duration: 8, revision, subscription: browserSubscription(id).subscription });
+      { duration: 8, ...fields, revision, subscription: browserSubscription(id).subscription });
     assert.equal((await save(0, { categories: ['unknown'] })).status, 400);
     assert.equal((await save(0, selection)).status, 200);
     return get();
   }
-  await enlist('both', { categories: ['ice', 'warning'] });
-  await enlist('warning', { categories: ['warning'] });
+  assert.equal((await enlist('both', { categories: ['ice', 'warning'], duration: null })).endsAt, null);
+  assert.equal((await enlist('warning', { categories: ['warning'], duration: 12 })).endsAt, start + 12 * 3600000);
   assert.deepEqual((await enlist('old', { scopes: ['160'], levels: [3], recovery: false })).categories, ['ice']);
   const at = start + 15 * minute;
   const tick = async (time, level) => {

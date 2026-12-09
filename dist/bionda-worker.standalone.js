@@ -4895,7 +4895,7 @@ const pushDay = 86400000;
 const pushMaxInstallations = 500;
 const pushAttempts = 3;
 const pushRetention = 30 * pushDay;
-const pushDurationOptions = [8, 24, 72, null];
+const pushDurationOptions = [8, 12, 24, 72, null];
 const allPushCategories = WEB_ALERT_CATEGORIES.map(category => category.id);
 const icePushEvent = event => ['raised', 'reduced', 'cleared'].includes(event.kind);
 const pushApiHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -5072,7 +5072,7 @@ class RoadPushStore {
       categories: row.categories ? JSON.parse(row.categories) : row.scopes ? ['ice'] : allPushCategories,
       scopes: row.scopes ? JSON.parse(row.scopes) : [...PUSH_SECTIONS.keys()],
       levels: row.levels ? JSON.parse(row.levels) : [2, 3],
-      recovery: this.recovery && Boolean(row.recovery), duration: row.scopes ? row.duration : 8,
+      recovery: this.recovery && Boolean(row.recovery), duration: row.scopes ? row.duration : null,
       startedAt: row.started_at, endsAt: row.ends_at, revision: row.revision
     };
   }

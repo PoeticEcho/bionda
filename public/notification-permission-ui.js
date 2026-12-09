@@ -19,7 +19,7 @@ export function permissionHelpNeeded(permission) {
 }
 
 export function permissionMessage(permission) {
-  if (permission === 'denied') return '이 사이트의 알림이 차단되어 있습니다. 아래 안내에 따라 권한을 변경해 주세요.';
+  if (permission === 'denied') return '이 사이트의 알림이 차단되어 있습니다. 권한 설정 방법을 확인해 주세요.';
   if (permission === 'unsupported') return '현재 화면에서는 브라우저 알림을 요청할 수 없습니다.';
   return '받을 항목을 선택하고 ‘권한 허용하고 알림 켜기’를 누른 뒤, 기기에서 ‘허용’을 선택하세요.';
 }
@@ -45,30 +45,30 @@ function permissionSteps() {
 }
 
 export function mountPermissionGuide(container, refresh) {
-  const details = document.createElement('details');
-  details.innerHTML = '<summary>알림 권한 설정 방법</summary><ol></ol><button class="hdr-btn" type="button">권한 다시 확인</button><p role="status"></p>';
-  const list = details.querySelector('ol');
-  for (const text of [...permissionSteps(), '비온다로 돌아와 권한을 다시 확인한 뒤 알림을 켜세요.']) {
-    list.append(Object.assign(document.createElement('li'), { textContent: text }));
-  }
-  details.className = 'permission-guide';
-  container.append(details);
-  const feedback = details.querySelector('p');
-  let previous;
+  const help = document.createElement('dialog');
+  help.className = 'alert-info-dialog';
+  help.setAttribute('aria-label', '알림 권한 설정 방법');
+  help.innerHTML = '<header><strong>알림 권한 설정 방법</strong><form method="dialog"><button>닫기</button></form></header><ol></ol><button type="button">권한 다시 확인</button><p role="status"></p>';
+  const link = document.createElement('button');
+  link.type = 'button';
+  link.className = 'alert-help-link';
+  link.textContent = '권한 안내';
+  container.append(link);
+  document.body.append(help);
+  const feedback = help.querySelector('p');
   function show() {
-    details.open = true;
-    details.querySelector('summary').focus();
-  }
-  function render(permission) {
-    if (previous === permission) return;
-    previous = permission;
-    details.open = permissionHelpNeeded(permission);
+    help.querySelector('ol').replaceChildren(...permissionSteps().map(text =>
+      Object.assign(document.createElement('li'), { textContent: text })));
     feedback.textContent = '';
+    if (!help.open) help.showModal();
   }
-  details.querySelector('button').addEventListener('click', () => {
+  link.addEventListener('click', show);
+  function render(permission) {
+    link.hidden = permissionHelpNeeded(permission);
+  }
+  help.querySelector('button[type="button"]').addEventListener('click', () => {
     refresh();
     const permission = browserAlertPermission();
-    details.open = true;
     feedback.textContent = permission === 'granted' ? '사이트 알림 권한이 허용되었습니다.'
       : permission === 'default' ? '권한을 요청할 수 있습니다. 알림 켜기를 눌러 주세요.' : permissionMessage(permission);
   });
@@ -76,4 +76,40 @@ export function mountPermissionGuide(container, refresh) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   navigator.permissions?.query({ name: 'notifications' }).then(status => status.addEventListener('change', refresh)).catch(() => {});
   return { render, show };
+}
+
+export function setDurationPicker(select, duration) {
+  if (!select.options.length) {
+    for (const hours of [null, 72, 24, 12]) {
+      select.add(new Option(hours === null ? '계속' : hours + '시간', hours === null ? 'continuous' : String(hours)));
+    }
+  }
+  const legacy = select.querySelector('[value="8"]');
+  if (duration === 8 && !legacy) select.add(new Option('8시간 (기존)', '8'));
+  if (duration !== 8) legacy?.remove();
+  select.value = duration === null ? 'continuous' : String(duration);
+}
+
+export function selectedDuration(select) {
+  return select.value === 'continuous' ? null : Number(select.value);
+}
+
+// Count taps even while the first test is still waiting for the push service.
+export function bindTestHint(button, hint) {
+  const key = 'bionda:alert-test-taps:v1';
+  let taps = [];
+  button.addEventListener('click', event => {
+    const now = Date.now();
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(key));
+      if (Array.isArray(stored)) taps = stored;
+    } catch {}
+    taps = [...taps.filter(at => at <= now && now - at < 60000).slice(-2), now];
+    try { sessionStorage.setItem(key, JSON.stringify(taps)); } catch {}
+    hint.hidden = taps.length < 3;
+    if (!hint.hidden) {
+      hint.textContent = '알림이 오지 않나요? 사이트 차단 여부와 휴대폰의 알림 설정을 확인해 보세요.';
+      event.stopImmediatePropagation();
+    }
+  }, true);
 }

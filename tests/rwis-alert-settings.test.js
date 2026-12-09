@@ -25,7 +25,7 @@ test('RWIS alerts default to Goryeong without opting in and preserve the previou
     });
   }
   assert.deepEqual(readRwisAlertSettings(), {
-    scopeId: 'goryeong', scopeName: '고령지사', enabled: false, categories: ['ice', 'warning'], duration: 8, configured: false,
+    scopeId: 'goryeong', scopeName: '고령지사', enabled: false, categories: ['ice', 'warning'], duration: null, configured: false,
   });
   assert.equal(canReceiveRwisAlert('goryeong'), false);
 
@@ -148,4 +148,25 @@ test('설치 앱 최초 안내는 한 번만 표시하고 기기 권한은 사�
   storage.set('bionda.rwis.alert-settings', JSON.stringify({ enabled: false, scopeId: 'goryeong' }));
   launch();
   assert.equal(introductions, 1);
+});
+
+test('시험 버튼은 최근 60초 안의 세 번째 입력부터 추가 전송 대신 권한을 안내한다', async t => {
+  const { bindTestHint } = await import('../public/notification-permission-ui.js');
+  const button = new EventTarget();
+  const hint = { hidden: true };
+  let sends = 0;
+  let now = 10;
+  t.mock.method(Date, 'now', () => now);
+  bindTestHint(button, hint);
+  button.addEventListener('click', () => sends++);
+  for (const at of [10, 30010, 59999]) {
+    now = at;
+    button.dispatchEvent(new Event('click'));
+  }
+  assert.equal(sends, 2);
+  assert.match(hint.textContent, /사이트 차단.*알림 설정/);
+  now = 120000;
+  button.dispatchEvent(new Event('click'));
+  assert.equal(sends, 3);
+  assert.equal(hint.hidden, true);
 });
