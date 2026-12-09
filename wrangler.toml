@@ -13,8 +13,8 @@ enabled = true
 [vars]
 ROAD_LINE_CODE = "14"
 ALERT_COLLECTION_READS = "1"
-# VAPID 운영 키 설정 전에는 위험 전이만 기록한다.
-ROAD_WEB_PUSH = "shadow"
+# 유효한 운영 VAPID 키가 등록된 뒤 기기별 백그라운드 구독을 허용한다.
+ROAD_WEB_PUSH = "live"
 ROAD_WEB_PUSH_ORIGIN = "https://bionda.pages.dev"
 
 # 비밀 키는 여기에 적지 말고 Cloudflare 대시보드(Settings > Variables and Secrets)
