@@ -1,4 +1,4 @@
-import { mountPermissionGuide, offerInstalledAlertSetup, permissionHelpNeeded, permissionMessage } from './notification-permission-ui.js';
+import { bindTestHint, selectedDuration, setDurationPicker, mountPermissionGuide, offerInstalledAlertSetup, permissionHelpNeeded, permissionMessage } from './notification-permission-ui.js';
 import {
   acceptRiskSnapshot, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
 } from './rwis-map-risk.js?v=notification-sections';
@@ -10,13 +10,12 @@ import {
 import { startOfficialWarningNotices } from './official-warning-notices.js?v=warning-details';
 import { refreshRoadWebPush, roadWebPushStatus, syncRoadWebPush, watchRoadWebPush } from './rwis-web-push.js';
 
-const watchButton = document.querySelector('#watch-branch');
+const durationPicker = document.querySelector('#map-duration');
 const watchedButton = document.querySelector('#open-watched');
 const alertScopeSelect = document.querySelector('#alert-branch');
 const alertState = document.querySelector('#alert-state');
 const alertScopeText = document.querySelector('#alert-scope');
 const targetNote = document.querySelector('#alert-target-note');
-const changeAlertScope = document.querySelector('#change-alert-scope');
 const fromDashboard = new URLSearchParams(location.search).get('alerts') === 'dashboard';
 const riskStatus = document.querySelector('#risk-status');
 const riskList = document.querySelector('#risk-list');
@@ -422,32 +421,29 @@ function updateBrowserStatus() {
   const receiving = eligibleAlertScope(confirmed) && canReceiveRwisAlert(saved.scopeId);
   const changed = eligibleAlertScope(target) && target.id !== saved.scopeId;
   if (!categoryEdited) {
+    setDurationPicker(durationPicker, saved.duration);
     for (const input of categoryInputs) input.checked = saved.categories.includes(input.value);
   }
-  const ice = saved.categories.includes('ice') ? '포함' : '제외';
-  const warning = !saved.categories.includes('warning') ? '제외'
-    : saved.scopeId === defaultAlertScope.id ? '포함' : '고령지사 관할에서 제공';
-  categoryStatus.textContent = '저장된 알림 종류 · 도로살얼음 ' + ice + ' · 재난 특보 ' + warning;
-  saveCategories.disabled = !categoryEdited || !confirmed || savingAlert;
+  const scopeWarning = target && target.id !== defaultAlertScope.id && selectedCategories().includes('warning');
+  categoryStatus.hidden = !scopeWarning && saved.categories.includes('warning');
+  categoryStatus.textContent = scopeWarning ? '재난 특보는 고령지사에서 제공합니다.' : '저장된 알림에서 재난 특보 제외';
+  saveCategories.hidden = !changed && !categoryEdited;
+  saveCategories.disabled = !eligibleAlertScope(target) || savingAlert;
   alertState.textContent = receiving ? '알림 ON' : '알림 OFF';
   alertState.dataset.active = String(Boolean(receiving));
   alertScopeText.textContent = '알림 대상 ' + name;
-  watchButton.disabled = !changed || savingAlert;
   watchedButton.hidden = !confirmed || confirmed.id === scope?.id;
   watchedButton.textContent = name + ' 지도 보기';
   targetNote.hidden = !changed;
   targetNote.textContent = changed
-    ? '변경할 대상 ' + target.name + ' · 확인하면 이 지사·본부의 알림을 받습니다.' : '';
-  changeAlertScope.hidden = !changed || !saved.enabled;
-  changeAlertScope.disabled = savingAlert;
-  changeAlertScope.textContent = changed ? target.name + '로 변경' : '알림 대상 변경';
+    ? '저장할 대상 ' + target.name : '';
   guide.render(permission);
   browserAlert.textContent = permissionHelpNeeded(permission) ? '권한 설정 방법 보기'
     : permission === 'default' ? '권한 허용하고 알림 켜기' : saved.enabled ? '알림 끄기' : '알림 켜기';
   browserAlert.disabled = savingAlert || (!permissionHelpNeeded(permission) && !saved.enabled && !eligibleAlertScope(target));
   stopBlockedAlert.hidden = !saved.enabled || permission === 'granted';
   stopBlockedAlert.disabled = savingAlert;
-  testAlert.disabled = testingAlert || savingAlert || !receiving;
+  testAlert.disabled = savingAlert || !receiving;
   browserStatus.textContent = permission !== 'granted' ? permissionMessage(permission)
     : saved.enabled && !eligibleAlertScope(confirmed) ? '저장된 관할의 RWIS 위험등급 자료를 확인 중입니다.'
     : receiving && roadWebPushStatus().active ? '화면을 닫아도 알림을 받습니다.'
@@ -455,7 +451,7 @@ function updateBrowserStatus() {
     : '받을 알림을 선택하고 알림을 켜세요.';
 }
 
-async function applyAlertSettings(target, enabled, requestPermission = false, categories) {
+async function applyAlertSettings(target, enabled, requestPermission = false, categories, duration) {
   if (!target || savingAlert || (enabled && !eligibleAlertScope(target))) return;
   if (Array.isArray(categories) && !categories.length) {
     alertFeedback.hidden = false;
@@ -475,7 +471,7 @@ async function applyAlertSettings(target, enabled, requestPermission = false, ca
         return;
       }
     }
-    if (!saveRwisAlertSettings(target, enabled, alertScopes.get(saved.scopeId)?.name, { categories })) return;
+    if (!saveRwisAlertSettings(target, enabled, alertScopes.get(saved.scopeId)?.name, { categories, duration })) return;
     categoryEdited = false;
     updateBrowserStatus();
     await syncRoadWebPush();
@@ -502,7 +498,8 @@ function openMapSettings(preferDashboardScope = false, firstLaunch = false) {
   alertScopeSelect.value = preferDashboardScope ? defaultAlertScope.id
     : eligibleAlertScope(scope) ? scope.id
     : alertScopes.has(saved.scopeId) ? saved.scopeId : defaultAlertScope.id;
-  document.querySelector('#browser-alert-settings').open = true;
+  document.querySelector('#map-test-hint').hidden = true;
+  testAlertStatus.textContent = '';
   updateBrowserStatus();
   if (!settings.open) {
     settings.showModal();
@@ -513,13 +510,13 @@ function openMapSettings(preferDashboardScope = false, firstLaunch = false) {
 
 openSettings.addEventListener('click', () => openMapSettings());
 alertScopeSelect.addEventListener('change', updateBrowserStatus);
-for (const input of categoryInputs) input.addEventListener('change', () => {
+for (const input of [...categoryInputs, durationPicker]) input.addEventListener('change', () => {
   categoryEdited = true;
   updateBrowserStatus();
 });
 saveCategories.addEventListener('click', () => {
   const saved = readRwisAlertSettings();
-  applyAlertSettings(alertScopes.get(saved.scopeId), saved.enabled, false, selectedCategories());
+  applyAlertSettings(alertScopes.get(alertScopeSelect.value), saved.enabled, false, selectedCategories(), selectedDuration(durationPicker));
 });
 function stopAlerts() {
   const saved = readRwisAlertSettings();
@@ -530,17 +527,13 @@ browserAlert.addEventListener('click', () => {
   const permission = browserAlertPermission();
   if (permissionHelpNeeded(permission)) return guide.show();
   if (readRwisAlertSettings().enabled && permission === 'granted') stopAlerts();
-  else applyAlertSettings(alertScopes.get(alertScopeSelect.value), true, true, categoryEdited ? selectedCategories() : undefined);
+  else applyAlertSettings(alertScopes.get(alertScopeSelect.value), true, true, selectedCategories(), selectedDuration(durationPicker));
 });
-function saveAlertTarget() {
-  applyAlertSettings(alertScopes.get(alertScopeSelect.value), readRwisAlertSettings().enabled);
-}
-watchButton.addEventListener('click', saveAlertTarget);
-changeAlertScope.addEventListener('click', saveAlertTarget);
 watchedButton.addEventListener('click', () => {
   location.hash = readRwisAlertSettings().scopeId;
   settings.close();
 });
+bindTestHint(testAlert, document.querySelector('#map-test-hint'));
 testAlert.addEventListener('click', sendTestAlert);
 function syncBrowserPermission() {
   updateBrowserStatus();

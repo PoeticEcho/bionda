@@ -99,61 +99,39 @@
   </main>
   <dialog id="map-settings" aria-labelledby="settings-title">
     <div class="settings-header">
-      <h2 id="settings-title">지도 설정</h2>
+      <div><h2 id="settings-title">지도 설정</h2>
+        <div class="settings-alert-summary" role="status"><strong id="alert-state">알림 OFF</strong><span id="alert-scope">알림 대상 고령지사</span></div>
+      </div>
       <form method="dialog"><button class="map-control" type="submit">닫기</button></form>
     </div>
-    <div class="settings-alert-summary" role="status">
-      <strong id="alert-state">알림 OFF</strong>
-      <span id="alert-scope">알림 대상 고령지사</span>
+    <div class="settings-content compact-settings">
+      <p id="browser-status" role="status"></p>
+      <div class="alert-pickers">
+        <label for="alert-branch">알림 받을 지사·본부<select id="alert-branch" disabled></select></label>
+        <label for="map-duration">수신 시간<select id="map-duration"></select></label>
+      </div>
+      <div class="alert-tools"><p id="alert-target-note" hidden></p><button class="alert-help-link" id="open-watched" type="button" hidden>구독 지도 보기</button></div>
+      <fieldset class="map-alert-categories">
+        <legend>받을 알림</legend>
+        <label><input type="checkbox" value="ice" checked> 도로살얼음</label>
+        <label><input type="checkbox" value="warning" checked> 재난 특보</label>
+        <span id="map-permission-guide"></span>
+      </fieldset>
+      <p id="map-category-status" role="status" hidden></p>
+      <div class="watch-actions">
+        <button id="save-alert-categories" type="button" hidden>설정 저장</button>
+        <button id="browser-alert" type="button" aria-describedby="browser-status" disabled>알림 켜기</button>
+        <button id="stop-blocked-alert" type="button" hidden>알림 끄기</button>
+        <button id="test-alert" type="button" disabled>시험 알림</button>
+      </div>
+      <p id="map-alert-feedback" role="status" hidden></p>
+      <p id="test-alert-status" role="status"></p>
+      <p id="map-test-hint" role="status" hidden></p>
     </div>
-    <details id="alert-scope-settings" name="rwis-settings">
-      <summary>지사 설정</summary>
-      <div class="settings-content">
-        <label for="alert-branch">알림 받을 지사·본부</label>
-        <select id="alert-branch" disabled></select>
-        <div class="watch-actions">
-          <button id="watch-branch" type="button" disabled>알림 대상 저장</button>
-          <button id="open-watched" type="button" hidden>알림 대상 지도 보기</button>
-        </div>
-        <p id="watch-status" role="status">지도에서 둘러본 범위는 알림 대상에 자동 저장되지 않습니다.</p>
-      </div>
-    </details>
-    <details id="browser-alert-settings" name="rwis-settings" open>
-      <summary>알림 설정</summary>
-      <div class="settings-content">
-        <p id="browser-status" role="status"></p>
-        <div id="map-permission-guide"></div>
-        <fieldset class="map-alert-categories">
-          <legend>받을 알림</legend>
-          <label><input type="checkbox" value="ice" checked> 도로살얼음</label>
-          <label><input type="checkbox" value="warning" checked> 재난 특보</label>
-        </fieldset>
-        <p id="map-category-status" role="status"></p>
-        <p id="alert-target-note" hidden></p>
-        <div class="watch-actions">
-          <button id="browser-alert" type="button" aria-describedby="browser-status" disabled>알림 켜기</button>
-          <button id="stop-blocked-alert" type="button" hidden>알림 끄기</button>
-          <button id="change-alert-scope" type="button" hidden>알림 대상 변경</button>
-          <button id="save-alert-categories" type="button" disabled>알림 종류 저장</button>
-          <button id="test-alert" type="button" aria-describedby="browser-status test-alert-status" disabled>시험 알림 보내기</button>
-        </div>
-        <p id="map-alert-feedback" role="status" hidden></p>
-        <p id="test-alert-status" role="status"></p>
-      </div>
-    </details>
-    <details name="rwis-settings">
-      <summary>지도 변경</summary>
-      <div class="settings-content">
-        <label for="basemap-style">지도 타입</label>
-        <select id="basemap-style">
-          <option value="gray">회색조</option>
-          <option value="color">컬러</option>
-        </select>
-      </div>
-    </details>
-    <details name="rwis-settings">
-      <summary>표시 정보</summary>
-      <div class="settings-content">
+    <div class="settings-content compact-settings map-display-settings">
+      <div class="map-style-row"><strong>지도 표시</strong><label for="basemap-style">지도 타입</label><select id="basemap-style">
+        <option value="gray">회색조</option><option value="color">컬러</option>
+      </select></div>
         <div class="map-options" aria-label="지도 표시 항목">
           <label><input id="mileposts" type="checkbox" checked> 이정</label>
           <label><input id="junctions" type="checkbox" checked> IC·JC</label>
@@ -165,8 +143,7 @@
         </div>
         <p id="display-scope-note" hidden>이정과 시설물은 지사 범위에서 표시됩니다.</p>
         <p id="observations-status" role="status"></p>
-      </div>
-    </details>
+    </div>
     <section class="settings-updates" aria-labelledby="update-heading">
       <h3 id="update-heading">업데이트 상태</h3>
       <dl>
