@@ -28,3 +28,10 @@ body.dark-mode {
   --border: #1f3550;
   --header-bg: #0c2c30;
 }
+
+
+.permission-guide { margin-block: 6px 12px; }
+.permission-guide summary { cursor: pointer; font-weight: 700; }
+.permission-guide ol { padding-inline-start: 1.5em; line-height: 1.5; }
+.permission-guide li + li { margin-top: 6px; }
+.permission-guide p:empty { display: none; }

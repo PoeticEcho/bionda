@@ -1,3 +1,4 @@
+import { mountPermissionGuide, offerInstalledAlertSetup, permissionHelpNeeded, permissionMessage } from './notification-permission-ui.js';
 import {
   acceptRiskSnapshot, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
 } from './rwis-map-risk.js?v=notification-sections';
@@ -409,6 +410,9 @@ function setHudLevel(level) {
   if (level != null) hud.dataset.level = level;
 }
 
+const guide = mountPermissionGuide(document.querySelector('#map-permission-guide'), syncBrowserPermission);
+const stopBlockedAlert = document.querySelector('#stop-blocked-alert');
+
 function updateBrowserStatus() {
   const saved = readRwisAlertSettings();
   const confirmed = alertScopes.get(saved.scopeId);
@@ -437,15 +441,17 @@ function updateBrowserStatus() {
   changeAlertScope.hidden = !changed || !saved.enabled;
   changeAlertScope.disabled = savingAlert;
   changeAlertScope.textContent = changed ? target.name + '로 변경' : '알림 대상 변경';
-  browserAlert.textContent = saved.enabled ? '알림 끄기' : '알림 켜기';
-  browserAlert.disabled = savingAlert || (!saved.enabled && (!eligibleAlertScope(target) || permission === 'unsupported' || permission === 'denied'));
+  guide.render(permission);
+  browserAlert.textContent = permissionHelpNeeded(permission) ? '권한 설정 방법 보기'
+    : permission === 'default' ? '권한 허용하고 알림 켜기' : saved.enabled ? '알림 끄기' : '알림 켜기';
+  browserAlert.disabled = savingAlert || (!permissionHelpNeeded(permission) && !saved.enabled && !eligibleAlertScope(target));
+  stopBlockedAlert.hidden = !saved.enabled || permission === 'granted';
+  stopBlockedAlert.disabled = savingAlert;
   testAlert.disabled = testingAlert || savingAlert || !receiving;
-  browserStatus.textContent = permission === 'unsupported' ? '이 브라우저는 기기 알림을 지원하지 않습니다.'
-    : permission === 'denied' ? '사이트 권한에서 브라우저 알림을 허용해 주세요.'
+  browserStatus.textContent = permission !== 'granted' ? permissionMessage(permission)
     : saved.enabled && !eligibleAlertScope(confirmed) ? '저장된 관할의 RWIS 위험등급 자료를 확인 중입니다.'
-    : saved.enabled && permission !== 'granted' ? '브라우저에서 알림 권한을 허용해 주세요.'
     : receiving && roadWebPushStatus().active ? '화면을 닫아도 알림을 받습니다.'
-    : receiving ? '비온다를 열어 둔 동안 알림을 받습니다.'
+    : receiving ? '비온다를 열어 둔 동안 알림을 받습니다. ' + roadWebPushStatus().description
     : '받을 알림을 선택하고 알림을 켜세요.';
 }
 
@@ -459,11 +465,19 @@ async function applyAlertSettings(target, enabled, requestPermission = false, ca
   alertFeedback.hidden = true;
   try {
     const saved = readRwisAlertSettings();
-    if (!saveRwisAlertSettings(target, enabled, alertScopes.get(saved.scopeId)?.name, { categories })) return;
     savingAlert = true;
+    if (requestPermission) {
+      updateBrowserStatus();
+      const permission = await requestRwisAlertPermission();
+      if (permission !== 'granted') {
+        alertFeedback.hidden = false;
+        alertFeedback.textContent = permission === 'default' ? '권한 요청이 완료되지 않았습니다. 원할 때 다시 눌러 주세요.' : permissionMessage(permission);
+        return;
+      }
+    }
+    if (!saveRwisAlertSettings(target, enabled, alertScopes.get(saved.scopeId)?.name, { categories })) return;
     categoryEdited = false;
     updateBrowserStatus();
-    if (requestPermission) await requestRwisAlertPermission();
     await syncRoadWebPush();
     if (roadWebPushStatus().failed) {
       alertFeedback.hidden = false;
@@ -479,7 +493,9 @@ async function applyAlertSettings(target, enabled, requestPermission = false, ca
   }
 }
 
-function openMapSettings(preferDashboardScope = false) {
+function openMapSettings(preferDashboardScope = false, firstLaunch = false) {
+  document.querySelector('#settings-title').textContent = firstLaunch ? '이 기기에서 알림을 받을까요?' : '지도 설정';
+  settings.querySelector('.settings-header button').textContent = firstLaunch ? '나중에' : '닫기';
   const saved = readRwisAlertSettings();
   categoryEdited = false;
   alertFeedback.hidden = true;
@@ -505,11 +521,15 @@ saveCategories.addEventListener('click', () => {
   const saved = readRwisAlertSettings();
   applyAlertSettings(alertScopes.get(saved.scopeId), saved.enabled, false, selectedCategories());
 });
-browserAlert.addEventListener('click', () => {
+function stopAlerts() {
   const saved = readRwisAlertSettings();
-  if (saved.enabled) applyAlertSettings(alertScopes.get(saved.scopeId) || {
-    id: saved.scopeId, name: saved.scopeName || '저장된 지사·본부',
-  }, false);
+  applyAlertSettings(alertScopes.get(saved.scopeId) || { id: saved.scopeId, name: saved.scopeName }, false);
+}
+stopBlockedAlert.addEventListener('click', stopAlerts);
+browserAlert.addEventListener('click', () => {
+  const permission = browserAlertPermission();
+  if (permissionHelpNeeded(permission)) return guide.show();
+  if (readRwisAlertSettings().enabled && permission === 'granted') stopAlerts();
   else applyAlertSettings(alertScopes.get(alertScopeSelect.value), true, true, categoryEdited ? selectedCategories() : undefined);
 });
 function saveAlertTarget() {
@@ -527,15 +547,11 @@ function syncBrowserPermission() {
   checkWatch();
 }
 
-window.addEventListener('focus', syncBrowserPermission);
 watchRoadWebPush(updateBrowserStatus);
 navigator.serviceWorker?.getRegistration().then(registration => {
   if (registration) void refreshRoadWebPush();
 }).catch(() => {});
 startOfficialWarningNotices(null, { deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning') });
-navigator.permissions?.query({ name: 'notifications' }).then(permission => {
-  permission.addEventListener('change', syncBrowserPermission);
-}).catch(() => {});
 
 function drawScopeBase() {
   lines.clearLayers();
@@ -946,6 +962,7 @@ async function initialize() {
     showScope();
     if (fromDashboard) openMapSettings(true);
     else if (settings.open) openMapSettings();
+    else if (!location.hash.includes('/')) offerInstalledAlertSetup(() => openMapSettings(false, true));
     setTimeout(() => { if (!legend.hidden) setLegend(false); }, 5000);
     refreshRisk();
   } catch {

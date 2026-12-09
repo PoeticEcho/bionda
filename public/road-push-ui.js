@@ -1,3 +1,4 @@
+import { mountPermissionGuide, offerInstalledAlertSetup, permissionHelpNeeded, permissionMessage } from './notification-permission-ui.js';
 import { RWIS_SECTIONS, WEB_ALERT_CATEGORIES, warningNoticeTitle } from './rwis-scope.js';
 import { startOfficialWarningNotices } from './official-warning-notices.js?v=warning-details';
 import {
@@ -26,6 +27,7 @@ dialog.innerHTML = `
     <span id="pushScope">알림 대상 고령지사</span>
   </div>
   <p id="pushConnection"></p>
+  <div id="pushPermissionGuide"></div>
   <form id="roadPushForm">
     <label class="push-scope-label" for="pushBranch">알림 받을 지사·본부</label>
     <select id="pushBranch" name="scope"><option value="goryeong">고령지사</option></select>
@@ -62,6 +64,7 @@ let branches = [];
 let busy = false;
 let edited = false;
 let categoriesEdited = false;
+const guide = mountPermissionGuide(find('pushPermissionGuide'), () => { if (button) render(); });
 
 function render({ fill = false } = {}) {
   const saved = readRwisAlertSettings();
@@ -89,10 +92,9 @@ function render({ fill = false } = {}) {
   find('pushState').textContent = enabled ? '알림 ON' : '알림 OFF';
   find('pushState').dataset.active = String(enabled);
   find('pushScope').textContent = '알림 대상 ' + name;
-  find('pushConnection').textContent = permission === 'denied' ? '사이트 권한에서 알림을 허용해 주세요.'
-    : permission === 'unsupported' ? '이 브라우저는 기기 알림을 지원하지 않습니다.'
+  find('pushConnection').textContent = permission !== 'granted' ? permissionMessage(permission)
     : enabled && push.active ? '화면을 닫아도 알림을 받습니다.'
-    : enabled ? '비온다를 열어 둔 동안 알림을 받습니다.'
+    : enabled ? '비온다를 열어 둔 동안 알림을 받습니다. ' + push.description
     : '받을 알림을 선택하고 알림을 켜세요.';
   const target = rwisAlertScope(picker.value, branches);
   const scopeChange = find('pushScopeChange');
@@ -103,8 +105,10 @@ function render({ fill = false } = {}) {
     (push.endsAt ? ' 종료 ' + clock.format(push.endsAt) + ' KST' : '');
   find('pushHours').hidden = !push.canConfigure;
   historyPanel.hidden = !push.stored;
-  find('roadPushSave').textContent = saved.enabled ? '설정 저장' : '알림 켜기';
-  find('roadPushSave').disabled = busy || !target || ['unsupported', 'denied'].includes(permission);
+  guide.render(permission);
+  find('roadPushSave').textContent = permissionHelpNeeded(permission) ? '권한 설정 방법 보기'
+    : permission === 'default' ? '권한 허용하고 알림 켜기' : saved.enabled ? '설정 저장' : '알림 켜기';
+  find('roadPushSave').disabled = busy || (!target && !permissionHelpNeeded(permission));
   find('roadPushStop').hidden = !saved.enabled;
   find('roadPushStop').disabled = busy;
   find('roadPushTest').disabled = busy || !enabled;
@@ -138,6 +142,7 @@ form.addEventListener('change', event => {
 });
 form.addEventListener('submit', event => {
   event.preventDefault();
+  if (permissionHelpNeeded(browserAlertPermission())) return guide.show();
   const target = rwisAlertScope(picker.value, branches);
   if (!target) return;
   const data = new FormData(form);
@@ -154,9 +159,11 @@ form.addEventListener('submit', event => {
   }
   const duration = data.get('duration') === 'continuous' ? null : Number(data.get('duration'));
   void action(async () => {
+    const permission = await requestRwisAlertPermission();
+    if (permission !== 'granted') return permission === 'default'
+      ? '권한 요청이 완료되지 않았습니다. 원할 때 다시 눌러 주세요.' : permissionMessage(permission);
     if (!saveRwisAlertSettings(target, true, null, { categories, duration })) return;
     edited = categoriesEdited = false;
-    await requestRwisAlertPermission();
     await syncRoadWebPush();
     render({ fill: true });
     if (roadWebPushStatus().failed) return '화면 알림 설정을 저장했습니다. ' + roadWebPushStatus().description;
@@ -212,7 +219,9 @@ historyPanel.addEventListener('toggle', async () => {
   } catch { find('pushHistory').textContent = '전송 이력을 확인할 수 없습니다.'; }
 });
 
-async function open() {
+async function open(firstLaunch = false) {
+  find('roadPushTitle').textContent = firstLaunch === true ? '이 기기에서 알림을 받을까요?' : '비온다 웹알림';
+  dialog.querySelector('header button').textContent = firstLaunch === true ? '나중에' : '닫기';
   edited = categoriesEdited = false;
   result.hidden = true;
   if (!dialog.open) dialog.showModal();
@@ -245,7 +254,6 @@ if (button) {
   warningButton?.addEventListener('click', open);
   watchRwisAlertSettings(() => render({ fill: !edited && dialog.open }));
   watchRoadWebPush(() => render());
-  window.addEventListener('focus', () => render());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshRoadWebPush(); });
   setInterval(() => { if (!document.hidden && (dialog.open || roadWebPushStatus().stored)) void refreshRoadWebPush(); }, 60000);
   startRwisIceWatch();
@@ -253,5 +261,6 @@ if (button) {
     startOfficialWarningNotices(null, { deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning') });
   }
   render();
-  void refreshRoadWebPush();
+  offerInstalledAlertSetup(() => open(true));
+  if (!dialog.open) void refreshRoadWebPush();
 }

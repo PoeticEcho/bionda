@@ -114,3 +114,38 @@ test('시험 알림은 관할 위험 구간과 한국 기준시각을 표시하�
   assert.match(notifications[2].body, /확인할 수 없습니다/);
   assert.equal(notifications[2].data.path, './rwis-map#goryeong');
 });
+
+test('설치 앱 최초 안내는 한 번만 표시하고 기기 권한은 사용자 요청 시에만 묻는다', async t => {
+  const { offerInstalledAlertSetup } = await import('../public/notification-permission-ui.js');
+  const { requestRwisAlertPermission } = await import('../public/rwis-browser-alerts.js');
+  const storage = new Map();
+  let installed = false;
+  let prompts = 0;
+  let introductions = 0;
+  const notification = { permission: 'default', requestPermission: async () => { prompts++; return 'default'; } };
+  for (const [key, value] of Object.entries({
+    window: { isSecureContext: true, Notification: notification }, Notification: notification,
+    navigator: { serviceWorker: {} }, matchMedia: () => ({ matches: installed }),
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const launch = () => offerInstalledAlertSetup(() => introductions++);
+  launch();
+  assert.equal(introductions, 0);
+  installed = true;
+  launch();
+  launch();
+  assert.equal(introductions, 1);
+  assert.equal(prompts, 0);
+  assert.equal(await requestRwisAlertPermission(), 'default');
+  notification.permission = 'denied';
+  assert.equal(await requestRwisAlertPermission(), 'denied');
+  assert.equal(prompts, 1);
+  storage.clear();
+  storage.set('bionda.rwis.alert-settings', JSON.stringify({ enabled: false, scopeId: 'goryeong' }));
+  launch();
+  assert.equal(introductions, 1);
+});

@@ -86,7 +86,9 @@ function readStored(key) {
 }
 
 export function browserAlertPermission() {
-  return 'Notification' in window && 'serviceWorker' in navigator ? Notification.permission : 'unsupported';
+  if (window.isSecureContext === false || !('Notification' in window) || !('serviceWorker' in navigator)) return 'unsupported';
+  if (Notification.permission === 'default' && typeof Notification.requestPermission !== 'function') return 'unsupported';
+  return Notification.permission;
 }
 
 export function readRwisAlertSettings() {
@@ -196,7 +198,11 @@ function activeBackgroundPush() {
 }
 
 export async function requestRwisAlertPermission() {
-  if (browserAlertPermission() === 'default') await Notification.requestPermission();
+  if (browserAlertPermission() === 'default') {
+    try { return await Notification.requestPermission(); }
+    catch { return browserAlertPermission(); }
+  }
+  return browserAlertPermission();
 }
 
 export async function fetchRwisAlertObservations(force = false) {
