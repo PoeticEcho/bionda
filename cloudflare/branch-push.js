@@ -5,10 +5,10 @@ const branchClock = time => new Date(time + 9 * 3600000).toISOString().slice(11,
 const branchGrade = ['안전', '관심', '주의', '위험'];
 const branchCategories = { ice: '도로살얼음', warning: '기상특보', briefing: '매일 18시 브리핑' };
 
-export function branchSnapshot(zones, now) {
+export function branchSnapshot(zones, now, sections = [...PUSH_SECTIONS.keys()]) {
   const rows = [];
   const missing = [];
-  for (const section of PUSH_SECTIONS.keys()) {
+  for (const section of sections) {
     const zone = zones[section];
     const obs = roadPushObservation(zone, section, now);
     if (!obs?.complete || obs.expiresAt <= now) missing.push({ section, last: zone?.slot ?? null });
@@ -17,7 +17,7 @@ export function branchSnapshot(zones, now) {
   const peak = Math.max(0, ...rows.map(row => row.level));
   const risk = rows.filter(row => row.level === peak && peak >= 2);
   const relevant = risk.length ? risk : rows;
-  return { rows, missing, peak, risk, slot: relevant.length ? Math.max(...relevant.map(row => row.slot)) : null };
+  return { rows, missing, peak, risk, total: sections.length, slot: relevant.length ? Math.max(...relevant.map(row => row.slot)) : null };
 }
 
 export function branchTransition(previous, snapshot) {
@@ -73,7 +73,7 @@ function branchWarning(context) {
 
 export function branchPayload(event, snapshot, categories, context, now) {
   const { peak, risk, missing } = snapshot;
-  const total = PUSH_SECTIONS.size;
+  const total = snapshot.total;
   const coverage = missing.length ? '관할 ' + total + '구간 중 ' + (total - missing.length) + '구간 확인'
     : '관할 ' + total + '구간 모두 확인';
   const selected = Object.keys(branchCategories).filter(id => categories.includes(id)).map(id => branchCategories[id]);
@@ -97,6 +97,7 @@ export function branchPayload(event, snapshot, categories, context, now) {
     if (missing.length) lines.push(coverage + ' · ' + missing.length + '구간 확인 지연');
     lines.push(isTest ? '⏰ ' + branchClock(snapshot.slot) + ' 기준 상황입니다. 알림을 누르면 해당 구간을 엽니다.'
       : daily ? '✔️ 야간 근무 전 ' + branchGrade[peak] + ' 구간의 노면 상태를 확인하세요.'
+      : welcome && peak === 3 ? '✔️ 위험 구간의 위치·온도·노면 상태를 확인하세요.'
       : peak === 3 ? '❗ 위험 구간에 즉시 살포작업을 수행하세요.' : '✔️ 주의 구간의 위치·온도·노면 상태를 확인하세요.');
   } else {
     title = isTest ? '🔔 [시험] 고령지사 알림이 도착했습니다' : welcome ? '🔔 고령지사 알림이 켜졌습니다'

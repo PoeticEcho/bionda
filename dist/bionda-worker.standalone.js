@@ -4914,10 +4914,10 @@ const branchClock = time => new Date(time + 9 * 3600000).toISOString().slice(11,
 const branchGrade = ['안전', '관심', '주의', '위험'];
 const branchCategories = { ice: '도로살얼음', warning: '기상특보', briefing: '매일 18시 브리핑' };
 
-function branchSnapshot(zones, now) {
+function branchSnapshot(zones, now, sections = [...PUSH_SECTIONS.keys()]) {
   const rows = [];
   const missing = [];
-  for (const section of PUSH_SECTIONS.keys()) {
+  for (const section of sections) {
     const zone = zones[section];
     const obs = roadPushObservation(zone, section, now);
     if (!obs?.complete || obs.expiresAt <= now) missing.push({ section, last: zone?.slot ?? null });
@@ -4926,7 +4926,7 @@ function branchSnapshot(zones, now) {
   const peak = Math.max(0, ...rows.map(row => row.level));
   const risk = rows.filter(row => row.level === peak && peak >= 2);
   const relevant = risk.length ? risk : rows;
-  return { rows, missing, peak, risk, slot: relevant.length ? Math.max(...relevant.map(row => row.slot)) : null };
+  return { rows, missing, peak, risk, total: sections.length, slot: relevant.length ? Math.max(...relevant.map(row => row.slot)) : null };
 }
 
 function branchTransition(previous, snapshot) {
@@ -4982,7 +4982,7 @@ function branchWarning(context) {
 
 function branchPayload(event, snapshot, categories, context, now) {
   const { peak, risk, missing } = snapshot;
-  const total = PUSH_SECTIONS.size;
+  const total = snapshot.total;
   const coverage = missing.length ? '관할 ' + total + '구간 중 ' + (total - missing.length) + '구간 확인'
     : '관할 ' + total + '구간 모두 확인';
   const selected = Object.keys(branchCategories).filter(id => categories.includes(id)).map(id => branchCategories[id]);
@@ -5006,6 +5006,7 @@ function branchPayload(event, snapshot, categories, context, now) {
     if (missing.length) lines.push(coverage + ' · ' + missing.length + '구간 확인 지연');
     lines.push(isTest ? '⏰ ' + branchClock(snapshot.slot) + ' 기준 상황입니다. 알림을 누르면 해당 구간을 엽니다.'
       : daily ? '✔️ 야간 근무 전 ' + branchGrade[peak] + ' 구간의 노면 상태를 확인하세요.'
+      : welcome && peak === 3 ? '✔️ 위험 구간의 위치·온도·노면 상태를 확인하세요.'
       : peak === 3 ? '❗ 위험 구간에 즉시 살포작업을 수행하세요.' : '✔️ 주의 구간의 위치·온도·노면 상태를 확인하세요.');
   } else {
     title = isTest ? '🔔 [시험] 고령지사 알림이 도착했습니다' : welcome ? '🔔 고령지사 알림이 켜졌습니다'
@@ -5107,6 +5108,14 @@ class RoadPushStore {
     `);
     if (![...this.sql.exec('PRAGMA table_info(road_push_installations)')].some(column => column.name === 'categories')) {
       this.sql.exec('ALTER TABLE road_push_installations ADD COLUMN categories TEXT');
+    }
+    if (this.mode === 'live' && !this.row("SELECT 1 FROM road_push_meta WHERE key = 'branch-subscriptions-v1'")) {
+      this.storage.transactionSync(() => {
+        this.sql.exec(`UPDATE road_push_installations SET categories = '["ice"]'
+          WHERE categories IS NULL AND scopes = ? AND levels = '[2,3]' AND recovery = 0`,
+        JSON.stringify([...PUSH_SECTIONS.keys()].sort()));
+        this.sql.exec("INSERT OR IGNORE INTO road_push_meta VALUES ('branch-subscriptions-v1', '1')");
+      });
     }
   }
 
@@ -5357,7 +5366,7 @@ class RoadPushStore {
       return pushError('INVALID_SETTINGS', 400);
     }
     const duration = input.duration;
-    const categories = Array.isArray(input.categories) ? [...new Set(input.categories)].sort() : null;
+    let categories = Array.isArray(input.categories) ? [...new Set(input.categories)].sort() : null;
     let scopes = [...PUSH_SECTIONS.keys()];
     let levels = [2, 3];
     let recovery = false;
@@ -5373,6 +5382,7 @@ class RoadPushStore {
           !levels.length || !levels.every(level => level === 2 || level === 3) ||
           typeof recovery !== 'boolean' || (recovery && !this.recovery)) return pushError('INVALID_SETTINGS', 400);
     }
+    if (!categories && scopes.length === PUSH_SECTIONS.size && levels.length === 2 && !recovery) categories = ['ice'];
     const subscription = await validatePushSubscription(input.subscription);
     if (!subscription) return pushError('INVALID_SUBSCRIPTION', 400);
     const endpointHash = await pushHash(subscription.endpoint);
@@ -5471,15 +5481,16 @@ class RoadPushStore {
         return true;
       };
       let payload;
-      if (['test', 'welcome', 'briefing', 'branch'].includes(event.kind)) {
-        const snapshot = branchSnapshot(this.getZones(now), now);
+      if (['test', 'welcome', 'briefing', 'branch', 'raised'].includes(event.kind)) {
+        const sections = event.kind === 'raised' ? [event.section] : !row.categories && row.scopes ? JSON.parse(row.scopes) : undefined;
+        const snapshot = branchSnapshot(this.getZones(now), now, sections);
         const ids = [...branchStationIds(snapshot)];
         const categories = this.preferences(row, now, vapid).categories;
         const includePrecipitation = snapshot.risk.length > 0 && event.kind !== 'test';
         const key = [ids.join(','), includePrecipitation].join('|');
         if (!contexts.has(key)) contexts.set(key, this.getContext(now, ids, includePrecipitation).catch(() => ({})));
         const context = await contexts.get(key);
-        payload = branchPayload(event, snapshot, categories, context, now);
+        payload = branchPayload(event.kind === 'raised' ? { ...event, kind: 'branch' } : event, snapshot, categories, context, now);
       } else payload = roadPushPayload(event);
       result = await this.transmit(vapid, JSON.parse(row.subscription), payload, now, expiresAt,
         (await pushHash(id)).slice(0, 32), canTransmit);

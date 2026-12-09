@@ -385,6 +385,23 @@ test('관할 전체 구독은 공식 특보와 살얼음 변경을 종류별로 
   assert.equal([...storage.sql.exec('SELECT id FROM warning_notices')].length, 5);
 });
 
+test('구버전의 8구간 전체 구독은 재신청 없이 지사 알림으로 전환하고 개별 구독은 보존한다', { skip: !DatabaseSync }, async () => {
+  const { RoadPushStore } = await import('../cloudflare/road-push-store.js');
+  const env = await vapidEnv();
+  const storage = fixtureStorage();
+  const old = new RoadPushStore(storage, { ...env, ROAD_WEB_PUSH: 'off' }, () => ({}));
+  const scopes = JSON.stringify(['160','170','180','190','200','210','220','230']);
+  for (const [id, sections, levels, recovery] of [['branch', scopes, '[2,3]', 0], ['subset', '["160"]', '[2,3]', 0],
+    ['danger', scopes, '[3]', 0], ['recover', scopes, '[2,3]', 1]]) {
+    old.sql.exec('INSERT INTO road_push_installations(credential, scopes, levels, recovery, changed_at) VALUES (?, ?, ?, ?, 0)',
+      id, sections, levels, recovery);
+  }
+  const store = new RoadPushStore(storage, env, () => ({}));
+  assert.equal(store.installation('branch').categories, '["ice"]');
+  for (const id of ['subset', 'danger', 'recover']) assert.equal(store.installation(id).categories, null);
+  assert.equal(store.row('SELECT COUNT(*) AS count FROM road_push_deliveries').count, 0);
+});
+
 test('고령지사 휴대폰 알림 12가지 · 구독 → 수집 → 발송 대기열 → 서비스워커 표시', { skip: !DatabaseSync }, async t => {
   const { RoadPushStore } = await import('../cloudflare/road-push-store.js');
   const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');

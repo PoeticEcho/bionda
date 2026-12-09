@@ -79,6 +79,14 @@ export class RoadPushStore {
     if (![...this.sql.exec('PRAGMA table_info(road_push_installations)')].some(column => column.name === 'categories')) {
       this.sql.exec('ALTER TABLE road_push_installations ADD COLUMN categories TEXT');
     }
+    if (this.mode === 'live' && !this.row("SELECT 1 FROM road_push_meta WHERE key = 'branch-subscriptions-v1'")) {
+      this.storage.transactionSync(() => {
+        this.sql.exec(`UPDATE road_push_installations SET categories = '["ice"]'
+          WHERE categories IS NULL AND scopes = ? AND levels = '[2,3]' AND recovery = 0`,
+        JSON.stringify([...PUSH_SECTIONS.keys()].sort()));
+        this.sql.exec("INSERT OR IGNORE INTO road_push_meta VALUES ('branch-subscriptions-v1', '1')");
+      });
+    }
   }
 
   row(query, ...params) {
@@ -328,7 +336,7 @@ export class RoadPushStore {
       return pushError('INVALID_SETTINGS', 400);
     }
     const duration = input.duration;
-    const categories = Array.isArray(input.categories) ? [...new Set(input.categories)].sort() : null;
+    let categories = Array.isArray(input.categories) ? [...new Set(input.categories)].sort() : null;
     let scopes = [...PUSH_SECTIONS.keys()];
     let levels = [2, 3];
     let recovery = false;
@@ -344,6 +352,7 @@ export class RoadPushStore {
           !levels.length || !levels.every(level => level === 2 || level === 3) ||
           typeof recovery !== 'boolean' || (recovery && !this.recovery)) return pushError('INVALID_SETTINGS', 400);
     }
+    if (!categories && scopes.length === PUSH_SECTIONS.size && levels.length === 2 && !recovery) categories = ['ice'];
     const subscription = await validatePushSubscription(input.subscription);
     if (!subscription) return pushError('INVALID_SUBSCRIPTION', 400);
     const endpointHash = await pushHash(subscription.endpoint);
@@ -442,15 +451,16 @@ export class RoadPushStore {
         return true;
       };
       let payload;
-      if (['test', 'welcome', 'briefing', 'branch'].includes(event.kind)) {
-        const snapshot = branchSnapshot(this.getZones(now), now);
+      if (['test', 'welcome', 'briefing', 'branch', 'raised'].includes(event.kind)) {
+        const sections = event.kind === 'raised' ? [event.section] : !row.categories && row.scopes ? JSON.parse(row.scopes) : undefined;
+        const snapshot = branchSnapshot(this.getZones(now), now, sections);
         const ids = [...branchStationIds(snapshot)];
         const categories = this.preferences(row, now, vapid).categories;
         const includePrecipitation = snapshot.risk.length > 0 && event.kind !== 'test';
         const key = [ids.join(','), includePrecipitation].join('|');
         if (!contexts.has(key)) contexts.set(key, this.getContext(now, ids, includePrecipitation).catch(() => ({})));
         const context = await contexts.get(key);
-        payload = branchPayload(event, snapshot, categories, context, now);
+        payload = branchPayload(event.kind === 'raised' ? { ...event, kind: 'branch' } : event, snapshot, categories, context, now);
       } else payload = roadPushPayload(event);
       result = await this.transmit(vapid, JSON.parse(row.subscription), payload, now, expiresAt,
         (await pushHash(id)).slice(0, 32), canTransmit);
