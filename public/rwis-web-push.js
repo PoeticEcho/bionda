@@ -1,5 +1,5 @@
 import {
-  adoptWebPushAlertSettings, browserAlertPermission, clearRwisAlertSettings, defaultAlertScope, readRwisAlertSettings,
+  adoptWebPushAlertSettings, browserAlertPermission, clearRwisAlertSettings, finishBackgroundSetup, defaultAlertScope, readRwisAlertSettings,
 } from './rwis-browser-alerts.js';
 
 const credentialKey = 'bionda:push:installation:v1';
@@ -171,7 +171,7 @@ export function syncRoadWebPush() {
     } finally {
       await refreshRoadWebPush();
     }
-  });
+  }).finally(finishBackgroundSetup);
 }
 
 export async function removeRoadWebPush() {

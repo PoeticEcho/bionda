@@ -110,7 +110,7 @@ test('시험 알림은 관할 위험 구간과 한국 기준시각을 표시하�
     '⏰ 18:15 기준 상황입니다. 알림을 누르면 해당 구간을 엽니다.',
   ].join('\n'));
   assert.equal(notifications[0].data.path, './rwis-map#goryeong/0120CZ200');
-  assert.match(notifications[1].body, /주의·위험 구간이 없습니다/);
+  assert.match(notifications[1].body, /관할 1구간 모두 확인 · 살얼음 주의·위험 없음/);
   assert.match(notifications[2].body, /확인할 수 없습니다/);
   assert.equal(notifications[2].data.path, './rwis-map#goryeong');
 });

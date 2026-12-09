@@ -301,7 +301,7 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     await listeners.get('visibilitychange')();
     await listeners.get('visibilitychange')();
     assert.deepEqual(events, [9]);
-    assert.deepEqual(deviceAlerts.map(({ title }) => title), ['🌨️ 함양중부 대설경보 발표']);
+    assert.deepEqual(deviceAlerts.map(({ title }) => title), ['🌨️ 고령지사 대설경보 발효 · 함양중부']);
     assert.equal(deviceAlerts[0].options.tag, 'bionda-warning-9');
     now += 60000;
     const release = { ...event(11, now), kind: '호우', level: '주의보', action: '해제' };
@@ -310,10 +310,10 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     report = { ...current(), cursor: 12, events: [issuance, release, otherRelease] };
     await listeners.get('visibilitychange')();
     assert.deepEqual(deviceAlerts.slice(1).map(({ title }) => title).sort(),
-      ['✅ 호우주의보 해제 · 2건', '🌧️ 고령군 호우주의보 발표']);
+      ['✅ 고령지사 호우주의보 해제 · 2곳', '🌧️ 고령지사 호우주의보 발효 · 고령군']);
     const releaseBody = deviceAlerts.find(({ options }) => options.tag === 'bionda-warning-11').options.body;
-    assert.match(releaseBody, /^📍 함양중부 호우주의보 해제 · .* KST\n📍 거창군남부 호우주의보 해제 · .* KST$/);
-    assert.match(deviceAlerts.find(({ options }) => options.tag === 'bionda-warning-12').options.body, /기상청 특보 · 발효 .* KST/);
+    assert.match(releaseBody, /^함양중부 · 거창군남부\n기상청 \d\d:\d\d 해제$/);
+    assert.match(deviceAlerts.find(({ options }) => options.tag === 'bionda-warning-12').options.body, /기상청 .* 발표 · .* 발효/);
     await listeners.get('visibilitychange')();
     assert.equal(deviceAlerts.length, 3);
     report = { ...current(), cursor: 12, events: [] };
@@ -324,8 +324,8 @@ test('통보 수신 장애 중 열린 화면은 복구 뒤 접속 이후 통보�
     const scheduledRelease = { ...release, id: 13, announcedAt: now, effectiveAt: now + 60000 };
     report = { ...current(), cursor: 13, events: [scheduledRelease] };
     await listeners.get('visibilitychange')();
-    assert.equal(deviceAlerts[3].title, '✅ 함양중부 호우주의보 해제 예정');
-    assert.match(deviceAlerts[3].options.body, /해제 .* KST/);
+    assert.equal(deviceAlerts[3].title, '✅ 고령지사 호우주의보 해제 예정 · 함양중부');
+    assert.match(deviceAlerts[3].options.body, /발표 · .* 해제 예정/);
     now += 35 * 60000;
     report = { ...current(), cursor: 14, events: [event(14, startedAt + 60000)] };
     await listeners.get('visibilitychange')();
@@ -756,7 +756,7 @@ test('통보문 장애는 현재 30분을 먼저 복구하고 과거 구간은 5
         .filter(row => row.announcedAt >= from && row.announcedAt <= until);
     }
   });
-  collector.roadPush = { observeWarning: event => deliveries.push(event.key) };
+  collector.roadPush = { observeWarnings: events => deliveries.push(...events.map(event => event.key)) };
   collector.saveHead('official-warning-notices', { active: {}, lastReceivedAt: now - 95 * minute });
   await Promise.all([collector.collectWarningNotices(now), collector.collectWarningNotices(now)]);
   assert.deepEqual(calls, [

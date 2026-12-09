@@ -4668,9 +4668,37 @@ function isReplacedWarningNotice(event, notices) {
 }
 
 const WEB_ALERT_CATEGORIES = [
-  { id: 'ice', label: '도로살얼음 변경 알림' },
-  { id: 'warning', label: '재난 특보 알림' }
+  { id: 'ice', label: '도로살얼음' },
+  { id: 'warning', label: '기상특보' },
+  { id: 'briefing', label: '18시 브리핑' }
 ];
+
+function groupBranchNotices(notices) {
+  const groups = new Map();
+  for (const n of notices) {
+    const key = [n.announcedAt, n.effectiveAt, n.kind, n.level, n.action, n.previousLevel].join('|');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
+  }
+  return [...groups.values()];
+}
+
+function branchNoticeText(notices, now) {
+  const n = notices[0];
+  const clear = isWarningNoticeClear(n);
+  const regions = [...new Set(notices.map(item => item.region))];
+  const time = at => new Date(at + 9 * 3600000).toISOString().slice(11, 16);
+  const name = n.kind + (n.level === '예비특보' ? ' ' : '') + n.level;
+  const upgrading = n.previousLevel && ['예비특보', '주의보', '경보'].indexOf(n.level) > ['예비특보', '주의보', '경보'].indexOf(n.previousLevel);
+  const icon = clear ? '✅' : upgrading ? '🚨' : ({ 호우: '🌧️', 대설: '🌨️', 태풍: '🌀' }[n.kind] || '📢');
+  const label = n.action === '발표' && n.level !== '예비특보' ? name + ' 발효' : warningNoticeTitle(n, now).replace(/ 예정$/, '');
+  const schedule = n.effectiveAt > now ? ' 예정' : '';
+  const change = n.previousLevel ? ' ' + n.kind + n.previousLevel + ' → ' + name : '';
+  const clock = clear && n.announcedAt === n.effectiveAt ? '기상청 ' + time(n.effectiveAt) + ' ' + warningNoticeTimeLabel(n)
+    : '기상청 ' + time(n.announcedAt) + ' 발표 · ' + time(n.effectiveAt) + ' ' + warningNoticeTimeLabel(n) + schedule;
+  return { title: icon + ' 고령지사 ' + label + schedule + ' · ' + (regions.length === 1 ? regions[0] : regions.length + '곳'),
+    body: regions.join(' · ') + change + '\n' + clock };
+}
 
 const pushEncoder = new TextEncoder();
 
@@ -4865,19 +4893,10 @@ function warningPushEvent(notice, receivedAt) {
 }
 
 function roadPushPayload(event) {
-  if (event.kind === 'test') return {
-    v: 1, id: event.id, kind: 'test', title: '[비온다] 시험 알림',
-    body: '현재 기기의 Web Push 수신 시험입니다.'
+  if (event.kind === 'warning') return {
+    v: 1, id: event.id, kind: 'warning', at: event.slot, expiresAt: event.expiresAt,
+    ...branchNoticeText(event.notices || [event.notice], event.detectedAt)
   };
-  if (event.kind === 'warning') {
-    const { notice } = event;
-    const effective = new Date(notice.effectiveAt + 9 * 3600000).toISOString();
-    return {
-      v: 1, id: event.id, kind: event.kind, at: event.slot, expiresAt: event.expiresAt,
-      title: `[비온다] ${warningNoticeTitle(notice, event.detectedAt)}`,
-      body: `${notice.region} · ${warningNoticeTimeLabel(notice)} ${effective.slice(5, 10)} ${effective.slice(11, 16)} KST`
-    };
-  }
   const section = PUSH_SECTIONS.get(event.section);
   const label = ['안전', '관심', '주의', '위험'];
   const localTime = new Date(event.slot + 9 * 3600000).toISOString().slice(11, 16);
@@ -4888,6 +4907,128 @@ function roadPushPayload(event) {
     title: `[비온다] 도로살얼음 ${change}`,
     body: `${section.name} · 양방향 | ${label[event.from]}(${event.from}) → ${label[event.level]}(${event.level}) | ${localTime} KST`
   };
+}
+
+
+const branchClock = time => new Date(time + 9 * 3600000).toISOString().slice(11, 16);
+const branchGrade = ['안전', '관심', '주의', '위험'];
+const branchCategories = { ice: '도로살얼음', warning: '기상특보', briefing: '매일 18시 브리핑' };
+
+function branchSnapshot(zones, now) {
+  const rows = [];
+  const missing = [];
+  for (const section of PUSH_SECTIONS.keys()) {
+    const zone = zones[section];
+    const obs = roadPushObservation(zone, section, now);
+    if (!obs?.complete || obs.expiresAt <= now) missing.push({ section, last: zone?.slot ?? null });
+    if (obs && obs.expiresAt > now) rows.push(obs);
+  }
+  const peak = Math.max(0, ...rows.map(row => row.level));
+  const risk = rows.filter(row => row.level === peak && peak >= 2);
+  const relevant = risk.length ? risk : rows;
+  return { rows, missing, peak, risk, slot: relevant.length ? Math.max(...relevant.map(row => row.slot)) : null };
+}
+
+function branchTransition(previous, snapshot) {
+  const grades = { ...previous?.grades };
+  for (const row of snapshot.rows) {
+    const old = grades[row.section];
+    if (old && (row.slot < old.slot || (row.slot === old.slot && row.level !== old.level))) continue;
+    if (row.complete || row.level >= (old?.level ?? 0)) grades[row.section] = { slot: row.slot, level: row.level };
+  }
+  const highest = Math.max(0, ...Object.values(grades).map(row => row.level));
+  const peak = highest >= 2 ? Math.max(previous?.peak ?? 0, highest) : highest;
+  const raised = snapshot.peak >= 2 && snapshot.peak === peak && peak > (previous?.peak ?? 0);
+  return { grades, peak, raised };
+}
+
+function branchStationIds(snapshot) {
+  const ids = new Set();
+  for (const { section } of snapshot.risk.length ? snapshot.risk : snapshot.rows) {
+    const { stnIds, nearStnIds } = ZONE_INTEGRATION_MAP[section];
+    for (const id of stnIds.length ? stnIds : nearStnIds) ids.add(id);
+  }
+  return ids;
+}
+
+function branchWeather(snapshot, context, now) {
+  const ids = branchStationIds(snapshot);
+  const rows = (context.stations || []).filter(row => {
+    const age = now - Date.parse(row.time);
+    return ids.has(String(row.stnId)) && age >= 0 && age <= 10 * 60000;
+  });
+  const min = key => {
+    const values = rows.map(row => row[key]).filter(Number.isFinite);
+    return values.length ? Math.min(...values).toFixed(1).replace('-', '−') + '°C' : '미수신';
+  };
+  const age = now - Date.parse(context.precipitation?.time);
+  const precip = age >= 0 && age <= 90 * 60000 ? context.precipitation.description : '';
+  return { temperatures: '🌡️ 관측 최저 노면 ' + min('roadTemp') + ' · 기온 ' + min('temp'),
+    precipitation: precip ? ' (' + precip + ')' : '',
+    time: rows.length ? branchClock(Math.max(...rows.map(row => Date.parse(row.time)))) : '미수신' };
+}
+
+function branchWarning(context) {
+  if (!Array.isArray(context.warnings)) return '';
+  const rank = { 경보: 3, 주의보: 2, 예비특보: 1 };
+  const items = context.warnings.filter(w => !w.missingSince && (!w.isFutureEffective || w.level === '예비특보'))
+    .sort((a, b) => rank[b.level] - rank[a.level] || a.priorityScore - b.priorityScore);
+  const top = items[0];
+  if (!top) return '';
+  const regions = [...new Set(items.filter(w => w.kind === top.kind && w.level === top.level).map(w => w.region))];
+  const icon = { 호우: '🌧️', 대설: '🌨️' }[top.kind] || '⚠️';
+  return icon + ' ' + top.title + (top.level === '예비특보' ? ' 발표' : ' 발효 중') + ' · ' + regions.join(' · ');
+}
+
+function branchPayload(event, snapshot, categories, context, now) {
+  const { peak, risk, missing } = snapshot;
+  const total = PUSH_SECTIONS.size;
+  const coverage = missing.length ? '관할 ' + total + '구간 중 ' + (total - missing.length) + '구간 확인'
+    : '관할 ' + total + '구간 모두 확인';
+  const selected = Object.keys(branchCategories).filter(id => categories.includes(id)).map(id => branchCategories[id]);
+  const isTest = event.kind === 'test';
+  const welcome = event.kind === 'welcome';
+  const daily = event.kind === 'briefing';
+  const active = risk.length > 0 && (categories.includes('ice') || daily);
+  const desc = '살얼음 ' + branchGrade[peak];
+  const icon = peak === 3 ? '🚨' : '⚠️';
+  const weather = branchWeather(snapshot, context, now);
+  const warning = categories.includes('warning') || daily ? branchWarning(context) : '';
+  const lines = [];
+  let title;
+  if (active) {
+    if (isTest) title = '🔔 [시험] 고령지사 현재 ' + desc + ' · ' + risk.length + '구간';
+    else if (welcome) title = icon + ' 고령지사 알림 시작 · 현재 ' + desc + ' ' + risk.length + '구간';
+    else if (daily) title = '🌙 고령지사 18시 브리핑 · ' + desc + ' ' + risk.length + '구간' + (event.ongoing ? ' 지속' : '');
+    else title = icon + ' 고령지사 도로' + desc + (peak === 3 && event.from === 2 ? ' 격상' : '') + ' · ' + risk.length + '구간';
+    lines.push('🛣️ 광주대구선 ' + PUSH_SECTIONS.get(risk[0].section).name + (risk.length > 1 ? ' 외 ' + (risk.length - 1) + '구간' : ''));
+    lines.push((!isTest && warning) || weather.temperatures + (isTest ? '' : weather.precipitation));
+    if (missing.length) lines.push(coverage + ' · ' + missing.length + '구간 확인 지연');
+    lines.push(isTest ? '⏰ ' + branchClock(snapshot.slot) + ' 기준 상황입니다. 알림을 누르면 해당 구간을 엽니다.'
+      : daily ? '✔️ 야간 근무 전 ' + branchGrade[peak] + ' 구간의 노면 상태를 확인하세요.'
+      : peak === 3 ? '❗ 위험 구간에 즉시 살포작업을 수행하세요.' : '✔️ 주의 구간의 위치·온도·노면 상태를 확인하세요.');
+  } else {
+    title = isTest ? '🔔 [시험] 고령지사 알림이 도착했습니다' : welcome ? '🔔 고령지사 알림이 켜졌습니다'
+      : '🌙 고령지사 18시 브리핑 · ' + (missing.length ? missing.length + '구간 확인 지연' : '주의·위험 없음');
+    if (welcome) lines.push('받을 알림 · ' + selected.join(', '));
+    if (categories.includes('ice') || daily) {
+      if (missing.length) {
+        lines.push(coverage + (snapshot.rows.length ? ' · 확인된 구간에는 주의·위험 없음' : ' · 위험 여부 확인 대기'));
+        const latest = Math.max(...missing.map(row => row.last ?? -Infinity));
+        lines.push(missing.length + '구간 확인 지연' + (Number.isFinite(latest) ? ' · 마지막 자료 ' + branchClock(latest) : ''));
+        if (daily) lines.push('🗺️ 지도를 열어 해당 구간과 마지막 관측 시각을 확인하세요.');
+      } else if (daily) {
+        lines.push(coverage + ' · ' + (warning || (context.warnings && !context.warnings.some(n => n.missingSince) ? '발효 중인 기상특보 없음' : '기상특보 확인 지연')), weather.temperatures);
+        const source = [...new Set(snapshot.rows.map(row => row.source))].join('/');
+        lines.push('살얼음 ' + branchClock(snapshot.slot) + ' 기준 (' + source + ') · 도로관측 ' + weather.time);
+      } else lines.push('현재 ' + coverage + ' · 살얼음 주의·위험 없음');
+    }
+    if (isTest) lines.push('수신 설정 · 도로살얼음 ' + (categories.includes('ice') ? '켜짐' : '꺼짐') + ' · 기상특보 ' + (categories.includes('warning') ? '켜짐' : '꺼짐'));
+  }
+  // Keep v1 kinds readable by service workers already installed on closed devices.
+  return { v: 1, id: event.id, kind: event.kind === 'branch' ? 'raised' : 'test', branch: true,
+    section: active ? risk[0].section : null, level: peak, from: event.from ?? 0,
+    at: event.slot ?? now, expiresAt: event.expiresAt, title, body: lines.join('\n') };
 }
 
 
@@ -4928,7 +5069,7 @@ async function readPushJson(request) {
 }
 
 class RoadPushStore {
-  constructor(storage, env, getZones, transmit = sendWebPush) {
+  constructor(storage, env, getZones, transmit = sendWebPush, getContext = async () => ({})) {
     this.storage = storage;
     this.sql = storage.sql;
     this.mode = pushMode(env);
@@ -4936,6 +5077,7 @@ class RoadPushStore {
     this.env = env;
     this.getZones = getZones;
     this.transmit = transmit;
+    this.getContext = getContext;
     this.baselineRevision = 0;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS road_push_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -4978,6 +5120,7 @@ class RoadPushStore {
     if (this.row("SELECT value FROM road_push_meta WHERE key = 'mode'")?.value === mark) return;
     this.sql.exec("INSERT INTO road_push_meta VALUES ('mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", mark);
     this.sql.exec('DELETE FROM road_push_baseline');
+    this.sql.exec("DELETE FROM road_push_meta WHERE key = 'branch'");
     this.baselineRevision++;
     this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'mode_change'
       WHERE state IN ('pending','retry_wait')`, now);
@@ -4986,6 +5129,7 @@ class RoadPushStore {
   observe(now, zones) {
     this.syncMode(now);
     if (this.mode === 'off') return;
+    if (this.mode === 'live') this.observeBranch(now, zones);
     for (const [section, zone] of Object.entries(zones)) {
       if (!PUSH_SECTIONS.has(section)) continue;
       const observation = roadPushObservation(zone, section, now);
@@ -5012,20 +5156,66 @@ class RoadPushStore {
           AND e.episode = ? AND e.kind = 'raised')`;
         args.push(event.episodeId);
       }
-      this.enqueue(event, now, `(EXISTS (SELECT 1 FROM json_each(i.categories) WHERE value = 'ice') OR
-        (i.categories IS NULL AND EXISTS (SELECT 1 FROM json_each(i.scopes) WHERE value = ?) AND (${audience})))`,
+      this.enqueue(event, now, `i.categories IS NULL AND EXISTS (SELECT 1 FROM json_each(i.scopes) WHERE value = ?) AND (${audience})`,
       section, ...args);
     }
   }
 
-  observeWarning(notice, now) {
+  observeBranch(now, zones) {
+    const snapshot = branchSnapshot(zones, now);
+    const saved = this.row("SELECT value FROM road_push_meta WHERE key = 'branch'")?.value;
+    let previous = saved ? JSON.parse(saved) : null;
+    if (!saved) {
+      // Adopt the pre-hotfix baseline once, so unchanged live incidents are not replayed on deployment.
+      const legacy = [...this.sql.exec('SELECT section, data FROM road_push_baseline')];
+      const rows = legacy.map(row => JSON.parse(row.data)).filter(row => !row.uncertain && row.expiresAt > now);
+      if (rows.length) previous = { ...branchTransition(null, { rows, peak: Math.max(...rows.map(row => row.level)) }), since: now };
+    }
+    const { grades, peak, raised } = branchTransition(previous, snapshot);
+    const since = peak === previous?.peak ? previous.since : now;
+    const eventId = raised ? 'branch-' + snapshot.slot + '-' + peak : peak >= 2 ? previous?.eventId ?? null : null;
+    const state = JSON.stringify({ grades, peak, since, eventId });
+    if (state !== saved) this.sql.exec("INSERT OR REPLACE INTO road_push_meta VALUES ('branch', ?)", state);
+    if (!raised || !previous) return;
+    const audience = "EXISTS (SELECT 1 FROM json_each(i.categories) WHERE value = 'ice')";
+    if (!this.row("SELECT 1 AS found FROM road_push_installations i WHERE i.enabled = 1 AND " + audience + " LIMIT 1")) return;
+    const event = { id: eventId, kind: 'branch', from: previous.peak,
+      level: peak, slot: snapshot.slot, detectedAt: now, expiresAt: Math.max(...snapshot.risk.map(row => row.expiresAt)) };
+    this.recordEvent(event);
+    this.enqueue(event, now, audience);
+    // A new urgent event takes precedence over an undelivered welcome or briefing for the same recipient.
+    this.sql.exec(`UPDATE road_push_deliveries AS d SET state = 'cancelled', checked_at = ?, code = 'superseded'
+      WHERE state IN ('pending','retry_wait') AND event IN
+      (SELECT id FROM road_push_events WHERE detected_at >= ? AND kind IN ('welcome','briefing'))
+      AND EXISTS (SELECT 1 FROM road_push_deliveries newer WHERE newer.event = ? AND newer.credential = d.credential)`,
+    now, now - 10 * 60000, event.id);
+  }
+
+  scheduleBriefing(now) {
+    const kst = new Date(now + 9 * 3600000).toISOString();
+    if (kst.slice(11, 13) !== '18') return;
+    const id = 'briefing-' + kst.slice(0, 10);
+    if (this.row('SELECT 1 AS found FROM road_push_events WHERE id = ?', id)) return;
+    const cutoff = Date.parse(kst.slice(0, 10) + 'T18:00:00+09:00');
+    const previous = JSON.parse(this.row("SELECT value FROM road_push_meta WHERE key = 'branch'")?.value || '{}');
+    const event = { id, kind: 'briefing', slot: cutoff, detectedAt: now, expiresAt: cutoff + 3600000,
+      ongoing: previous.peak >= 2 && previous.since < cutoff };
+    this.recordEvent(event);
+    this.enqueue(event, now, `EXISTS (SELECT 1 FROM json_each(i.categories) WHERE value = 'briefing')
+      AND NOT EXISTS (SELECT 1 FROM road_push_events e JOIN road_push_deliveries d ON d.event = e.id
+        WHERE e.detected_at >= ? AND d.credential = i.credential AND e.kind = 'branch'
+        AND d.state IN ('pending','sending','accepted','retry_wait'))`, cutoff - 5 * 60000);
+  }
+
+  observeWarnings(notices, now) {
     if (this.mode === 'off') return;
     this.syncMode(now);
-    const event = warningPushEvent(notice, now);
-    if (!event) return;
-    this.recordEvent(event);
-    if (this.mode === 'live') {
-      this.enqueue(event, now, "EXISTS (SELECT 1 FROM json_each(i.categories) WHERE value = 'warning')");
+    for (const group of groupBranchNotices(notices)) {
+      const event = warningPushEvent(group[0], now);
+      if (!event) continue;
+      event.notices = group;
+      this.recordEvent(event);
+      if (this.mode === 'live') this.enqueue(event, now, "EXISTS (SELECT 1 FROM json_each(i.categories) WHERE value = 'warning')");
     }
   }
 
@@ -5034,7 +5224,7 @@ class RoadPushStore {
       SELECT i.credential, ?, i.revision, 'pending', ? FROM road_push_installations i
       WHERE i.enabled = 1 AND i.subscription IS NOT NULL AND i.key_id = ?
         AND i.started_at <= ? AND (i.ends_at IS NULL OR i.ends_at > ?) AND (${audience})`,
-    event.id, now, this.env.WEB_PUSH_VAPID_PUBLIC || '', event.slot, now, ...args);
+    event.id, now, this.env.WEB_PUSH_VAPID_PUBLIC || '', event.kind === 'branch' ? event.detectedAt : event.slot, now, ...args);
   }
 
   attachEventIds(zones) {
@@ -5046,6 +5236,11 @@ class RoadPushStore {
         zone.eventId = state.lastEventId;
       }
     }
+  }
+
+  branchCurrent(event, now) {
+    const state = JSON.parse(this.row("SELECT value FROM road_push_meta WHERE key = 'branch'")?.value || '{}');
+    return state.eventId === event.id && branchSnapshot(this.getZones(now), now).peak === event.level;
   }
 
   currentEvent(section, id) {
@@ -5069,7 +5264,7 @@ class RoadPushStore {
     return {
       enabled: Boolean(row.enabled && connected && this.mode === 'live' && !expired),
       stored: Boolean(row.subscription), connected, expired, endpointProof: connected ? row.endpoint_hash : null,
-      categories: row.categories ? JSON.parse(row.categories) : row.scopes ? ['ice'] : allPushCategories,
+      categories: row.categories ? JSON.parse(row.categories) : row.scopes ? ['ice'] : ['ice', 'warning'],
       scopes: row.scopes ? JSON.parse(row.scopes) : [...PUSH_SECTIONS.keys()],
       levels: row.levels ? JSON.parse(row.levels) : [2, 3],
       recovery: this.recovery && Boolean(row.recovery), duration: row.scopes ? row.duration : null,
@@ -5187,6 +5382,11 @@ class RoadPushStore {
       if (old.last_write && now - old.last_write < 3000) return pushError('RATE_LIMITED', 429);
       const owner = this.row('SELECT credential FROM road_push_installations WHERE endpoint_hash = ?', endpointHash);
       if (owner && owner.credential !== credential) return pushError('SUBSCRIPTION_ALREADY_REGISTERED', 409);
+      const welcome = categories && !this.preferences(old, now, vapid).enabled;
+      if (welcome) {
+        this.syncMode(now);
+        this.observeBranch(now, this.getZones(now));
+      }
       const endsAt = duration === null ? null : now + duration * 3600000;
       this.sql.exec(`UPDATE road_push_installations SET endpoint_hash = ?, subscription = ?, key_id = ?, scopes = ?, levels = ?, categories = ?,
         recovery = ?, duration = ?, started_at = ?, ends_at = ?, enabled = 1, changed_at = ?,
@@ -5195,6 +5395,11 @@ class RoadPushStore {
       categories ? JSON.stringify(categories) : null, Number(recovery), duration, now, endsAt, now, now, credential);
       this.sql.exec(`UPDATE road_push_deliveries SET state = 'cancelled', checked_at = ?, code = 'settings_changed'
         WHERE credential = ? AND state IN ('pending','retry_wait')`, now, credential);
+      if (welcome) {
+        const event = { id: crypto.randomUUID(), kind: 'welcome', slot: now, detectedAt: now, expiresAt: now + 10 * 60000 };
+        this.recordEvent(event);
+        this.enqueue(event, now, 'i.credential = ?', credential);
+      }
       return pushJson({ ok: true, preferences: this.preferences(this.installation(credential), now, vapid) });
     });
   }
@@ -5228,7 +5433,8 @@ class RoadPushStore {
       const event = JSON.parse(row.data);
       const disabled = !this.preferences(row, now, vapid).enabled || row.revision !== row.delivery_revision;
       const observation = icePushEvent(event) ? roadPushObservation(this.getZones(now)[event.section], event.section, now) : null;
-      const obsolete = icePushEvent(event) && (!this.currentEvent(event.section, id) ||
+      const obsolete = (icePushEvent(event) && row.categories != null) ||
+        (event.kind === 'branch' && !this.branchCurrent(event, now)) || icePushEvent(event) && (!this.currentEvent(event.section, id) ||
         (observation && (observation.level !== event.level || observation.source !== event.source || observation.slot < event.slot)));
       if (disabled || obsolete || event.expiresAt <= now) {
         this.sql.exec('UPDATE road_push_deliveries SET state = ?, checked_at = ?, code = ? WHERE credential = ? AND event = ?',
@@ -5243,7 +5449,7 @@ class RoadPushStore {
     });
   }
 
-  async deliver(credential, id, vapid) {
+  async deliver(credential, id, vapid, contexts = new Map()) {
     const now = Date.now();
     const claim = this.claimDelivery(credential, id, now, vapid);
     if (!claim) return;
@@ -5254,6 +5460,7 @@ class RoadPushStore {
         const current = this.installation(credential);
         const time = Date.now();
         if (!current || current.revision !== row.revision || !this.preferences(current, time, vapid).enabled) return false;
+        if (time >= expiresAt || (event.kind === 'branch' && !this.branchCurrent(event, time))) return false;
         if (icePushEvent(event)) {
           const obs = roadPushObservation(this.getZones(time)[event.section], event.section, time);
           if (!this.currentEvent(event.section, id) || obs?.level !== event.level ||
@@ -5263,7 +5470,18 @@ class RoadPushStore {
           time, credential, id, lease);
         return true;
       };
-      result = await this.transmit(vapid, JSON.parse(row.subscription), roadPushPayload(event), now, expiresAt,
+      let payload;
+      if (['test', 'welcome', 'briefing', 'branch'].includes(event.kind)) {
+        const snapshot = branchSnapshot(this.getZones(now), now);
+        const ids = [...branchStationIds(snapshot)];
+        const categories = this.preferences(row, now, vapid).categories;
+        const includePrecipitation = snapshot.risk.length > 0 && event.kind !== 'test';
+        const key = [ids.join(','), includePrecipitation].join('|');
+        if (!contexts.has(key)) contexts.set(key, this.getContext(now, ids, includePrecipitation).catch(() => ({})));
+        const context = await contexts.get(key);
+        payload = branchPayload(event, snapshot, categories, context, now);
+      } else payload = roadPushPayload(event);
+      result = await this.transmit(vapid, JSON.parse(row.subscription), payload, now, expiresAt,
         (await pushHash(id)).slice(0, 32), canTransmit);
     } catch {
       result = { state: 'permanent_failure', code: 'push_configuration' };
@@ -5290,6 +5508,7 @@ class RoadPushStore {
   async tick(now) {
     this.storage.transactionSync(() => {
       this.observe(now, this.mode === 'off' ? {} : this.getZones(now));
+      if (this.mode === 'live') this.scheduleBriefing(now);
       this.sql.exec(`UPDATE road_push_deliveries INDEXED BY road_push_sending_lease SET state = 'result_unknown', code = 'interrupted',
         checked_at = ?, lease = NULL, lease_until = NULL WHERE state = 'sending' AND lease_until <= ?`, now, now);
       this.sql.exec(`UPDATE road_push_deliveries SET state = 'expired', code = 'ttl', checked_at = ?
@@ -5310,8 +5529,9 @@ class RoadPushStore {
     const due = [...this.sql.exec(`SELECT d.credential, d.event FROM road_push_deliveries d JOIN road_push_events e ON e.id = d.event
       WHERE d.state IN ('pending','retry_wait') AND d.next_at <= ? AND e.expires_at > ?
       ORDER BY json_extract(e.data,'$.level') DESC, e.detected_at, d.event LIMIT ?`, now, now, batchSize)];
+    const contexts = new Map(); // Share enrichment only within this scheduled request.
     for (let start = 0; start < due.length; start += 10) {
-      await Promise.all(due.slice(start, start + 10).map(row => this.deliver(row.credential, row.event, vapid)));
+      await Promise.all(due.slice(start, start + 10).map(row => this.deliver(row.credential, row.event, vapid, contexts)));
     }
   }
 
@@ -5931,13 +6151,15 @@ class AlertCollection {
   storeWarningNotices(events, from, until, receivedAt, live) {
     const eligible = events.filter(event => event.announcedAt >= from && event.announcedAt < until);
     if (eligible.length) this.noticeCache = null;
+    const fresh = [];
     for (const event of eligible) {
       const stored = this.sql.exec(`INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data)
         VALUES (?, ?, ?, ?) RETURNING id`, event.key, event.announcedAt, receivedAt, JSON.stringify(event));
       if ([...stored].length && live && this.roadPush && !isReplacedWarningNotice(event, eligible)) {
-        this.roadPush.observeWarning(event, receivedAt);
+        fresh.push(event);
       }
     }
+    if (fresh.length) this.roadPush.observeWarnings(fresh, receivedAt);
   }
 
   async recoverWarningNotices(now, minute) {
@@ -7795,11 +8017,38 @@ export class WeatherAlertCollection extends AlertCollection {
     this.pushEnvironment = env;
   }
 
+  async pushWeather(now, ids, includePrecipitation) {
+    const dashboard = this.dashboardHeads(now);
+    const warnings = dashboard.sources.warnings.status === 'complete' && !dashboard.sources.warnings.stale
+      ? dashboard.warnings : null;
+    if (!ids.length) return { warnings };
+    const line = getRoadLineCode(this.pushEnvironment);
+    const cached = getCached('road-obs|' + line) || await readEdgeCachedJson('/api/road-obs?line=' + encodeURIComponent(line));
+    const fresh = data => data && !data.stale && data.stations?.some(row => now - Date.parse(row.time) <= 600000);
+    const road = fresh(cached) ? cached : await withDeadline(fetchRoadStations(this.pushEnvironment, line), 3500).catch(() => null);
+    const stations = fresh(road) ? road.stations : [];
+    let precipitation = null;
+    const station = stations.find(row => ids.includes(String(row.stnId)) && Number.isFinite(row.lat) && Number.isFinite(row.lon));
+    if (includePrecipitation && station) {
+      const grid = latlonToGrid(station.lat, station.lon);
+      const key = 'push-precip|' + grid.nx + '|' + grid.ny;
+      precipitation = await withDeadline(withInFlight(key, async () => {
+        const hit = getCached(key);
+        if (hit) return hit;
+        const obs = parseNcstValues(await fetchWithFallback(this.pushEnvironment, 'getUltraSrtNcst', grid, baseObservation(now), 60), grid);
+        if (obs) setCached(key, obs, 60000);
+        return obs;
+      }), 2200).catch(() => null);
+    }
+    return { warnings, stations, precipitation };
+  }
+
   async fetch(request) {
     const { pathname } = new URL(request.url);
     if (pathname === '/tick' || pathname.startsWith('/push/') ||
         (pathname === '/dashboard' && this.pushEnvironment.ROAD_WEB_PUSH === 'live')) {
-      this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones);
+      this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones,
+        undefined, (now, ids, precipitation) => this.pushWeather(now, ids, precipitation));
     }
     if (pathname === '/push/ops') {
       const token = this.pushEnvironment.ROAD_WEB_PUSH_ADMIN_TOKEN;

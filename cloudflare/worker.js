@@ -1584,11 +1584,38 @@ export class WeatherAlertCollection extends AlertCollection {
     this.pushEnvironment = env;
   }
 
+  async pushWeather(now, ids, includePrecipitation) {
+    const dashboard = this.dashboardHeads(now);
+    const warnings = dashboard.sources.warnings.status === 'complete' && !dashboard.sources.warnings.stale
+      ? dashboard.warnings : null;
+    if (!ids.length) return { warnings };
+    const line = getRoadLineCode(this.pushEnvironment);
+    const cached = getCached('road-obs|' + line) || await readEdgeCachedJson('/api/road-obs?line=' + encodeURIComponent(line));
+    const fresh = data => data && !data.stale && data.stations?.some(row => now - Date.parse(row.time) <= 600000);
+    const road = fresh(cached) ? cached : await withDeadline(fetchRoadStations(this.pushEnvironment, line), 3500).catch(() => null);
+    const stations = fresh(road) ? road.stations : [];
+    let precipitation = null;
+    const station = stations.find(row => ids.includes(String(row.stnId)) && Number.isFinite(row.lat) && Number.isFinite(row.lon));
+    if (includePrecipitation && station) {
+      const grid = latlonToGrid(station.lat, station.lon);
+      const key = 'push-precip|' + grid.nx + '|' + grid.ny;
+      precipitation = await withDeadline(withInFlight(key, async () => {
+        const hit = getCached(key);
+        if (hit) return hit;
+        const obs = parseNcstValues(await fetchWithFallback(this.pushEnvironment, 'getUltraSrtNcst', grid, baseObservation(now), 60), grid);
+        if (obs) setCached(key, obs, 60000);
+        return obs;
+      }), 2200).catch(() => null);
+    }
+    return { warnings, stations, precipitation };
+  }
+
   async fetch(request) {
     const { pathname } = new URL(request.url);
     if (pathname === '/tick' || pathname.startsWith('/push/') ||
         (pathname === '/dashboard' && this.pushEnvironment.ROAD_WEB_PUSH === 'live')) {
-      this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones);
+      this.roadPush ??= new RoadPushStore(this.storage, this.pushEnvironment, now => this.dashboardHeads(now).zones,
+        undefined, (now, ids, precipitation) => this.pushWeather(now, ids, precipitation));
     }
     if (pathname === '/push/ops') {
       const token = this.pushEnvironment.ROAD_WEB_PUSH_ADMIN_TOKEN;

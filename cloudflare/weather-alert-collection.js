@@ -578,13 +578,15 @@ export class AlertCollection {
   storeWarningNotices(events, from, until, receivedAt, live) {
     const eligible = events.filter(event => event.announcedAt >= from && event.announcedAt < until);
     if (eligible.length) this.noticeCache = null;
+    const fresh = [];
     for (const event of eligible) {
       const stored = this.sql.exec(`INSERT OR IGNORE INTO warning_notices (event_key, announced_at, received_at, data)
         VALUES (?, ?, ?, ?) RETURNING id`, event.key, event.announcedAt, receivedAt, JSON.stringify(event));
       if ([...stored].length && live && this.roadPush && !isReplacedWarningNotice(event, eligible)) {
-        this.roadPush.observeWarning(event, receivedAt);
+        fresh.push(event);
       }
     }
+    if (fresh.length) this.roadPush.observeWarnings(fresh, receivedAt);
   }
 
   async recoverWarningNotices(now, minute) {

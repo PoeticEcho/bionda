@@ -8,7 +8,7 @@ import {
   notifyRwisWatch, readRwisAlertSettings, requestRwisAlertPermission, saveRwisAlertSettings, watchRwisAlertSettings,
 } from './rwis-browser-alerts.js';
 import { startOfficialWarningNotices } from './official-warning-notices.js?v=warning-details';
-import { refreshRoadWebPush, roadWebPushStatus, syncRoadWebPush, watchRoadWebPush } from './rwis-web-push.js';
+import { refreshRoadWebPush, roadWebPushStatus, syncRoadWebPush, testRoadWebPush, watchRoadWebPush } from './rwis-web-push.js';
 
 const durationPicker = document.querySelector('#map-duration');
 const watchedButton = document.querySelector('#open-watched');
@@ -424,6 +424,9 @@ function updateBrowserStatus() {
     setDurationPicker(durationPicker, saved.duration);
     for (const input of categoryInputs) input.checked = saved.categories.includes(input.value);
   }
+  const briefing = categoryInputs.find(input => input.value === 'briefing');
+  briefing.disabled = !target || target.id !== defaultAlertScope.id;
+  if (briefing.disabled) briefing.checked = false;
   const scopeWarning = target && target.id !== defaultAlertScope.id && selectedCategories().includes('warning');
   categoryStatus.hidden = !scopeWarning && saved.categories.includes('warning');
   categoryStatus.textContent = scopeWarning ? '재난 특보는 고령지사에서 제공합니다.' : '저장된 알림에서 재난 특보 제외';
@@ -775,6 +778,10 @@ async function sendTestAlert() {
   updateBrowserStatus();
   testAlertStatus.textContent = '시험 알림을 준비하는 중입니다.';
   try {
+    if (roadWebPushStatus().active && target.id === defaultAlertScope.id) {
+      testAlertStatus.textContent = await testRoadWebPush();
+      return;
+    }
     const summary = await deliverRwisTestAlert(target, network, riskAvailable ? snapshot : null, readObservations);
     testAlertStatus.textContent = summary + ' · 기기 알림에서 [시험]를 확인해 주세요.';
   } catch {
