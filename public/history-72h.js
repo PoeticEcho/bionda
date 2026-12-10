@@ -58,6 +58,7 @@ export async function loadHistoryTimeline(timeline, stepMin, scope, onProgress =
       const batch = slots.slice(i, i + HISTORY_BATCH_SIZE);
       onProgress(i, slots.length, retry);
       const params = new URLSearchParams({ line: '14', stepMin, slots: batch.join(',') });
+      if (retry) params.set('force', '1');
       try {
         const res = await fetchImpl(apiUrl('/api/road-obs-history?' + params), { signal: AbortSignal.timeout(18000) });
         if (res.status === 429 || res.status === 503) {
@@ -414,7 +415,7 @@ if (typeof document !== 'undefined') {
     const scope = $('histScopeSelect').value;
     const ids = (scope === 'all11' ? ALL11_STN_ORDER : BRANCH_STN_ORDER).filter(id => state.merged.stations[id]);
     const items = [
-      { id: 'coldest', label: '❄ 관할 최저 노면온도' },
+      { id: 'coldest', label: scope === 'all11' ? '❄ 전체 최저 노면온도' : '❄ 관할 최저 노면온도' },
       ...ids.map(id => {
         const s = state.merged.stations[id];
         return { id, label: `${String(s.name).replace(/\(도\)$/, '')} (${s.km ?? ''}k)` };

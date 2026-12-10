@@ -758,7 +758,7 @@ async function fetchRoadStationsHistoryChunk(env, { line = getRoadLineCode(env),
     const settled = await Promise.allSettled(
       batch.map(async slot => ({
         slot,
-        stations: await fetchRoadStationsAtSlot(env, line, slot, force && !slot.immutable, ctx, { exactTime: true, edgeSlots })
+        stations: await fetchRoadStationsAtSlot(env, line, slot, force && (slotsParam !== null || !slot.immutable), ctx, { exactTime: true, edgeSlots })
       }))
     );
     for (const item of settled) {

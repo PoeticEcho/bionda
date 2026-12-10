@@ -1601,7 +1601,9 @@ test('72시간 이력에서 빠진 시각만 재요청하고 잔여 공백은 CS
   const stillMissing = [...gaps][0];
   const requests = [];
   const fakeFetch = async path => {
-    const batch = new URL(path, 'https://local.test').searchParams.get('slots').split(',').map(Number);
+    const params = new URL(path, 'https://local.test').searchParams;
+    const batch = params.get('slots').split(',').map(Number);
+    assert.equal(params.has('force'), requests.length >= 12);
     assert.ok(batch.length <= 13);
     requests.push(batch);
     const available = batch.filter(ms => ms !== stillMissing && (requests.length > 12 || !gaps.has(ms)));
