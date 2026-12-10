@@ -75,6 +75,7 @@ const SETTINGS_KEY = 'weather-watch:settings:v2';
 const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
 const OVERVIEW_CACHE_KEY = 'weather-watch:cache:overview:v2';
 const WARN_HISTORY_KEY = 'weather-watch:rwis-warn-history:v1';
+const ZONE_HIGHLIGHT_MS = 5000;
 const CCTV_CLIENT_TTL_MS = 15 * 60 * 1000; // 서버 /api/cctv 15분 캐시와 정렬 (5분 루프 중복 호출 절감)
 const ROAD_TREND_CLIENT_TTL_MS = 10 * 60 * 1000; // 서버 /api/road-obs-trend 10분 Edge 캐시와 정렬
 const rwisCacheScope = () => getApiBase() || '__same_origin__';
@@ -201,6 +202,7 @@ const state = {
   sideTab: 'short6',      // 'short6' (기본 TV 메인) | 'telemetry' | 'cctv'
   showAllStations: false,
   selectedZoneSuffix: null,
+  cctvZoneSuffix: null,
   cctvQuery: '',
   cctvFac: 'all',
   rwisStatus: null,
@@ -551,7 +553,7 @@ function linkMileageLabel(link, track) {
   return `약 ${start}${start === end ? '' : '–' + end}km`;
 }
 
-function drawRwisLinkPaths({ links, slot }, direction, G, casing, selected, zone, isLight, drawnLinks) {
+function drawRwisLinkPaths({ links, slot }, direction, G, casing, selectedCasing, zone, isLight, drawnLinks) {
   const lane = state.dir === 'both' ? 8 : 16;
   const shapes = [];
   const details = [];
@@ -571,7 +573,8 @@ function drawRwisLinkPaths({ links, slot }, direction, G, casing, selected, zone
     }
   }
   const casingPath = centerlines.join(' ');
-  return [`<path d="${casingPath}" fill="none" stroke="${casing}" stroke-width="${lane + (selected ? 7 : 4)}" stroke-linejoin="round" pointer-events="none"/>`, ...shapes, ...details];
+  const highlight = selectedCasing ? ` class="rwis-zone-highlight" style="stroke:${selectedCasing};stroke-width:${lane + 7}"` : '';
+  return [`<path${highlight} d="${casingPath}" fill="none" stroke="${casing}" stroke-width="${lane + 4}" stroke-linejoin="round" pointer-events="none"/>`, ...shapes, ...details];
 }
 
 /* ───────────────────── 50인치 TV SVG 노선도 렌더 ───────────────────── */
@@ -926,9 +929,11 @@ function renderCorridorMap(enriched) {
     const linked = sourceLinks.get(zone.suffix);
     const hasSummaryLane = directions.some(direction => !detailedMap || !linked?.[direction]);
 
-    const casing = selected ? (isLight ? '#0f766e' : '#ffffff') : (isLight ? '#163138' : '#050d18');
+    const casing = isLight ? '#163138' : '#050d18';
+    const selectedCasing = selected ? (isLight ? '#0f766e' : '#ffffff') : '';
     if (hasSummaryLane) {
-      out.push(`<path d="${centerPath}" fill="none" stroke="${casing}" stroke-width="${selected ? 34 : 29}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      const highlight = selectedCasing ? ` class="rwis-zone-highlight" style="stroke:${selectedCasing};stroke-width:34"` : '';
+      out.push(`<path${highlight} d="${centerPath}" fill="none" stroke="${casing}" stroke-width="29" stroke-linecap="round" stroke-linejoin="round"/>`);
     }
 
     out.push(`<path class="zone-hit" role="button" tabindex="0" aria-label="${esc(zone.name)} 구간 상세" data-zone="${esc(zone.suffix)}" d="${centerPath}" fill="none" stroke="transparent" stroke-width="36" stroke-linecap="round"><title>${esc(zone.name)} (${zone.startKm}–${zone.endKm}km) ${esc(zoneSourcesLabel(zone))}</title></path>`);
@@ -936,7 +941,7 @@ function renderCorridorMap(enriched) {
       const detail = linked?.[direction];
       const level = direction === 'E' ? bucket.rawE : bucket.rawS;
       if (detail && detailedMap) {
-        out.push(...drawRwisLinkPaths(detail, direction, G, casing, selected, zone, isLight, drawnLinks));
+        out.push(...drawRwisLinkPaths(detail, direction, G, casing, selectedCasing, zone, isLight, drawnLinks));
       } else {
         const sideOffset = state.dir !== 'both' ? 0 : direction === 'E' ? -6.5 : 6.5;
         const color = level === null ? '#64748b' : LEVEL_COLORS[level];
@@ -1349,7 +1354,7 @@ function renderZoneCards(enriched) {
       const suffix = card.dataset.zone;
       if (cctvBtn) {
         e.stopPropagation();
-        state.selectedZoneSuffix = suffix;
+        selectZone(suffix);
         setSideTab('cctv');
         renderAll();
         return;
@@ -1360,6 +1365,22 @@ function renderZoneCards(enriched) {
 }
 
 let sectionDetail = null;
+let zoneHighlightTimer;
+
+function selectZone(suffix) {
+  clearTimeout(zoneHighlightTimer);
+  state.selectedZoneSuffix = suffix;
+  state.cctvZoneSuffix = suffix;
+  if (!suffix) return;
+  zoneHighlightTimer = setTimeout(() => {
+    state.selectedZoneSuffix = null;
+    $('rwisMapStage').querySelectorAll('.rwis-zone-highlight').forEach(path => {
+      path.removeAttribute('style');
+      path.classList.remove('rwis-zone-highlight');
+    });
+    $('rwisZonesGrid').querySelector('.rwis-zone-card.is-selected')?.classList.remove('is-selected');
+  }, ZONE_HIGHLIGHT_MS);
+}
 
 function renderSectionDetail(enriched) {
   if (!sectionDetail) return;
@@ -1410,7 +1431,7 @@ function renderSectionDetail(enriched) {
 function openSectionDetail(suffix, trigger, event = null, linkId = null) {
   if (!Object.hasOwn(ZONE_INTEGRATION_MAP, suffix)) return;
   sectionDetail = { suffix, trigger, event, linkId };
-  state.selectedZoneSuffix = suffix;
+  selectZone(suffix);
   renderAll();
   const dialog = $('rwisSectionDetail');
   if (!dialog.open) dialog.showModal();
@@ -1933,8 +1954,8 @@ function renderCctvList() {
 
   const clearBtn = $('clearZoneFilterBtn');
   let selectedZone = null;
-  if (state.selectedZoneSuffix) {
-    selectedZone = RWIS_MASTER.zones.find(x => x.suffix === state.selectedZoneSuffix) || null;
+  if (state.cctvZoneSuffix) {
+    selectedZone = RWIS_MASTER.zones.find(x => x.suffix === state.cctvZoneSuffix) || null;
   }
   if (clearBtn) {
     clearBtn.hidden = !selectedZone;
@@ -3127,7 +3148,7 @@ document.querySelectorAll('[data-cctv-fac]').forEach(btn => {
 });
 
 $('clearZoneFilterBtn')?.addEventListener('click', () => {
-  state.selectedZoneSuffix = null;
+  selectZone(null);
   renderAll();
 });
 
@@ -3214,7 +3235,7 @@ function focusZoneFromIceAlert(item) {
     if (matched) suffix = matched[0];
   }
   if (suffix) {
-    state.selectedZoneSuffix = suffix;
+    selectZone(suffix);
     renderAll();
   }
   const mapStage = $('rwisMapStage');
