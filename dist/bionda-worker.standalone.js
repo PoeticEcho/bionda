@@ -2057,7 +2057,7 @@ function buildRoadTrendSlots(nowMs = Date.now(), { hours = 6, stepMin = 30 } = {
 /**
  * 슬롯별 parseRoadStations() 결과를 관측소별 초경량 시계열(~2.5KB)로 조립한다.
  */
-function assembleRoadTrendPayload({ line = '14', hours = 6, stepMin = 30, slotResults = [], nowMs = Date.now() } = {}) {
+function assembleRoadTrendPayload({ line = '14', hours = 6, stepMin = 30, slotResults = [], requestedSlots = [], nowMs = Date.now() } = {}) {
   const validSlots = [...(slotResults || [])]
     .filter(r => r && r.slot && Array.isArray(r.stations) && r.stations.some(s => Number.isFinite(s?.roadTemp) || Number.isFinite(s?.temp)))
     .sort((a, b) => a.slot.ms - b.slot.ms);
@@ -2126,7 +2126,7 @@ function classifyPresaltConditionRow({ temp = null, roadTemp = null, surfaceCode
  * STEP 5 (72시간 제설근무 매칭·CSV 추출용) 청크 단위 KST 슬롯 생성기
  * - Cloudflare Workers 단일 요청 50 subrequest 한도 준수를 위해 1회 최대 37슬롯으로 안전 제한
  */
-function buildRoadHistoryWindowSlots({ endMs = Date.now(), hours = 12, stepMin = 30, nowMs = Date.now() } = {}) {
+function buildRoadHistoryWindowSlots({ endMs = Date.now(), hours = 12, stepMin = 30, nowMs = Date.now(), slotsParam = null } = {}) {
   const allowedSteps = [10, 15, 30, 60];
   const safeStep = allowedSteps.includes(Number(stepMin)) ? Number(stepMin) : 30;
   const maxHoursForStep = Math.min(24, Math.floor((36 * safeStep) / 60));
@@ -2139,11 +2139,20 @@ function buildRoadHistoryWindowSlots({ endMs = Date.now(), hours = 12, stepMin =
   const startMs = alignedEndMs - safeHours * 3600000;
   const firstAlignedMs = Math.ceil(startMs / stepMs) * stepMs;
 
-  const slotMsList = [];
-  for (let ms = firstAlignedMs; ms <= alignedEndMs && slotMsList.length < 37; ms += stepMs) {
-    slotMsList.push(ms);
+  let slotMsList;
+  if (slotsParam !== null) {
+    const values = slotsParam.split(',');
+    if (values.length > 13 || values.some(value => !/^\d{13}$/.test(value)
+      || Number(value) > latestAllowedMs || Number(value) % stepMs !== 0)) {
+      return null;
+    }
+    slotMsList = [...new Set(values.map(Number))].sort((a, b) => a - b);
+  } else {
+    slotMsList = [];
+    for (let ms = firstAlignedMs; ms <= alignedEndMs && slotMsList.length < 37; ms += stepMs) {
+      slotMsList.push(ms);
+    }
   }
-  if (!slotMsList.length) slotMsList.push(alignedEndMs);
 
   return slotMsList.map((ms, idx) => {
     const d = kst(ms);
@@ -2160,9 +2169,10 @@ function buildRoadHistoryWindowSlots({ endMs = Date.now(), hours = 12, stepMin =
 /**
  * STEP 5 슬롯별 도로기상관측 결과를 전체 기상요소(기온·노면·습도·노면상태·강수·적설·풍속·가시거리·예비살포판정)로 조립
  */
-function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotResults = [], nowMs = Date.now() } = {}) {
+function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotResults = [], requestedSlots = [], nowMs = Date.now() } = {}) {
   const validSlots = [...(slotResults || [])]
-    .filter(r => r && r.slot && Array.isArray(r.stations) && r.stations.length > 0)
+    .map(({ slot, stations }) => ({ slot, stations: stations.filter(row => row.tm === slot.tm1) }))
+    .filter(({ stations }) => stations.some(row => Number.isFinite(row.roadTemp) || Number.isFinite(row.temp)))
     .sort((a, b) => a.slot.ms - b.slot.ms);
 
   const times = validSlots.map(r => r.slot.iso);
@@ -2214,12 +2224,17 @@ function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotR
     }
   }
 
+  const returned = new Set(tm1s);
+  const missingSlots = requestedSlots.filter(slot => !returned.has(slot.tm1)).map(slot => slot.iso);
   return {
     ok: true,
     line: String(line || '14'),
     hours: Number(hours) || 12,
     stepMin: Number(stepMin) || 30,
     slotCount: times.length,
+    expectedSlotCount: requestedSlots.length,
+    missingSlots,
+    complete: missingSlots.length === 0,
     updatedAt: new Date(nowMs).toISOString(),
     times,
     tm1s,
@@ -6628,6 +6643,7 @@ function jsonResponse(request, env, status, payload, extraHeaders = {}) {
 
 function edgeCacheRequest(urlObj, stripT = false) {
   const u = new URL('https://bionda-edge-cache.internal' + urlObj.pathname + urlObj.search);
+  if (u.pathname === '/api/road-obs-history') u.pathname += '-coverage-v1';
   if (stripT) u.searchParams.delete('t');
   if (u.pathname === '/api/short-term-12' && !u.search) {
     // The default route and roster=13 serve the same set of regions.
@@ -7085,16 +7101,16 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
   });
 }
 
-async function fetchRoadStationsAtSlot(env, line, slot, bypassCache = false, ctx = null) {
+async function fetchRoadStationsAtSlot(env, line, slot, bypassCache = false, ctx = null, { exactTime = false, edgeSlots = true } = {}) {
   const key = getRoadKey(env);
   if (!key) return null;
-  if (slot.isLatest && !bypassCache) {
+  if (!exactTime && slot.isLatest && !bypassCache) {
     const liveHit = getCached(`road-obs|${line}`);
     if (liveHit?.stations?.length) return liveHit.stations;
   }
-  const slotCacheKey = `road-slot|${line}|${slot.tm1}`;
-  const edgeSlotReq = slot.immutable
-    ? new Request(`https://bionda-edge-cache.internal/__road_slot/${encodeURIComponent(line)}/${encodeURIComponent(slot.tm1)}`)
+  const slotCacheKey = `${exactTime ? "road-history-slot" : "road-slot"}|${line}|${slot.tm1}`;
+  const edgeSlotReq = edgeSlots && slot.immutable
+    ? new Request(`https://bionda-edge-cache.internal/${exactTime ? "__road_history_slot" : "__road_slot"}/${encodeURIComponent(line)}/${encodeURIComponent(slot.tm1)}`)
     : null;
   if (!bypassCache) {
     const hit = getCached(slotCacheKey);
@@ -7124,7 +7140,8 @@ async function fetchRoadStationsAtSlot(env, line, slot, bypassCache = false, ctx
     if (!r.ok) return null;
     const bytes = new Uint8Array(await r.arrayBuffer());
     const text = new TextDecoder('euc-kr').decode(bytes);
-    const parsed = parseRoadStations(text);
+    const rows = parseRoadStations(text);
+    const parsed = exactTime ? rows.filter(row => row.tm === slot.tm1) : rows;
     if (parsed.length && parsed.some(s => s.temp !== null || s.roadTemp !== null)) {
       setCached(slotCacheKey, parsed, slot.immutable ? 6 * 3600000 : 90000);
       if (edgeSlotReq) {
@@ -7184,18 +7201,23 @@ async function fetchRoadStationsTrend(env, line = getRoadLineCode(env), hours = 
 /**
  * STEP 5: 제설근무 매칭·CSV 추출용 도로기상관측 과거 구간 청크 조회 (수동 실행 전용 · 1회 최대 37슬롯)
  */
-async function fetchRoadStationsHistoryChunk(env, { line = getRoadLineCode(env), endMs = Date.now(), hours = 12, stepMin = 30, force = false } = {}, ctx = null) {
+async function fetchRoadStationsHistoryChunk(env, { line = getRoadLineCode(env), endMs = Date.now(), hours = 12, stepMin = 30, force = false, slotsParam = null } = {}, ctx = null) {
   const key = getRoadKey(env);
   if (!key) throw new Error('KMA_ROAD_KEY 또는 KMA_SERVICE_KEY 미설정');
   const nowMs = Date.now();
-  const slots = buildRoadHistoryWindowSlots({ endMs, hours, stepMin, nowMs });
+  const slots = buildRoadHistoryWindowSlots({ endMs, hours, stepMin, nowMs, slotsParam });
+  if (!slots) return null;
+  // A cold slot may use cache.match, fetch and cache.put. The free plan shares a
+  // 50-subrequest budget with the response cache, so large legacy windows use
+  // the memory and whole-response caches.
+  const edgeSlots = slots.length <= 15;
   const slotResults = [];
   for (let i = 0; i < slots.length; i += 5) {
     const batch = slots.slice(i, i + 5);
     const settled = await Promise.allSettled(
       batch.map(async slot => ({
         slot,
-        stations: await fetchRoadStationsAtSlot(env, line, slot, force && !slot.immutable, ctx)
+        stations: await fetchRoadStationsAtSlot(env, line, slot, force && (slotsParam !== null || !slot.immutable), ctx, { exactTime: true, edgeSlots })
       }))
     );
     for (const item of settled) {
@@ -7204,7 +7226,7 @@ async function fetchRoadStationsHistoryChunk(env, { line = getRoadLineCode(env),
       }
     }
   }
-  return assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, nowMs });
+  return assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, requestedSlots: slots, nowMs });
 }
 
 const BRANCH_STN_ID_SET = new Set(['14206', '14409', '14207', '14208', '14209', '14103', '14410']);
@@ -8590,11 +8612,13 @@ export default {
       const endMsRaw = requestUrl.searchParams.get('endMs');
       const endMs = endMsRaw !== null ? Number(endMsRaw) : Date.now();
       try {
-        const value = await fetchRoadStationsHistoryChunk(env, { line, endMs, hours, stepMin, force: bypassNow }, ctx);
+        const value = await fetchRoadStationsHistoryChunk(env, { line, endMs, hours, stepMin, force: bypassNow, slotsParam: requestUrl.searchParams.get('slots') }, ctx);
+        if (!value) return jsonResponse(request, env, 400, { code: 'ROAD_HISTORY_SLOTS_INVALID', error: '조회 시각을 확인해 주세요.' });
+        const cacheable = !bypassNow && value.complete;
         const res = jsonResponse(request, env, 200, value, {
-          'Cache-Control': bypassNow ? 'no-store' : 'public, max-age=120, s-maxage=300'
+          'Cache-Control': cacheable ? 'public, max-age=120, s-maxage=300' : 'no-store'
         });
-        if (!bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
+        if (cacheable) putEdgeCache(ctx, cacheKeyReq, res);
         return res;
       } catch (e) {
         return jsonResponse(request, env, 502, { error: errMessage(e) });

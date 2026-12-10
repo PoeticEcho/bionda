@@ -885,7 +885,7 @@ test('실시간 요약, 정기 발행과 독립된 건전성 진단, 도로관�
     if (u.includes('road_stn_obs.php')) {
       const sample = [
         '#START7777',
-        ' 202611262055, 14209, Yangjeon(Road), Route12, Base, 35.7247, 128.2979, 120, 2, 1.4, 28000, 82.0, 0.5, 0.0, 2.2, 210.0, 1.5, 220.0, 2.1, 1015, -999, -999, -999, -999',
+        ` ${new URL(u).searchParams.get('tm1')}, 14209, Yangjeon(Road), Route12, Base, 35.7247, 128.2979, 120, 2, 1.4, 28000, 82.0, 0.5, 0.0, 2.2, 210.0, 1.5, 220.0, 2.1, 1015, -999, -999, -999, -999`,
         '#7777END'
       ].join('\n');
       return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(sample, 'utf8') };
@@ -959,4 +959,60 @@ test('실시간 요약, 정기 발행과 독립된 건전성 진단, 도로관�
   } finally {
     global.fetch = beforeFetch;
   }
+});
+
+test('과거 관측 12시간 조회가 요청 한도 이내에서 완료되고, 누락 회차만 다시 요청할 수 있다', async t => {
+  const mod = await import('../cloudflare/worker.js');
+  mod.__resetWorkerCaches();
+  const env = { KMA_SERVICE_KEY: 'worker-secret-test-key', ROAD_LINE_CODE: '14' };
+  const end = Date.parse('2026-11-26T21:00:00+09:00');
+  const missingAt = end - 3 * 3600000;
+  const wrongAt = end - 2 * 3600000;
+  let subrequests = 0;
+  let transient = true;
+  const requests = [];
+  const cached = new Map();
+  const spend = () => {
+    subrequests++;
+    if (subrequests > 50) throw new Error('Too many subrequests');
+  };
+  const originalCache = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    async match(req) { spend(); return cached.get(req.url)?.clone(); },
+    async put(req, res) { spend(); cached.set(req.url, res.clone()); }
+  } } });
+  t.after(() => originalCache ? Object.defineProperty(globalThis, 'caches', originalCache) : delete globalThis.caches);
+  t.mock.method(globalThis, 'fetch', async input => {
+    spend();
+    const tm = new URL(input).searchParams.get('tm1');
+    requests.push(tm);
+    if (transient && tm === '202611261800') return new Response(null, { status: 504 });
+    const observed = transient && tm === '202611261900' ? '202611261857' : tm;
+    return new Response([
+      '#START7777',
+      `${observed}, 14209, Yangjeon(Road), Route12, Base, 35.7247, 128.2979, 120, 2, 1.4, 28000, 82.0, 0.5, 0.0, 2.2, 210.0, 1.5, 220.0, 2.1, 1015, -999, -999, -999, -999`,
+      '#7777END'
+    ].join('\n'));
+  });
+  async function lookup(params) {
+    subrequests = 0;
+    return mod.default.fetch(new Request('https://bionda.pages.dev/api/road-obs-history?line=14&stepMin=30&' + params), env);
+  }
+  const wide = await lookup('hours=12&endMs=' + end);
+  assert.equal(wide.headers.get('Cache-Control'), 'no-store');
+  const partial = await wide.json();
+  assert.equal(partial.expectedSlotCount, 25);
+  assert.equal(partial.slotCount, 23);
+  assert.equal(partial.complete, false);
+  assert.deepEqual(partial.missingSlots, ['2026-11-26T18:00:00+09:00', '2026-11-26T19:00:00+09:00']);
+  assert.equal(subrequests, 26);
+  assert.equal(cached.size, 0);
+  assert.equal(requests.length, 25);
+  transient = false;
+  const filled = await lookup('slots=' + [missingAt, wrongAt].join(','));
+  const result = await filled.json();
+  assert.equal(result.complete, true);
+  assert.equal(result.slotCount, 2);
+  assert.deepEqual(requests.slice(25), ['202611261800', '202611261900']);
+  assert.equal((await lookup('slots=' + Array.from({ length: 14 }, (_, i) => end - 1800000 * i).join(','))).status, 400);
 });

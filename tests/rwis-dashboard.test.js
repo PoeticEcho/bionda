@@ -1589,3 +1589,40 @@ test('살얼음 표시 회차는 최신의 완전한 FR을 적용하고 동률�
   assert.equal(selectFsmDisplay({ ...direct, zones: direct.zones.slice(1) }, collected, now), collected);
   assert.equal(selectFsmDisplay({ ...direct, sources: { FR: { status: 'held' } } }, null, now), null);
 });
+
+test('72시간 이력에서 빠진 시각만 재요청하고 잔여 공백은 CSV와 살포 분석에 남긴다', async () => {
+  const { BRANCH_STN_ORDER, buildHistoryTimeline, loadHistoryTimeline, historyCoverage,
+    buildHistoryCsvContent, analyzeSprayEventWindow } = await import('../public/history-72h.js');
+  const end = Date.parse('2026-12-10T09:00:00+09:00');
+  const timeline = buildHistoryTimeline(end, 72, 30, end + 22 * 60000);
+  assert.equal(timeline.length, 145);
+  const gaps = new Set(timeline.filter((_, i) => (i % 24 >= 15 && i < 120)));
+  assert.equal(gaps.size, 45);
+  const stillMissing = [...gaps][0];
+  const requests = [];
+  const fakeFetch = async path => {
+    const params = new URL(path, 'https://local.test').searchParams;
+    const batch = params.get('slots').split(',').map(Number);
+    assert.equal(params.has('force'), requests.length >= 12);
+    assert.ok(batch.length <= 13);
+    requests.push(batch);
+    const available = batch.filter(ms => ms !== stillMissing && (requests.length > 12 || !gaps.has(ms)));
+    return Response.json({ ok: true, expectedSlotCount: batch.length,
+      times: available.map(ms => new Date(ms).toISOString()),
+      stations: Object.fromEntries(BRANCH_STN_ORDER.map(id => [id, {
+        name: id, tr: available.map(() => 4.8), ss: available.map(() => '습윤'), presalt: available.map(() => '정상')
+      }])) });
+  };
+  const result = await loadHistoryTimeline(timeline, 30, 'branch', undefined, fakeFetch);
+  assert.deepEqual(requests.slice(0, 12).flat(), timeline);
+  assert.deepEqual(requests.slice(12).flat(), [...gaps]);
+  assert.deepEqual(historyCoverage(result, 'branch'), { expected: 145, received: 144, missing: [stillMissing], partial: 0 });
+  assert.equal(result.stations['14206'].tr[timeline.indexOf(stillMissing)], null);
+  assert.equal(result.stations['14206'].tr[timeline.indexOf(stillMissing) + 1], 4.8);
+  const csv = buildHistoryCsvContent({ merged: result });
+  assert.equal(csv.split('\r\n').length, 145 * 7 + 1);
+  assert.equal(csv.split('\r\n').filter(row => row.endsWith(',미수신')).length, 7);
+  assert.equal(analyzeSprayEventWindow({ merged: result, event: {
+    stnId: '14206', kind: '예비살포', timeIso: new Date(stillMissing).toISOString()
+  } }).matched, false);
+});
