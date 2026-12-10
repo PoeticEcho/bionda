@@ -436,14 +436,14 @@ async function fetchRoadStations(line = ROAD_LINE_CODE, bypassCache = false) {
   });
 }
 
-async function fetchRoadStationsAtSlot(line, slot, bypassCache = false) {
+async function fetchRoadStationsAtSlot(line, slot, bypassCache = false, exactTime = false) {
   const key = getRoadKey();
   if (!key) return null;
-  if (slot.isLatest && !bypassCache) {
+  if (!exactTime && slot.isLatest && !bypassCache) {
     const liveHit = getCached(`road-obs|${line}`);
     if (liveHit?.stations?.length) return liveHit.stations;
   }
-  const slotCacheKey = `road-slot|${line}|${slot.tm1}`;
+  const slotCacheKey = `${exactTime ? "road-history-slot" : "road-slot"}|${line}|${slot.tm1}`;
   if (!bypassCache) {
     const hit = getCached(slotCacheKey);
     if (hit) return hit;
@@ -460,7 +460,8 @@ async function fetchRoadStationsAtSlot(line, slot, bypassCache = false) {
     if (!r.ok) return null;
     const bytes = new Uint8Array(await r.arrayBuffer());
     const text = new TextDecoder('euc-kr').decode(bytes);
-    const parsed = parseRoadStations(text);
+    const rows = parseRoadStations(text);
+    const parsed = exactTime ? rows.filter(row => row.tm === slot.tm1) : rows;
     if (parsed.length && parsed.some(s => s.temp !== null || s.roadTemp !== null)) {
       setCached(slotCacheKey, parsed, slot.immutable ? 6 * 3600000 : 90000);
       return parsed;
@@ -510,18 +511,19 @@ async function fetchRoadStationsTrend(line = ROAD_LINE_CODE, hours = 6, force = 
 
 const BRANCH_STN_ID_SET = new Set(['14206', '14409', '14207', '14208', '14209', '14103', '14410']);
 
-async function fetchRoadStationsHistoryChunk({ line = ROAD_LINE_CODE, endMs = Date.now(), hours = 12, stepMin = 30, force = false } = {}) {
+async function fetchRoadStationsHistoryChunk({ line = ROAD_LINE_CODE, endMs = Date.now(), hours = 12, stepMin = 30, force = false, slotsParam = null } = {}) {
   const key = getRoadKey();
   if (!key) throw new Error('KMA_ROAD_KEY 또는 KMA_SERVICE_KEY 미설정');
   const nowMs = Date.now();
-  const slots = buildRoadHistoryWindowSlots({ endMs, hours, stepMin, nowMs });
+  const slots = buildRoadHistoryWindowSlots({ endMs, hours, stepMin, nowMs, slotsParam });
+  if (!slots) return null;
   const slotResults = [];
   for (let i = 0; i < slots.length; i += 5) {
     const batch = slots.slice(i, i + 5);
     const settled = await Promise.allSettled(
       batch.map(async slot => ({
         slot,
-        stations: await fetchRoadStationsAtSlot(line, slot, force && !slot.immutable)
+        stations: await fetchRoadStationsAtSlot(line, slot, force && !slot.immutable, true)
       }))
     );
     for (const item of settled) {
@@ -530,7 +532,7 @@ async function fetchRoadStationsHistoryChunk({ line = ROAD_LINE_CODE, endMs = Da
       }
     }
   }
-  return assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, nowMs });
+  return assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, requestedSlots: slots, nowMs });
 }
 
 async function buildLiveBriefingPayload({ force = false } = {}) {
@@ -1308,8 +1310,9 @@ const server = http.createServer(async (req, res) => {
       const endMs = endMsRaw !== null ? Number(endMsRaw) : Date.now();
       const force = requestUrl.searchParams.get('force') === '1' || requestUrl.searchParams.get('hard') === '1';
       try {
-        const value = await fetchRoadStationsHistoryChunk({ line, endMs, hours, stepMin, force });
-        return sendJson(res, 200, value, { 'Cache-Control': force ? 'no-store' : 'public, max-age=120' });
+        const value = await fetchRoadStationsHistoryChunk({ line, endMs, hours, stepMin, force, slotsParam: requestUrl.searchParams.get('slots') });
+        if (!value) return sendJson(res, 400, { code: 'ROAD_HISTORY_SLOTS_INVALID', error: '조회 시각을 확인해 주세요.' });
+        return sendJson(res, 200, value, { 'Cache-Control': force || !value.complete ? 'no-store' : 'public, max-age=120' });
       } catch (e) {
         return sendJson(res, 502, { error: errMessage(e) });
       }
