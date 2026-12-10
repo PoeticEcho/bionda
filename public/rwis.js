@@ -67,7 +67,7 @@ import {
   formatRwisSourceStampBits,
   computeMobileBigMapLayout,
   RWIS_MAP_SIZE
-} from './rwis-data.js';
+} from './rwis-data.js?v=local-road-min';
 
 const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v1';
 const RWIS_UI_KEY = 'weather-watch:rwis-ui:v1';
@@ -1501,6 +1501,7 @@ function renderSidePanel(enriched) {
 
   const coldest = enriched.coldestRoadStation;
   const kpiMin = $('kpiMinRoad');
+  const kpiMinSub = $('kpiMinRoadSub');
   if (coldest && Number.isFinite(coldest.roadTemp)) {
     const rt = coldest.roadTemp;
     const lv = rt <= 0.5 ? 3 : rt <= 2.5 ? 2 : rt <= 4.0 ? 1 : 0;
@@ -1510,14 +1511,14 @@ function renderSidePanel(enriched) {
     const st = coldest.surfaceState && coldest.surfaceState !== '관측중' ? ` · ${coldest.surfaceState}` : '';
     const observed = formatKstHm(coldest.tm || coldest.tm1 || state.roadObsTm);
     const lastGood = getRoadObsAgeMs() > 6 * 60000;
-    $('kpiMinRoadSub').textContent = `${coldest.name}${st}${observed ? ` · ${observed.slice(6)} KST` : ''}${lastGood ? ' · 직전 관측' : ''}`;
-    $('kpiMinRoadSub').title = $('kpiMinRoadSub').textContent;
+    kpiMinSub.textContent = `${coldest.name}${st}${observed ? ` · ${observed.slice(6)} KST` : ''}${lastGood ? ' · 직전 관측' : ''}`;
   } else {
     kpiMin.className = 'rwis-kpi';
     $('kpiMinRoadVal').className = 'rk-val';
     $('kpiMinRoadVal').textContent = '—';
-    $('kpiMinRoadSub').textContent = '도로기상관측 수신 중';
+    kpiMinSub.textContent = state.roadStations.length ? '관내 TR1 실측값 없음' : '관내 도로기상관측 수신 중';
   }
+  kpiMinSub.title = kpiMinSub.textContent;
 
   const s13 = enriched.short13Summary;
   const kpiS13 = $('kpiShort13');

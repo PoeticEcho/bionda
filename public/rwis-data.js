@@ -654,11 +654,14 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
     };
   });
 
-  // 전체 KPI 요약
-  const validRoadTemps = (roadStations || [])
-    .filter(s => Number.isFinite(s?.roadTemp))
-    .sort((a, b) => a.roadTemp - b.roadTemp);
-  const coldestRoadStation = validRoadTemps[0] || null;
+  // 최저 노면온도 KPI는 함양~논공교 관내 관측소의 TR1 실측값을 집계한다.
+  let coldestRoadStation = null;
+  for (const { stnId } of CORRIDOR_MAP_STATIONS) {
+    const station = stnById.get(stnId);
+    if (Number.isFinite(station?.roadTemp) && (!coldestRoadStation || station.roadTemp < coldestRoadStation.roadTemp)) {
+      coldestRoadStation = station;
+    }
+  }
 
   const orderedShort13 = SHORT13_ROUTE_ORDER
     .map(id => regionById.get(id))
