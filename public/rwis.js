@@ -191,11 +191,11 @@ const state = {
   dir: 'both',            // 'both' | 'E' (대구↑) | 'S' (광주↓)
   showRoadTemps: initialUi.showRoadTemps,
   showShort13Map: initialUi.showShort13Map,
-  mapBig: false,
+  mapMode: 'default',
   mapZoom: null,
   mapRotZoom: 1.0,
   mapRotated: false,
-  pushedMapBigHistory: false,
+  pushedMapViewHistory: false,
   suppressNextPopState: false,
   lastEnriched: null,
   sideTab: 'short6',      // 'short6' (기본 TV 메인) | 'telemetry' | 'cctv'
@@ -276,8 +276,11 @@ function getBaseTrack() {
 
 function sceneHeight(stage) {
   const { width, height } = RWIS_MAP_SIZE;
-  if (!matchMedia('(min-width: 1321px) and (min-height: 860px)').matches) return height;
   if (!stage?.clientWidth || !stage.clientHeight) return height;
+  const fitStage = state.mapMode === 'only'
+    ? stage.clientWidth >= 850
+    : matchMedia('(min-width: 1321px) and (min-height: 860px)').matches;
+  if (!fitStage) return height;
   return Math.max(340, Math.round(width * stage.clientHeight / stage.clientWidth));
 }
 
@@ -467,7 +470,7 @@ function getEnriched({ forAlerts = false } = {}) {
 
 function showDetailedRwisMap(stage) {
   const zoom = state.mapRotated ? state.mapRotZoom : state.mapZoom;
-  return state.mapBig && isCompactMapBigViewport() ? (zoom ?? 2) > 1.05 : stage.clientWidth >= 850;
+  return isCompactBigMapActive() ? (zoom ?? 2) > 1.05 : stage.clientWidth >= 850;
 }
 
 function currentRwisLinks(enriched) {
@@ -1097,13 +1100,12 @@ function renderCorridorMap(enriched) {
   });
   stage.querySelectorAll('.short13-hit').forEach(el => {
     el.addEventListener('click', () => {
-      if (state.mapBig && isCompactMapBigViewport()) {
-        setMapBig(false);
-        setSideTab('short6');
-        $('sidePanelShort6')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
+      const scrollToForecast = state.mapMode !== 'default' && isCompactMapBigViewport();
+      setMapMode('default');
       setSideTab('short6');
+      if (scrollToForecast) {
+        $('sidePanelShort6')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     });
   });
 }
@@ -1395,7 +1397,7 @@ $('rwisSectionDetail').addEventListener('close', () => {
 $('rwisSectionCctv').addEventListener('click', () => {
   if (sectionDetail) sectionDetail.trigger = null;
   $('rwisSectionDetail').close();
-  if (state.mapBig) setMapBig(false);
+  setMapMode('default');
   setSideTab('cctv');
   $('sidePanelCctv').scrollIntoView({ block: 'nearest' });
   document.querySelector('[data-side-tab="cctv"]')?.focus({ preventScroll: true });
@@ -2825,6 +2827,10 @@ function isCompactMapBigViewport() {
   return typeof window !== 'undefined' && window.innerWidth <= 1320;
 }
 
+function isCompactBigMapActive() {
+  return state.mapMode === 'big' && isCompactMapBigViewport();
+}
+
 function resolveInitialBigMapFocusRatio() {
   let targetKm = 131.1;
   if (state.selectedZoneSuffix) {
@@ -2855,7 +2861,7 @@ function syncMobileBigMapLayout({ centerInitial = false, prevScrollLeft = null, 
   const sizer = $('rwisSvgSizer');
   const svg = $('rwisCorridorSvg');
   const zoomBar = $('rwisMapZoomBar');
-  const compactActive = state.mapBig && isCompactMapBigViewport();
+  const compactActive = isCompactBigMapActive();
 
   if (zoomBar) zoomBar.hidden = !compactActive;
   if (!stage || !sizer || !svg) return;
@@ -2914,43 +2920,42 @@ function syncMobileBigMapLayout({ centerInitial = false, prevScrollLeft = null, 
   }
 }
 
-function setMapBig(nextOn, { fromPopState = false } = {}) {
-  const on = Boolean(nextOn);
-  if (state.mapBig === on) return;
-  state.mapBig = on;
-  if (on) {
+const mapViewButtons = document.querySelectorAll('.rwis-map-views button');
+
+function setMapMode(mode, { fromPopState = false } = {}) {
+  if (state.mapMode === mode) return;
+  state.mapMode = mode;
+  if (mode === 'big') {
     state.mapZoom = null;
     state.mapRotZoom = 1.0;
     state.mapRotated = false;
-    if (isCompactMapBigViewport() && typeof history !== 'undefined' && typeof history.pushState === 'function') {
+  }
+  if (mode !== 'default') {
+    if (isCompactMapBigViewport() && !state.pushedMapViewHistory) {
       try {
-        history.pushState({ rwisMapBig: true }, '');
-        state.pushedMapBigHistory = true;
+        history.pushState({ rwisMapView: true }, '');
+        state.pushedMapViewHistory = true;
       } catch {}
     }
-  } else if (!fromPopState && state.pushedMapBigHistory) {
-    state.pushedMapBigHistory = false;
-    state.suppressNextPopState = true;
-    try { history.back(); } catch { state.suppressNextPopState = false; }
   } else {
-    state.pushedMapBigHistory = false;
+    if (!fromPopState && state.pushedMapViewHistory) {
+      state.suppressNextPopState = true;
+      try { history.back(); } catch { state.suppressNextPopState = false; }
+    }
+    state.pushedMapViewHistory = false;
   }
 
-  document.body.classList.toggle('rwis-map-big', state.mapBig);
-  const toggle = $('toggleMapBigBtn');
-  const action = state.mapBig ? '지도 기본 보기' : '지도 크게 보기';
-  toggle.setAttribute('aria-pressed', String(state.mapBig));
-  toggle.setAttribute('aria-label', action);
-  toggle.title = action;
-  $('rwisMapBigLabel').textContent = state.mapBig ? '기본 보기' : '지도 크게';
+  document.body.classList.toggle('rwis-map-big', mode === 'big');
+  document.body.classList.toggle('rwis-map-only', mode === 'only');
+  mapViewButtons.forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.mapMode === mode));
+  });
   refreshMapScene();
 
-  if (state.mapBig) {
-    requestAnimationFrame(() => {
-      syncMobileBigMapLayout({ centerInitial: true });
-    });
+  if (isCompactBigMapActive()) {
+    requestAnimationFrame(() => syncMobileBigMapLayout({ centerInitial: true }));
   } else {
-    syncMobileBigMapLayout({ centerInitial: false });
+    syncMobileBigMapLayout();
   }
 }
 
@@ -2964,7 +2969,7 @@ function refreshMapScene() {
 function setBigMapZoomAnchored(nextVal) {
   const stage = $('rwisMapStage');
   const sizer = $('rwisSvgSizer');
-  if (!stage || !sizer || !state.mapBig || !isCompactMapBigViewport()) return;
+  if (!stage || !sizer || !isCompactBigMapActive()) return;
   const oldW = Math.max(1, sizer.offsetWidth);
   const oldH = Math.max(1, sizer.offsetHeight);
   const ratioX = (stage.scrollLeft + stage.clientWidth / 2) / oldW;
@@ -2981,12 +2986,12 @@ function setBigMapZoomAnchored(nextVal) {
   stage.scrollTop = Math.max(0, Math.round(sizer.offsetHeight * ratioY - stage.clientHeight / 2));
 }
 
-$('toggleMapBigBtn')?.addEventListener('click', () => {
-  setMapBig(!state.mapBig);
+mapViewButtons.forEach(button => {
+  button.addEventListener('click', () => setMapMode(button.dataset.mapMode));
 });
 
 $('rwisCloseBigMapBtn')?.addEventListener('click', () => {
-  setMapBig(false);
+  setMapMode('default');
 });
 
 $('rwisZoomInBtn')?.addEventListener('click', () => {
@@ -3022,7 +3027,7 @@ $('rwisRotateMapBtn')?.addEventListener('click', () => {
 let pinchStartDist = 0;
 let pinchStartZoom = 1;
 $('rwisMapStage')?.addEventListener('touchstart', e => {
-  if (!state.mapBig || !isCompactMapBigViewport() || e.touches.length !== 2) return;
+  if (!isCompactBigMapActive() || e.touches.length !== 2) return;
   const dx = e.touches[0].clientX - e.touches[1].clientX;
   const dy = e.touches[0].clientY - e.touches[1].clientY;
   pinchStartDist = Math.hypot(dx, dy);
@@ -3030,7 +3035,7 @@ $('rwisMapStage')?.addEventListener('touchstart', e => {
 }, { passive: true });
 
 $('rwisMapStage')?.addEventListener('touchmove', e => {
-  if (!state.mapBig || !isCompactMapBigViewport() || e.touches.length !== 2 || pinchStartDist <= 0) return;
+  if (!isCompactBigMapActive() || e.touches.length !== 2 || pinchStartDist <= 0) return;
   e.preventDefault();
   const dx = e.touches[0].clientX - e.touches[1].clientX;
   const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -3045,7 +3050,7 @@ $('rwisMapStage')?.addEventListener('touchend', e => {
 }, { passive: true });
 
 window.addEventListener('resize', () => {
-  if (state.mapBig) {
+  if (state.mapMode === 'big') {
     if (window.innerWidth > window.innerHeight && state.mapRotated) {
       // 실제 기기를 가로로 돌린 경우 수동 90° 회전을 해제하고 자연 가로 뷰포트로 맞춤
       state.mapRotated = false;
@@ -3060,9 +3065,7 @@ window.addEventListener('popstate', () => {
     state.suppressNextPopState = false;
     return;
   }
-  if (state.mapBig) {
-    setMapBig(false, { fromPopState: true });
-  }
+  setMapMode('default', { fromPopState: true });
 });
 
 document.querySelectorAll('.rwis-side-tab').forEach(btn => {
@@ -3153,7 +3156,7 @@ $('rwisModalRetry')?.addEventListener('click', () => {
 });
 document.addEventListener('keydown', e => {
   if ($('rwisCctvModal').hidden) {
-    if (e.key === 'Escape' && state.mapBig) setMapBig(false);
+    if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setMapMode('default');
     return;
   }
   if (e.key === 'Escape') closeCctvModal();

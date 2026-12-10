@@ -1252,7 +1252,7 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
   filter: none;
 }
 
-/* Fullscreen map mode (PC widescreen vs Mobile/Tablet fullscreen interactive pan·zoom·rotate) */
+/* Expanded map (PC widescreen or mobile pan/zoom/rotate) and map-only view */
 .rwis-map-zoom-bar[hidden] {
   display: none !important;
 }
@@ -1364,6 +1364,45 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
     background: #071322;
   }
 }
+
+html:has(body.rwis-map-only),
+body.rwis-map-only {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+body.rwis-map-only .rwis-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 6px 8px 4px;
+}
+body.rwis-map-only #rwisToolbar { flex: none; }
+body.rwis-map-only :is(.rwis-kpi-strip, .rwis-bulletin-box, .rwis-side-col, .rwis-zones-grid),
+body.rwis-map-only .rwis-grid:not(:has(#rwisMapPanel)),
+body.rwis-map-only:not(.rwis-tv-fullscreen) .rwis-update-footer,
+body.rwis-map-only .rwis-update-footer :is(#rwisFooterUpdate, #rwisFooterSources, #rwisSourceStatusBtn) {
+  display: none;
+}
+body.rwis-map-only .rwis-update-footer { justify-content: flex-end; }
+body.rwis-map-only .rwis-grid:has(#rwisMapPanel) {
+  display: flex;
+  align-items: stretch;
+}
+body.rwis-map-only #rwisMapPanel {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+body.rwis-map-only :is(.rwis-grid, .rwis-main-col, #rwisMapPanel, .rwis-map-stage) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+body.rwis-map-only .rwis-map-toolbar { flex: none; }
+body.rwis-map-only .rwis-svg-sizer { position: absolute; inset: 0; }
+body.rwis-map-only .rwis-svg-sizer > svg { height: 100%; }
 
 /* CCTV Video Modal */
 .rwis-modal-backdrop {
@@ -2080,28 +2119,24 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
 }
 
 .rwis-seg button,
-#rwisDirectionBtn,
-#toggleMapBigBtn {
+#rwisDirectionBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
 }
-.rwis-direction-icon, .rwis-expand-icon {
+.rwis-direction-icon {
   flex: none;
   width: 16px;
   height: 16px;
 }
 .rwis-direction-icon :is([data-dir="E"], [data-dir="S"]),
 #rwisDirectionBtn[data-direction="E"] [data-dir="both"],
-#rwisDirectionBtn[data-direction="S"] [data-dir="both"],
-.rwis-expand-in,
-#toggleMapBigBtn[aria-pressed="true"] .rwis-expand-out {
+#rwisDirectionBtn[data-direction="S"] [data-dir="both"] {
   display: none;
 }
 #rwisDirectionBtn[data-direction="E"] [data-dir="E"],
-#rwisDirectionBtn[data-direction="S"] [data-dir="S"],
-#toggleMapBigBtn[aria-pressed="true"] .rwis-expand-in {
+#rwisDirectionBtn[data-direction="S"] [data-dir="S"] {
   display: initial;
 }
 
@@ -2146,11 +2181,11 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   }
   .rwis-ctrl-group {
     width: 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 3px;
   }
   .rwis-seg { flex: none; padding: 1px; gap: 0; }
-  .rwis-seg .rwis-metric-label, #toggleMapBigBtn span { display: none; }
+  .rwis-seg .rwis-metric-label { display: none; }
   .rwis-map-toolbar .rwis-seg button,
   .rwis-map-toolbar .rwis-tool-btn,
   body.rwis-map-big .rwis-map-toolbar :is(.rwis-seg button, .rwis-tool-btn) {
@@ -2158,19 +2193,17 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
     padding: 3px 5px;
     font-size: 11px;
   }
-  .rwis-map-toolbar .rwis-seg button {
+  .rwis-map-toolbar .rwis-seg button[data-metric] {
     font-size: 15px;
     min-width: 34px;
   }
   #rwisDirectionBtn { min-width: 56px; }
-  #toggleMapBigBtn { min-width: 36px; }
   .rwis-map-toolbar .rwis-direction-icon { width: 13px; height: 13px; }
-  .rwis-map-toolbar .rwis-expand-icon { width: 18px; height: 18px; }
 }
 
 @media (max-width: 380px) {
   .rwis-tool-emoji { display: none; }
-  .rwis-map-toolbar .rwis-seg button { min-width: 32px; }
+  .rwis-map-toolbar .rwis-seg button[data-metric] { min-width: 32px; }
   .rwis-side-tab { min-width: 0; padding-inline: 3px; font-size: 11px; }
 }
 

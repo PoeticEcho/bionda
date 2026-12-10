@@ -12,7 +12,7 @@
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 13개소 예보) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=shared-web-alerts">
+  <link rel="stylesheet" href="./rwis.css?v=map-views">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -106,12 +106,11 @@
               </button>
               <button type="button" id="toggleRoadTempOverlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 도로기상관측소 기온·노면온도 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌡️</span> <span id="rwisRoadOverlayLabel">노면온도</span></button>
               <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 13개 단기예보 읍·면·동 현재 날씨·기온 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌤️</span> 13개지역</button>
-              <button type="button" id="toggleMapBigBtn" class="rwis-tool-btn" aria-pressed="false" title="지도 크게 보기" aria-label="지도 크게 보기">
-                <svg class="rwis-expand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path class="rwis-expand-out" d="M9 9 3 3m0 5V3h5m7 6 6-6m-5 0h5v5M9 15l-6 6m5 0H3v-5m12-1 6 6m0-5v5h-5"/>
-                  <path class="rwis-expand-in" d="m3 3 6 6m-5 0h5V4m12-1-6 6m0-5v5h5M3 21l6-6m0 5v-5H4m17 6-6-6m5 0h-5v5"/>
-                </svg><span id="rwisMapBigLabel">지도 크게</span>
-              </button>
+              <div class="rwis-seg rwis-map-views" role="group" aria-label="지도 보기">
+                <button type="button" data-map-mode="big" aria-pressed="false">지도 크게</button>
+                <button type="button" data-map-mode="only" aria-pressed="false">지도만</button>
+                <button type="button" data-map-mode="default" aria-pressed="true">기본 보기</button>
+              </div>
             </div>
           </div>
 
@@ -308,7 +307,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=observation-cctv"></script>
+  <script type="module" src="./rwis.js?v=map-views"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>

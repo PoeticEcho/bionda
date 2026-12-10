@@ -626,12 +626,15 @@ test('도로살얼음상황판 최종 고도화: 7개 RWIS 콜아웃(습도 조�
     [...SHORT13_ROUTE_ORDER].sort()
   );
 
-  // 5) rwis.html 상단 툴바 [노면온도][13개지역][지도 크게] 순서 검증
+  // 5) 도구 순서와 세 가지 지도 보기의 초기 상태 검증
   const rwisHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'rwis.html'), 'utf8');
   const idxRoad = rwisHtml.indexOf('id="toggleRoadTempOverlay"');
   const idxS13 = rwisHtml.indexOf('id="toggleShort13Overlay"');
-  const idxBig = rwisHtml.indexOf('id="toggleMapBigBtn"');
-  assert.ok(idxRoad > 0 && idxS13 > idxRoad && idxBig > idxS13, '[노면온도][13개지역][지도 크게] 순서로 배치되어야 함');
+  const mapViews = [...rwisHtml.matchAll(/data-map-mode="(\w+)" aria-pressed="(true|false)"/g)];
+  assert.ok(idxRoad > 0 && idxS13 > idxRoad && mapViews[0]?.index > idxS13);
+  assert.deepEqual(mapViews.map(([, mode, pressed]) => [mode, pressed]), [
+    ['big', 'false'], ['only', 'false'], ['default', 'true']
+  ]);
 
   // 6) RWIS 7개 카드 대각 균형 도킹 배치 (상단좌측 2 · 하단중앙 2 · 상단 1 · 하단우측 2) 검증
   const dockByShort = Object.fromEntries(CORRIDOR_MAP_STATIONS.map(s => [s.shortName, s.dock]));
