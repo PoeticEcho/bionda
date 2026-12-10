@@ -132,6 +132,7 @@ test('rwis-data: 기존 기상청 도로기상관측·012도로위험·13개소 
   const { enrichZonesWithBionda, SHORT13_ROUTE_ORDER } = await import('../public/rwis-data.js');
 
   const roadStations = [
+    { stnId: '14102', name: '지리산휴(도)', milepostKm: 75.4, roadTemp: -3.0, temp: -2.0, surfaceState: '습윤' },
     { stnId: '14206', name: '함양(도)', milepostKm: 95.0, roadTemp: 3.1, temp: 4.0, surfaceCode: 1, surfaceState: '건조' },
     { stnId: '14409', name: '죽산천교(도)', milepostKm: 102.9, roadTemp: -0.4, temp: 0.8, surfaceCode: 2, surfaceState: '습윤' },
     { stnId: '14410', name: '논공교(도)', milepostKm: 171.3, roadTemp: 1.5, temp: 2.2, surfaceCode: 2, surfaceState: '습윤' }
@@ -161,6 +162,8 @@ test('rwis-data: 기존 기상청 도로기상관측·012도로위험·13개소 
   assert.equal(res.zones.length, 8);
   assert.equal(res.coldestRoadStation.stnId, '14409');
   assert.equal(res.coldestRoadStation.roadTemp, -0.4);
+  const missingLocalTr1 = [{ stnId: 14206, roadTemp: null, temp: -4 }, roadStations[0]];
+  assert.equal(enrichZonesWithBionda({ roadStations: missingLocalTr1 }).coldestRoadStation, null);
 
   const z170 = res.zones.find(z => z.suffix === '170');
   assert.equal(z170.fsm.max, 3);
