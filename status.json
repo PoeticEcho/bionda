@@ -1,9 +1,9 @@
 {
-  "checkedAt": "2026-12-11T07:47:56.411Z",
-  "night": "2026-12-10",
+  "checkedAt": "2026-12-11T16:17:02.457Z",
+  "night": "2026-12-11",
   "received": {
     "areas": 13,
-    "stations": 20
+    "stations": 19
   },
   "errors": [],
   "delayed": []
