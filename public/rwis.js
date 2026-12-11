@@ -402,6 +402,17 @@ function formatKstHm(msOrIso) {
   return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
 
+let mapClockTimer;
+
+function updateMapClock() {
+  clearTimeout(mapClockTimer);
+  if (state.mapMode !== 'only' || document.hidden) return;
+  const now = Date.now();
+  const clock = $('rwisMapClockTime');
+  if (clock) clock.textContent = formatKstHm(now).slice(6);
+  mapClockTimer = setTimeout(updateMapClock, 60000 - now % 60000);
+}
+
 function zoneSourcesLabel(zone) {
   if (state.metric === 'vir') {
     const { liveLevel, analysisLevel, mergedFrom } = zone.vir;
@@ -483,9 +494,10 @@ function showDetailedRwisMap(stage) {
 function mapSceneLayout(stage) {
   const height = sceneHeight(stage);
   const detailedMap = showDetailedRwisMap(stage);
-  const largeCallouts = state.mapMode === 'only' && stage.clientWidth >= 1100 && height >= 680
+  const showClock = state.mapMode === 'only';
+  const largeCallouts = showClock && stage.clientWidth >= 1100 && height >= 680
     && state.showRoadTemps && state.roadStations.length > 0;
-  return { height, detailedMap, largeCallouts, key: `${height}:${detailedMap}:${largeCallouts}` };
+  return { height, detailedMap, largeCallouts, showClock, key: `${height}:${detailedMap}:${largeCallouts}:${showClock}` };
 }
 
 function currentRwisLinks(enriched) {
@@ -584,7 +596,7 @@ function renderCorridorMap(enriched) {
   state.lastEnriched = enriched;
   const prevScrollLeft = stage.scrollLeft;
   const prevScrollTop = stage.scrollTop;
-  const { height, detailedMap, largeCallouts, key } = mapSceneLayout(stage);
+  const { height, detailedMap, largeCallouts, showClock, key } = mapSceneLayout(stage);
   const cardWidth = largeCallouts ? 204 : 224;
   const cardHeight = 58;
   const cardScale = largeCallouts ? 1.85 : 1;
@@ -691,9 +703,16 @@ function renderCorridorMap(enriched) {
   const headerDotCol = missingZones === enriched.zones.length ? '#64748b' : LEVEL_COLORS[maxLv];
   out.push(`<rect x="0" y="0" width="${G.w}" height="${G.head}" fill="${isLight ? '#eef5f4' : '#0a1626'}"/>`);
   out.push(`<line x1="0" y1="${G.head}" x2="${G.w}" y2="${G.head}" stroke="${isLight ? '#bfd3cf' : '#1d3552'}" stroke-width="1.5"/>`);
-  out.push(`<circle cx="30" cy="24" r="5.5" fill="${headerDotCol}"/>`);
-  out.push(`<text x="46" y="30" fill="${isLight ? '#0b2427' : '#e8f3ff'}" font-size="19.5" font-weight="800" letter-spacing="-0.3">${esc(srcName)} · ${esc(metricLabel)}</text>`);
-  out.push(`<text x="46" y="53" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="14.5" font-weight="650">${esc(stampHeadline)} · 함양IC 95.0 → 옥포JC 176.0km · 8개 구간 · ${esc(dirLabel)}</text>`);
+  const stampColor = isLight ? '#35585b' : '#8fb2d4';
+  const routeLabel = `함양IC 95.0 → 옥포JC 176.0km · 8개 구간 · ${dirLabel}`;
+  out.push(`<circle cx="30" cy="${showClock ? 17 : 24}" r="5.5" fill="${headerDotCol}"/>`);
+  out.push(`<text x="46" y="${showClock ? 23 : 30}" fill="${isLight ? '#0b2427' : '#e8f3ff'}" font-size="19.5" font-weight="800" letter-spacing="-0.3">${esc(srcName)} · ${esc(metricLabel)}</text>`);
+  if (showClock) {
+    out.push(`<text x="46" y="41" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(stampHeadline)}</text>`);
+    out.push(`<text x="46" y="58" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(routeLabel)}</text>`);
+  } else {
+    out.push(`<text x="46" y="53" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(stampHeadline)} · ${esc(routeLabel)}</text>`);
+  }
 
   // Right-side TV level count pills inside SVG header
   const allMissing = missingZones === enriched.zones.length;
@@ -718,6 +737,14 @@ function renderCorridorMap(enriched) {
     out.push(`<text x="${cx + cw - 14}" y="40" text-anchor="end" fill="${active ? col : (isLight ? '#5d7b7e' : '#7896b6')}" font-size="20" font-weight="900">${cs.count}</text>`);
     out.push(`</g>`);
     cx -= 9;
+  }
+  if (showClock) {
+    const clockX = cx - 181;
+    out.push(`<g id="rwisMapClock" role="timer" aria-label="현재 시각" transform="translate(${clockX} 0)">
+      <rect x="0" y="12" width="174" height="42" rx="10" fill="${isLight ? '#ffffff' : '#111f30'}" stroke="${isLight ? '#c2d5d1' : '#34516d'}" stroke-width="1.2"/>
+      <text x="14" y="37" fill="${stampColor}" font-size="12.5" font-weight="800">현재 시각</text>
+      <text id="rwisMapClockTime" x="159" y="43" text-anchor="end" fill="${isLight ? '#0b2427' : '#f3f8ff'}" font-size="28" font-weight="850" style="font-variant-numeric:tabular-nums">${formatKstHm(nowMs).slice(6)}</text>
+    </g>`);
   }
 
   // ── Precompute Overlay Items (지시선 하위 레이어 분리 렌더링을 위한 좌표 선계산) ──
@@ -3007,6 +3034,7 @@ function setMapMode(mode, { fromPopState = false } = {}) {
     button.setAttribute('aria-pressed', String(button.dataset.mapMode === mode));
   });
   refreshMapScene();
+  updateMapClock();
 
   if (isCompactBigMapActive()) {
     requestAnimationFrame(() => syncMobileBigMapLayout({ centerInitial: true }));
@@ -3384,6 +3412,7 @@ setInterval(() => {
 }, OVERVIEW_REFRESH_MS);
 
 document.addEventListener('visibilitychange', () => {
+  updateMapClock();
   if (!document.hidden) {
     const now = Date.now();
     // 백그라운드에 있는 동안 타 탭에서 갱신된 도로관측이 있으면 즉시 반영
