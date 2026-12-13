@@ -899,7 +899,7 @@ async function buildRwisPayload(env) {
     kind: 'rwis',
     source: 'rwis.kma.go.kr 도로기상정보시스템',
     fetchedAt: new Date().toISOString(),
-    cacheTtlSeconds: CACHE_TTL.rwis,
+    cacheTtlSeconds: rwisCacheTtl({ partial, sources }),
     road: { no: ROAD.roadNo, n2: ROAD.roadNoN2, name: ROAD.name, range: MASTER.range },
     tm: { FR: frTm, VR: vrTm },
     tmLabel: { FR: formatTm(frTm), VR: formatTm(vrTm) },
@@ -1043,11 +1043,14 @@ async function handleRwis(url, env) {
 }
 
 function rwisCacheTtl(data) {
-  return data.partial ? RWIS_PARTIAL_TTL_SECONDS : CACHE_TTL.rwis;
+  if (data.partial) return RWIS_PARTIAL_TTL_SECONDS;
+  // A table published after the first lookup can replace a fallback sooner.
+  if (data.sources?.VR?.status === 'fallback' || data.sources?.FR?.status === 'fallback') return 45;
+  return CACHE_TTL.rwis;
 }
 
 function readCachedRwis(env, refresh) {
-  return withCache('rwis:v4:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
+  return withCache('rwis:v5:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
 }
 
 async function handleStatus(url, env) {

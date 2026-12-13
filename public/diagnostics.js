@@ -1,14 +1,12 @@
 import * as forecastFreshnessModule from './forecast-freshness.js';
 import { renderOfficialWarningNotices, warningHealthText } from './official-warning-notices.js';
 import { apiUrl, getApiBase, sanitizeApiBase, setApiBase } from './config.js';
-import { SHORT13_MAP_LOCATIONS } from './rwis-data.js';
-import { summarizeAlertCollector, summarizeRwisHealth } from './rwis-scope.js';
+import { CORRIDOR_MAP_STATIONS, SHORT13_MAP_LOCATIONS } from './rwis-data.js';
+import { summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations } from './rwis-scope.js?v=tr1-coverage';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
 const { getForecastFreshness } = forecastFreshnessModule.default || globalThis.biondaForecastFreshness;
-const BRANCH_STN_IDS = new Set(['14206', '14409', '14207', '14208', '14209', '14103', '14410']);
-
 export function parseDiagTimeMs(raw) {
   if (!raw) return NaN;
   const s = String(raw).trim();
@@ -39,28 +37,7 @@ function ageMinFrom(raw, nowMs = Date.now()) {
   return Number.isFinite(ms) ? Math.max(0, Math.round((nowMs - ms) / 60000)) : null;
 }
 
-export function evaluateRoadObsHealth(ro, nowMs = Date.now()) {
-  const list = Array.isArray(ro) ? ro : (Array.isArray(ro?.stations) ? ro.stations : []);
-  if (!list.length) {
-    return { status: 'critical', error: ro?.error || '도로관측 미수신' };
-  }
-  const tm1 = ro?.tm1 || list.find(s => s?.tm || s?.tm1)?.tm || list.find(s => s?.tm1)?.tm1 || null;
-  const ageMinutes = ageMinFrom(tm1, nowMs);
-  const branchStationsActive = list.filter(
-    s => BRANCH_STN_IDS.has(String(s?.stnId)) && (s.roadTemp !== null || s.temp !== null)
-  ).length;
-  const stale = Boolean(ro?.stale);
-  const status = (stale || (ageMinutes !== null && ageMinutes > 12)) ? 'degraded' : 'healthy';
-  return {
-    status,
-    tm1,
-    ageMinutes,
-    totalStations: list.length,
-    branchStationsActive,
-    branchStationsExpected: 7,
-    stale
-  };
-}
+export const evaluateRoadObsHealth = summarizeRoadObservations;
 
 export function evaluateRoadRiskHealth(rr, nowMs = Date.now()) {
   if (!rr?.ok) {
@@ -280,7 +257,8 @@ if (typeof document !== 'undefined') {
             ${kvRow('현재 시각 대비 지연', ro.ageMinutes != null ? `${ro.ageMinutes}분` : '—')}
             ${kvRow('고령지사 관할 관측소', ro.branchStationsActive != null ? `${ro.branchStationsActive} / ${ro.branchStationsExpected}개소` : (ro.error || '—'))}
             ${kvRow('14번 노선 전체 수신', ro.totalStations != null ? `${ro.totalStations}개소` : '—')}
-            ${kvRow('폴백(Stale) 여부', ro.status === 'checking' ? '—' : (ro.stale ? '직전 정상본 유지 중' : (ro.error ? '수신 지연' : '실시간 정상')))}
+            ${ro.missingRoadStationIds?.length ? kvRow('노면온도 결측', CORRIDOR_MAP_STATIONS.filter(s => ro.missingRoadStationIds.includes(s.stnId)).map(s => s.shortName).join(' · ')) : ''}
+            ${kvRow('자료 시각', ro.status === 'checking' ? '—' : ro.stale ? '직전 정상본 유지 중' : ro.error || ro.delayed ? '수신 지연' : '최신 회차 수신')}
           </div>
         </article>
       `,

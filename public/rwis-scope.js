@@ -43,6 +43,33 @@ export function matchWatchedWarningZone(warning) {
   ) || null;
 }
 
+// Station coverage is independent of the age of the route feed. A bridge
+// without TA still counts when TR1 is valid, but TA alone cannot replace TR1.
+export function summarizeRoadObservations(ro, nowMs = Date.now()) {
+  const list = Array.isArray(ro) ? ro : ro?.stations;
+  if (!Array.isArray(list) || !list.length) {
+    return { status: 'critical', error: ro?.error || '도로관측 미수신' };
+  }
+  const ids = [...new Set(Object.values(ZONE_INTEGRATION_MAP).flatMap(zone => zone.stnIds))];
+  const stamp = row => row?.tm ?? row?.tm1;
+  const tm1 = ro.tm1 || list.map(stamp).filter(t => /^\d{12}$/.test(t)).sort().at(-1) || null;
+  const time = String(tm1);
+  const ms = /^\d{12}$/.test(time)
+    ? Date.parse(`${time.slice(0,4)}-${time.slice(4,6)}-${time.slice(6,8)}T${time.slice(8,10)}:${time.slice(10,12)}:00+09:00`)
+    : NaN;
+  const ageMinutes = Number.isFinite(ms) ? Math.round((nowMs - ms) / 60000) : null;
+  const current = list.filter(s => stamp(s) == null || String(stamp(s)) === time);
+  const missing = ids.filter(id => !current.some(s => String(s?.stnId) === id && Number.isFinite(s.roadTemp) && s.roadTemp > -80));
+  const stale = Boolean(ro.stale);
+  const delayed = stale || ageMinutes === null || ageMinutes < -1 || ageMinutes > 12;
+  return {
+    status: missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
+    tm1, ageMinutes, stale, totalStations: list.length,
+    branchStationsExpected: ids.length, branchStationsActive: ids.length - missing.length,
+    missingRoadStationIds: missing, delayed
+  };
+}
+
 export function summarizeRwisHealth(raw, nowMs = Date.now()) {
   const rwis = raw?.rwis || raw;
   if (!raw?.ok || !Array.isArray(rwis?.zones)) {

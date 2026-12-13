@@ -45,6 +45,51 @@ export const ROUTE_NODES = [
   { km: 176.0, name: '옥포JC', kind: 'jc', side: -1, point: '옥포분기점_광주대구', sub: '중부내륙선지선 분기', branch: { a: [244, 62], label: '중부내륙선지선' } }
 ];
 
+// Use only observed rounds. A closed browser or a gap in the feed must not
+// be counted as uninterrupted downtime for an individual station.
+export function trackRoadGaps(previous, stations, tm) {
+  const at = parseKmaStampMs(tm);
+  if (!at || !stations?.length || previous?.at > at) return previous;
+  const old = previous?.stations || {};
+  const byId = new Map(stations.map(row => [String(row.stnId), row]));
+  const next = {};
+  for (const { stnId } of CORRIDOR_MAP_STATIONS) {
+    const row = byId.get(stnId);
+    const valid = Number.isFinite(row?.roadTemp) && row.roadTemp > -80 &&
+      (row.tm == null || String(row.tm) === String(tm));
+    const prior = old[stnId];
+    const continuous = at - previous?.at <= 12 * 60000;
+    next[stnId] = valid ? { last: at } : {
+      last: prior?.last ?? null,
+      since: continuous && prior?.since ? prior.since : at,
+      reason: !row ? '지점 미수신' : String(row.tm) === '0' ? '기상청 자료 결측' : '노면온도 결측'
+    };
+  }
+  return { at, stations: next };
+}
+
+export function roadGapMessages(record, formatTime) {
+  if (!record?.stations) return [];
+  const messages = [];
+  const valid = s => record.stations[s.stnId]?.last === record.at && !record.stations[s.stnId]?.since;
+  for (const [index, s] of CORRIDOR_MAP_STATIONS.entries()) {
+    const item = record.stations[s.stnId];
+    if (!item?.since) continue;
+    const mins = Math.floor((record.at - item.since) / 60000);
+    const duration = mins >= 60 ? Math.floor(mins / 60) + '시간 ' + mins % 60 + '분' : mins + '분';
+    const message = [s.shortName + ' ' + s.km.toFixed(1) + 'k', item.reason,
+      mins ? '연속 확인 ' + duration : '첫 확인 ' + formatTime(item.since),
+      item.last ? '이 기기 마지막 정상 ' + formatTime(item.last) : '이 기기 정상 기록 없음'];
+    const left = CORRIDOR_MAP_STATIONS.slice(0, index).reverse().find(valid);
+    const right = CORRIDOR_MAP_STATIONS.slice(index + 1).find(valid);
+    if (left && right && valid(CORRIDOR_MAP_STATIONS[index - 1])) {
+      message.push(left.shortName + '–' + right.shortName + ' ' + (right.km - left.km).toFixed(1) + 'km 실측 공백');
+    }
+    messages.push(message.join(' · '));
+  }
+  return messages;
+}
+
 // 광주대구선 관내 핵심 도로기상관측소 (노선 대각선 균형 배치: 상단좌측 2 · 하단중앙 2 · 상단 1 · 하단우측 2)
 export const CORRIDOR_MAP_STATIONS = [
   { stnId: '14206', label: '함양(도)', shortName: '함양', km: 95.0, lat: 35.5327, lon: 127.7495, type: '기본', dock: { cx: 148, cy: 110, row: 'top' } },
@@ -122,7 +167,7 @@ export function formatRwisCalloutLines(stnMeta, obs, metric = 'fsm') {
       titleRight: obs ? '결측' : '미수신',
       hasAir: false,
       isFault: true,
-      subLine: obs ? '센서 결측' : '지점 자료 미수신',
+      subLine: obs ? '관측값 결측' : '지점 자료 미수신',
       hasHum: false
     };
   }

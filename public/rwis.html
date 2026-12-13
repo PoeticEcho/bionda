@@ -12,7 +12,7 @@
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 13개소 예보) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=map-views">
+  <link rel="stylesheet" href="./rwis.css?v=tr1-coverage">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -178,6 +178,7 @@
                   <button type="button" id="toggleAllStationsBtn" class="rwis-fchip" aria-pressed="false">전구간 11개소</button>
                 </div>
               </div>
+              <div id="roadObsGaps" class="rwis-stn-fault" role="status" hidden></div>
               <table class="rwis-obs-table" aria-label="광주대구선 도로기상관측소 실측 표">
                 <thead>
                   <tr>
@@ -307,7 +308,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=map-only-clock"></script>
+  <script type="module" src="./rwis.js?v=tr1-coverage"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>
