@@ -72,6 +72,7 @@ const {
   assembleRoadTrendPayload,
   CORRIDOR_WATCHED_PLACES,
   buildRoadHistoryWindowSlots,
+  readRoadHistorySlots,
   assembleRoadHistoryChunk
 } = core;
 
@@ -283,7 +284,7 @@ async function tryFetchVsrt10MinOverlayNode(basePayload, nowMs = Date.now(), { f
     u.searchParams.set('vars', v);
     u.searchParams.set('disp', '0');
     u.searchParams.set('authKey', key);
-    const r = await fetchWithTimeout(u.toString(), {}, 2500);
+    const r = await fetch(u, { signal: AbortSignal.timeout(2500) });
     if (!r.ok) return { map: null, fileMissing: false };
     const text = await r.text();
     if (!text || text.length > 1500000) return { map: null, fileMissing: false };
@@ -456,7 +457,9 @@ async function fetchRoadStationsAtSlot(line, slot, bypassCache = false, exactTim
     u.searchParams.set('disp', '1');
     u.searchParams.set('help', '2');
     u.searchParams.set('authKey', deEncodedKey(key));
-    const r = await fetchWithTimeout(u.toString(), {}, 4500);
+    const timeout = exactTime ? (bypassCache ? 12500 : 8000) : 4500;
+    const r = await fetch(u, { signal: AbortSignal.timeout(timeout) });
+    if (exactTime && r.status === 429) return { throttled: true };
     if (!r.ok) return null;
     const bytes = new Uint8Array(await r.arrayBuffer());
     const text = new TextDecoder('euc-kr').decode(bytes);
@@ -466,7 +469,9 @@ async function fetchRoadStationsAtSlot(line, slot, bypassCache = false, exactTim
       setCached(slotCacheKey, parsed, slot.immutable ? 6 * 3600000 : 90000);
       return parsed;
     }
-  } catch {}
+  } catch (error) {
+    if (exactTime) throw error;
+  }
   return null;
 }
 
@@ -517,22 +522,12 @@ async function fetchRoadStationsHistoryChunk({ line = ROAD_LINE_CODE, endMs = Da
   const nowMs = Date.now();
   const slots = buildRoadHistoryWindowSlots({ endMs, hours, stepMin, nowMs, slotsParam });
   if (!slots) return null;
-  const slotResults = [];
-  for (let i = 0; i < slots.length; i += 5) {
-    const batch = slots.slice(i, i + 5);
-    const settled = await Promise.allSettled(
-      batch.map(async slot => ({
-        slot,
-        stations: await fetchRoadStationsAtSlot(line, slot, force && (slotsParam !== null || !slot.immutable), true)
-      }))
-    );
-    for (const item of settled) {
-      if (item.status === 'fulfilled' && item.value?.stations?.length) {
-        slotResults.push(item.value);
-      }
-    }
-  }
-  return assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, requestedSlots: slots, nowMs });
+  const { slotResults, throttled, timedOutSlots } = await readRoadHistorySlots(slots, slot => {
+    const bypass = force && (slotsParam !== null || !slot.immutable);
+    return fetchRoadStationsAtSlot(line, slot, bypass, true);
+  });
+  const result = assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, requestedSlots: slots, nowMs });
+  return { ...result, timedOutSlots, throttled };
 }
 
 async function buildLiveBriefingPayload({ force = false } = {}) {
@@ -616,16 +611,9 @@ async function buildDataHealthPayload({ force = false } = {}) {
     getServiceKey() ? withInFlight(`aws-observations|${force}`, () => fetchAwsRegions(getServiceKey(), { getCached, setCached, force })) : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
 
-  const roadObsPipe = (roadObsRes.status === 'fulfilled' && roadObsRes.value?.stations?.length)
-    ? {
-        status: roadObsRes.value.stale ? 'degraded' : 'healthy',
-        tm1: roadObsRes.value.tm1 || null,
-        ageMinutes: ageMinOf(roadObsRes.value.tm1),
-        totalStations: roadObsRes.value.stations.length,
-        branchStationsActive: roadObsRes.value.stations.filter(s => BRANCH_STN_ID_SET.has(String(s?.stnId))).length,
-        branchStationsExpected: 7,
-        stale: Boolean(roadObsRes.value.stale)
-      }
+  const { summarizeRoadObservations } = await import('./public/rwis-scope.js');
+  const roadObsPipe = roadObsRes.status === 'fulfilled'
+    ? summarizeRoadObservations(roadObsRes.value, nowMs)
     : { status: 'critical', error: errMessage(roadObsRes.reason || '도로관측 미수신') };
 
   const rr = roadRiskRes.status === 'fulfilled' ? roadRiskRes.value : null;

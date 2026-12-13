@@ -1027,6 +1027,16 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
 .rwis-obs-table .td-cold { color: #fb923c; font-weight: 850; }
 .rwis-obs-table .td-freeze { color: #fb7185; font-weight: 900; }
 .rwis-obs-table .td-fault { color: #fbbf24; font-weight: 800; font-size: 12px; }
+#roadObsGaps[hidden] { display: none; }
+#roadObsGaps:not([hidden]) {
+  display: block;
+  white-space: pre-line;
+  line-height: 1.55;
+  font-size: 12px;
+  padding: 6px 8px;
+  margin-block: 4px;
+  overflow-wrap: anywhere;
+}
 .rwis-stn-fault {
   display: inline-block;
   padding: 1px 6px;

@@ -33,7 +33,7 @@ const workerClean = workerSrc
   .replace('export { AwsRefresh };', '')
   .replace("import { CARTO_TILE_PATH, serveCartoTile } from '../lib/carto-tiles.mjs';", '')
   .replace("import { RoadPushStore } from './road-push-store.js';", '')
-  .replace("import { summarizeAlertCollector, summarizeRwisHealth } from '../public/rwis-scope.js';", '')
+  .replace("import { summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations } from '../public/rwis-scope.js';", '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/bionda-core\.js['"];\s*/, '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/lib\/cctv-its\.js['"];\s*/, '')
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/rwis-worker\.js['"];\s*/, '')

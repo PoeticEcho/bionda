@@ -2166,9 +2166,31 @@ function buildRoadHistoryWindowSlots({ endMs = Date.now(), hours = 12, stepMin =
   });
 }
 
-/**
- * STEP 5 슬롯별 도로기상관측 결과를 전체 기상요소(기온·노면·습도·노면상태·강수·적설·풍속·가시거리·예비살포판정)로 조립
- */
+async function readRoadHistorySlots(slots, read) {
+  // Keep slow responses from blocking a whole wave. Never start more than three
+  // upstream requests at a time, and stop scheduling work on rate limits.
+  const slotResults = [];
+  let next = 0;
+  const timedOutSlots = [];
+  let throttled = false;
+  async function drain() {
+    while (!throttled && next < slots.length) {
+      const slot = slots[next++];
+      let stations;
+      try {
+        stations = await read(slot);
+      } catch (error) {
+        if (['TimeoutError', 'AbortError'].includes(error?.name)) timedOutSlots.push(slot.iso);
+        continue;
+      }
+      if (stations?.throttled) throttled = true;
+      else if (stations?.length) slotResults.push({ slot, stations });
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, slots.length) }, drain));
+  return { slotResults, throttled, timedOutSlots: timedOutSlots.sort() };
+}
+
 function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotResults = [], requestedSlots = [], nowMs = Date.now() } = {}) {
   const validSlots = [...(slotResults || [])]
     .map(({ slot, stations }) => ({ slot, stations: stations.filter(row => row.tm === slot.tm1) }))
@@ -2194,6 +2216,12 @@ function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotR
     }
   }
 
+  // KMA can return tm=0 for a station for the entire query. Preserve its
+  // identity only, never assign an observation to the requested timestamp.
+  const expected = String(line) === '14' ? CORRIDOR_ANCHOR_STATIONS : [];
+  for (const { stnId, name, km, stationType } of expected) {
+    if (!stnMeta.has(stnId)) stnMeta.set(stnId, { stnId, name, km, stationType, elevation: null });
+  }
   const stations = {};
   for (const [id, meta] of stnMeta.entries()) {
     const tr = [], ta = [], rh = [], sc = [], ss = [], rn = [], sd = [], ws = [], vis = [], presalt = [];
@@ -2217,9 +2245,9 @@ function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotR
       sd.push(Number.isFinite(f.snowDepth) ? Number(f.snowDepth.toFixed(1)) : null);
       ws.push(Number.isFinite(f.windSpeed) ? Number(f.windSpeed.toFixed(1)) : null);
       vis.push(Number.isFinite(f.visibility) ? Math.round(f.visibility) : null);
-      presalt.push(classifyPresaltConditionRow(f).label);
+      presalt.push(trVal === null ? null : classifyPresaltConditionRow(f).label);
     }
-    if (anyValid) {
+    if (anyValid || expected.some(s => s.stnId === id)) {
       stations[id] = { ...meta, tr, ta, rh, sc, ss, rn, sd, ws, vis, presalt };
     }
   }
@@ -4175,7 +4203,7 @@ async function buildRwisPayload(env) {
     kind: 'rwis',
     source: 'rwis.kma.go.kr 도로기상정보시스템',
     fetchedAt: new Date().toISOString(),
-    cacheTtlSeconds: CACHE_TTL.rwis,
+    cacheTtlSeconds: rwisCacheTtl({ partial, sources }),
     road: { no: ROAD.roadNo, n2: ROAD.roadNoN2, name: ROAD.name, range: MASTER.range },
     tm: { FR: frTm, VR: vrTm },
     tmLabel: { FR: formatTm(frTm), VR: formatTm(vrTm) },
@@ -4319,11 +4347,14 @@ async function handleRwis(url, env) {
 }
 
 function rwisCacheTtl(data) {
-  return data.partial ? RWIS_PARTIAL_TTL_SECONDS : CACHE_TTL.rwis;
+  if (data.partial) return RWIS_PARTIAL_TTL_SECONDS;
+  // A table published after the first lookup can replace a fallback sooner.
+  if (data.sources?.VR?.status === 'fallback' || data.sources?.FR?.status === 'fallback') return 45;
+  return CACHE_TTL.rwis;
 }
 
 function readCachedRwis(env, refresh) {
-  return withCache('rwis:v4:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
+  return withCache('rwis:v5:all', rwisCacheTtl, refresh, () => buildRwisPayload(env));
 }
 
 async function handleStatus(url, env) {
@@ -4596,6 +4627,33 @@ function matchWatchedWarningZone(warning) {
   ) || WATCH_WARNING_REGIONS.find(zone =>
     (regKo && regKo === zone.countyName) || (!regKo && regId && regId === zone.parentRegId)
   ) || null;
+}
+
+// Station coverage is independent of the age of the route feed. A bridge
+// without TA still counts when TR1 is valid, but TA alone cannot replace TR1.
+function summarizeRoadObservations(ro, nowMs = Date.now()) {
+  const list = Array.isArray(ro) ? ro : ro?.stations;
+  if (!Array.isArray(list) || !list.length) {
+    return { status: 'critical', error: ro?.error || '도로관측 미수신' };
+  }
+  const ids = [...new Set(Object.values(ZONE_INTEGRATION_MAP).flatMap(zone => zone.stnIds))];
+  const stamp = row => row?.tm ?? row?.tm1;
+  const tm1 = ro.tm1 || list.map(stamp).filter(t => /^\d{12}$/.test(t)).sort().at(-1) || null;
+  const time = String(tm1);
+  const ms = /^\d{12}$/.test(time)
+    ? Date.parse(`${time.slice(0,4)}-${time.slice(4,6)}-${time.slice(6,8)}T${time.slice(8,10)}:${time.slice(10,12)}:00+09:00`)
+    : NaN;
+  const ageMinutes = Number.isFinite(ms) ? Math.round((nowMs - ms) / 60000) : null;
+  const current = list.filter(s => stamp(s) == null || String(stamp(s)) === time);
+  const missing = ids.filter(id => !current.some(s => String(s?.stnId) === id && Number.isFinite(s.roadTemp) && s.roadTemp > -80));
+  const stale = Boolean(ro.stale);
+  const delayed = stale || ageMinutes === null || ageMinutes < -1 || ageMinutes > 12;
+  return {
+    status: missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
+    tm1, ageMinutes, stale, totalStations: list.length,
+    branchStationsExpected: ids.length, branchStationsActive: ids.length - missing.length,
+    missingRoadStationIds: missing, delayed
+  };
 }
 
 function summarizeRwisHealth(raw, nowMs = Date.now()) {
@@ -6643,7 +6701,7 @@ function jsonResponse(request, env, status, payload, extraHeaders = {}) {
 
 function edgeCacheRequest(urlObj, stripT = false) {
   const u = new URL('https://bionda-edge-cache.internal' + urlObj.pathname + urlObj.search);
-  if (u.pathname === '/api/road-obs-history') u.pathname += '-coverage-v1';
+  if (u.pathname === '/api/road-obs-history') u.pathname += '-coverage-v2';
   if (stripT) u.searchParams.delete('t');
   if (u.pathname === '/api/short-term-12' && !u.search) {
     // The default route and roster=13 serve the same set of regions.
@@ -7136,7 +7194,9 @@ async function fetchRoadStationsAtSlot(env, line, slot, bypassCache = false, ctx
     u.searchParams.set('disp', '1');
     u.searchParams.set('help', '2');
     u.searchParams.set('authKey', deEncodedKey(key));
-    const r = await fetchWithTimeout(u.toString(), {}, 4200);
+    const timeout = exactTime ? (bypassCache ? 12500 : 8000) : 4200;
+    const r = await fetch(u, { signal: AbortSignal.timeout(timeout) });
+    if (exactTime && r.status === 429) return { throttled: true };
     if (!r.ok) return null;
     const bytes = new Uint8Array(await r.arrayBuffer());
     const text = new TextDecoder('euc-kr').decode(bytes);
@@ -7152,8 +7212,8 @@ async function fetchRoadStationsAtSlot(env, line, slot, bypassCache = false, ctx
       }
       return parsed;
     }
-  } catch (e) {
-    console.warn('[fetchRoadStationsAtSlot] err tm1=' + slot.tm1, errMessage(e));
+  } catch (error) {
+    if (exactTime) throw error;
   }
   return null;
 }
@@ -7211,22 +7271,12 @@ async function fetchRoadStationsHistoryChunk(env, { line = getRoadLineCode(env),
   // 50-subrequest budget with the response cache, so large legacy windows use
   // the memory and whole-response caches.
   const edgeSlots = slots.length <= 15;
-  const slotResults = [];
-  for (let i = 0; i < slots.length; i += 5) {
-    const batch = slots.slice(i, i + 5);
-    const settled = await Promise.allSettled(
-      batch.map(async slot => ({
-        slot,
-        stations: await fetchRoadStationsAtSlot(env, line, slot, force && (slotsParam !== null || !slot.immutable), ctx, { exactTime: true, edgeSlots })
-      }))
-    );
-    for (const item of settled) {
-      if (item.status === 'fulfilled' && item.value?.stations?.length) {
-        slotResults.push(item.value);
-      }
-    }
-  }
-  return assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, requestedSlots: slots, nowMs });
+  const { slotResults, throttled, timedOutSlots } = await readRoadHistorySlots(slots, slot => {
+    const bypass = force && (slotsParam !== null || !slot.immutable);
+    return fetchRoadStationsAtSlot(env, line, slot, bypass, ctx, { exactTime: true, edgeSlots });
+  });
+  const result = assembleRoadHistoryChunk({ line, hours, stepMin, slotResults, requestedSlots: slots, nowMs });
+  return { ...result, timedOutSlots, throttled };
 }
 
 const BRANCH_STN_ID_SET = new Set(['14206', '14409', '14207', '14208', '14209', '14103', '14410']);
@@ -7492,24 +7542,9 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   };
 
   // 1) 도로기상관측 (1분 주기)
-  let roadObsPipe;
-  if (roadObsRes.status === 'fulfilled' && roadObsRes.value?.stations?.length) {
-    const ro = roadObsRes.value;
-    const ageMin = ageMinOf(ro.tm1);
-    const branchCnt = ro.stations.filter(s => BRANCH_STN_ID_SET.has(String(s?.stnId)) && (s.roadTemp !== null || s.temp !== null)).length;
-    const status = ro.stale || (ageMin !== null && ageMin > 12) ? 'degraded' : 'healthy';
-    roadObsPipe = {
-      status,
-      tm1: ro.tm1 || null,
-      ageMinutes: ageMin,
-      totalStations: ro.stations.length,
-      branchStationsActive: branchCnt,
-      branchStationsExpected: 7,
-      stale: Boolean(ro.stale)
-    };
-  } else {
-    roadObsPipe = { status: 'critical', error: errMessage(roadObsRes.reason || '도로관측 미수신') };
-  }
+  const roadObsPipe = roadObsRes.status === 'fulfilled'
+    ? summarizeRoadObservations(roadObsRes.value, nowMs)
+    : { status: 'critical', error: errMessage(roadObsRes.reason || '도로관측 미수신') };
 
   // 2) 012선 도로살얼음 위험정보 ZIP (5분 주기)
   let roadRiskPipe;

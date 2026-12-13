@@ -28,7 +28,8 @@ export function fmtKstShort(isoOrMs) {
   return `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())} ${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`;
 }
 
-const HISTORY_BATCH_SIZE = 13;
+// Two waves of three with an 8 s deadline, then one slower wave for gaps.
+const HISTORY_BATCH_SIZE = 6;
 const stationOrder = scope => scope === 'all11' ? ALL11_STN_ORDER : BRANCH_STN_ORDER;
 const hasTemperature = (station, index) => Number.isFinite(station?.tr?.[index]) || Number.isFinite(station?.ta?.[index]);
 
@@ -46,40 +47,60 @@ export function historyCoverage(merged, scope) {
   for (let i = 0; i < merged.times.length; i++) {
     const count = ids.filter(id => hasTemperature(merged.stations[id], i)).length;
     if (!count) missing.push(Date.parse(merged.times[i]));
-    else if (count < ids.length) partial++;
+    else if (ids.some(id => !Number.isFinite(merged.stations[id]?.tr[i]))) partial++;
   }
   return { expected: merged.times.length, received: merged.times.length - missing.length, missing, partial };
 }
 
 export async function loadHistoryTimeline(timeline, stepMin, scope, onProgress = () => {}, fetchImpl = fetch) {
   const chunks = [];
-  async function load(slots, retry) {
-    for (let i = 0; i < slots.length; i += HISTORY_BATCH_SIZE) {
-      const batch = slots.slice(i, i + HISTORY_BATCH_SIZE);
+  let stopReason = '';
+  let consecutiveFailures = 0;
+  async function load(slots, size, retry) {
+    for (let i = 0; i < slots.length; i += size) {
+      const batch = slots.slice(i, i + size);
       onProgress(i, slots.length, retry);
       const params = new URLSearchParams({ line: '14', stepMin, slots: batch.join(',') });
       if (retry) params.set('force', '1');
       try {
-        const res = await fetchImpl(apiUrl('/api/road-obs-history?' + params), { signal: AbortSignal.timeout(18000) });
+        const res = await fetchImpl(apiUrl('/api/road-obs-history?' + params), { signal: AbortSignal.timeout(21000) });
         if (res.status === 429 || res.status === 503) {
-          // A throttle or service configuration error applies to the entire lookup.
+          stopReason = res.status === 429 ? '요청 한도 도달' : '조회 서비스 일시 중단';
           return false;
         }
         if (res.ok) {
           const data = await res.json();
-          if (data?.ok && data.expectedSlotCount === batch.length && Array.isArray(data.times)) chunks.push(data);
+          if (data?.throttled) stopReason = '기상청 요청 한도 도달';
+          if (data?.ok && data.expectedSlotCount === batch.length && Array.isArray(data.times)) {
+            chunks.push(data);
+            if (stopReason) return false;
+            if (data.timedOutSlots?.length !== batch.length) {
+              consecutiveFailures = 0;
+              continue;
+            }
+          }
         }
-      } catch { /* Keep completed batches and retry any missing time once. */ }
+      } catch { /* Preserve previous batches during network failures. */ }
+      if (stopReason || ++consecutiveFailures >= 3) {
+        stopReason ||= '연속 응답 지연으로 조회 중단';
+        return false;
+      }
     }
     return true;
   }
 
-  const canRetry = await load(timeline, false);
-  const first = mergeHistoryChunks(chunks, { timeline, stepMin });
-  const { missing } = historyCoverage(first, scope);
-  if (!canRetry || !missing.length) return first;
-  await load(missing, true);
-  return mergeHistoryChunks(chunks, { timeline, stepMin });
+  let proceed = await load(timeline, HISTORY_BATCH_SIZE, false);
+  let merged = mergeHistoryChunks(chunks, { timeline, stepMin });
+  for (const size of [3, 1]) {
+    const { missing, received } = historyCoverage(merged, scope);
+    if (!proceed || !missing.length) break;
+    // Bound the last pass and avoid a storm of single requests during an outage.
+    if (size === 1 && (!received || missing.length > HISTORY_BATCH_SIZE)) break;
+    proceed = await load(missing, size, true);
+    merged = mergeHistoryChunks(chunks, { timeline, stepMin });
+  }
+  if (stopReason) merged.stopReason = stopReason;
+  return merged;
 }
 
 /** Merge the responses on the requested time grid so gaps remain visible. */
@@ -252,10 +273,7 @@ export function analyzeSprayEventWindow({ merged, event } = {}) {
  * 엑셀/한셀에서 한글 깨짐 없이 바로 열리는 UTF-8 BOM CSV 문자열 생성 순수 함수
  */
 export function buildHistoryCsvContent({ merged, scope = 'branch', sprayEvents = [] } = {}) {
-  const order = stationOrder(scope);
-  const stnIds = order.filter(id => merged?.stations?.[id]);
-  const extraIds = Object.keys(merged?.stations || {}).filter(id => scope === 'all11' && !stnIds.includes(id));
-  const targetIds = [...stnIds, ...extraIds];
+  const targetIds = stationOrder(scope);
 
   // 각 살포 이벤트를 가장 가까운 슬롯 인덱스에 매핑
   const sprayBySlot = new Map();
@@ -330,7 +348,7 @@ export function buildHistoryCsvContent({ merged, scope = 'branch', sprayEvents =
         s.presalt[i] ?? '',
         sprayLabel,
         sprayMemo,
-        hasTemperature(s, i) ? '수신' : '미수신'
+        Number.isFinite(s.tr[i]) ? '수신' : hasTemperature(s, i) ? '노면 결측' : '미수신'
       ].map(csvCell).join(','));
     }
   }
@@ -418,7 +436,7 @@ if (typeof document !== 'undefined') {
       { id: 'coldest', label: scope === 'all11' ? '❄ 전체 최저 노면온도' : '❄ 관할 최저 노면온도' },
       ...ids.map(id => {
         const s = state.merged.stations[id];
-        return { id, label: `${String(s.name).replace(/\(도\)$/, '')} (${s.km ?? ''}k)` };
+        return { id, label: `${String(s.name).replace(/\(도\)$/, '')} (${s.km ?? ''}k)${s.tr.some(Number.isFinite) ? '' : ' · 노면 결측'}` };
       })
     ];
     box.innerHTML = items.map(it =>
@@ -491,10 +509,10 @@ if (typeof document !== 'undefined') {
     };
 
     const validTr = trSeries.filter(v => Number.isFinite(v));
-    const lowestTr = validTr.length ? Math.min(...validTr).toFixed(1) : '—';
-    const scope = $('histScopeSelect').value;
-    const { received, expected, missing } = historyCoverage(m, scope);
-    badge.textContent = `${received}/${expected}개 시각 · 최저 노면 ${lowestTr}°C`;
+    const lowestTr = validTr.length ? Math.min(...validTr).toFixed(1) + '°C' : '자료 없음';
+    const missing = times.filter((_, i) => !Number.isFinite(trSeries[i])).map(t => Date.parse(t));
+    const received = validTr.length, expected = times.length;
+    badge.textContent = `${received}/${expected}개 시각 · 최저 노면 ${lowestTr}`;
 
     const out = [];
     out.push(`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="72시간 노면온도 및 대기온도 시계열 차트">`);
@@ -648,7 +666,7 @@ if (typeof document !== 'undefined') {
         const s = m.stations[stnId];
         const matchedEvs = slotSprays.filter(ev => !ev.stnId || ev.stnId === 'all' || String(ev.stnId) === stnId);
         const available = hasTemperature(s, i);
-        const presaltLbl = available ? s.presalt[i] || '판정 불가' : '자료 미수신';
+        const presaltLbl = !available ? '자료 미수신' : !Number.isFinite(s.tr[i]) ? '노면 결측' : s.presalt[i] || '판정 불가';
         const isPresalt = available && Boolean(s.presalt[i] && s.presalt[i] !== '정상');
         const isMatched = matchedEvs.length > 0;
         if (onlyPresalt && !isPresalt && !isMatched && !(Number.isFinite(s.tr[i]) && s.tr[i] <= 0)) continue;
@@ -702,7 +720,9 @@ if (typeof document !== 'undefined') {
     const scope = $('histScopeSelect').value;
     const { received, expected, missing, partial } = historyCoverage(state.merged, scope);
     const summary = !received ? '수신된 관측자료 없음' : missing.length || partial ? '부분 수신' : '수신 완료';
-    const counts = [missing.length ? '시각 누락 ' + missing.length + '개' : '',
+    const absent = stationOrder(scope).filter(id => !state.merged.stations[id]?.tr.some(Number.isFinite))
+      .map(id => (state.merged.stations[id]?.name || id).replace(/\(도\)$/, ''));
+    const counts = [state.merged.stopReason, received && absent.length ? '노면온도 전 기간 결측 · ' + absent.join(', ') : '', missing.length ? '시각 누락 ' + missing.length + '개' : '',
       partial ? '일부 관측소 미수신 ' + partial + '개 시각' : ''].filter(Boolean);
     $('histProgressLabel').textContent = summary + ' · ' + received + '/' + expected + '개 시각' +
       (counts.length ? ' · ' + counts.join(' · ') : '');

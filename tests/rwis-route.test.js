@@ -418,12 +418,16 @@ test('P3-1: /api/rwis/api/rwis 는 5.6MB 대용량 위험표를 ReadableStream �
     }
   };
   let unavailable = null;
+  let fallback = false;
 
   await withFetch(
     async (input) => {
       const u = String(input);
       if (u.includes('getConZoneByRoadNo')) return jsonRes(conzoneResp);
       if (u.includes('getNrmRoadRiskTimeSet')) return jsonRes({ body: { items: [{ nrmMaxTm: '202611251810' }] } });
+      if (fallback && u.includes('riskCd=VR&tm=202611251810')) {
+        return makeStreamRes({ header: { resultCode: '03' }, body: { items: [] } });
+      }
       if (unavailable && u.includes('getNrmRiskRoadTableAll') && u.includes(`riskCd=${unavailable}`)) {
         throw new DOMException('timeout', 'AbortError');
       }
@@ -445,6 +449,16 @@ test('P3-1: /api/rwis/api/rwis 는 5.6MB 대용량 위험표를 ReadableStream �
       assert.deepEqual(s160.vir.linkGrades, [['1570000200', 2]]);
       assert.deepEqual(e160.vir.linkGrades, [['1570000100', 0]]);
       assert.equal(body.summary.fsmMax, 2);
+
+      fallback = true;
+      const older = await worker.fetch(new Request('https://bionda.pages.dev/api/rwis/api/rwis?refresh=1'), {});
+      const replacement = await older.json();
+      assert.equal(replacement.sources.VR.status, 'fallback');
+      assert.equal(replacement.tm.VR, '202611251805');
+      assert.equal(replacement.tm.FR, '202611251810');
+      assert.equal(older.headers.get('cache-control'), 'public, max-age=45');
+      assert.equal(replacement.cacheTtlSeconds, 45);
+      fallback = false;
 
       for (const [lost, retained, field, level] of [['VR', 'FR', 'fsm', 2], ['FR', 'VR', 'vir', 0]]) {
         unavailable = lost;

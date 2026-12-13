@@ -40,6 +40,8 @@ import {
   COUNTY_LABELS,
   ROUTE_NODES,
   CORRIDOR_MAP_STATIONS,
+  trackRoadGaps,
+  roadGapMessages,
   SHORT13_MAP_LOCATIONS,
   WATCH_WARNING_REGIONS,
   ZONE_INTEGRATION_MAP,
@@ -67,7 +69,7 @@ import {
   formatRwisSourceStampBits,
   computeMobileBigMapLayout,
   RWIS_MAP_SIZE
-} from './rwis-data.js?v=local-road-min';
+} from './rwis-data.js?v=tr1-coverage';
 
 const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v1';
 const RWIS_UI_KEY = 'weather-watch:rwis-ui:v1';
@@ -1515,7 +1517,30 @@ function formatObservedRain(mm) {
 }
 
 /* ───────────────────── 우측 KPI + 도로관측 + 13개소 단기예보 + CCTV ───────────────────── */
+let roadWatch = null;
+let gapMessages = [];
+function renderRoadGaps() {
+  const box = $('roadObsGaps');
+  if (!box) return;
+  const key = 'bionda:tr1-watch:v1:' + rwisCacheScope();
+  const tm = state.roadObsTm || extractRoadObsTm(state.roadStations);
+  if (state.roadStations.length && tm && getRoadObsAgeMs() <= 12 * 60000) {
+    if (!roadWatch) {
+      try { roadWatch = JSON.parse(localStorage.getItem(key)); } catch {}
+    }
+    const next = trackRoadGaps(roadWatch, state.roadStations, tm);
+    if (next && JSON.stringify(next) !== JSON.stringify(roadWatch)) {
+      roadWatch = next;
+      try { localStorage.setItem(key, JSON.stringify(roadWatch)); } catch {}
+    }
+  }
+  gapMessages = roadWatch?.at === parseKmaStampMs(tm) ? roadGapMessages(roadWatch, formatKstHm) : [];
+  box.hidden = !gapMessages.length;
+  box.textContent = gapMessages.length ? '⚠ ' + gapMessages.join('\n') + '\n기준 ' + formatKstHm(tm) + ' KST · 인접 관측소와 CCTV를 확인하세요.' : '';
+}
+
 function renderSidePanel(enriched) {
+  renderRoadGaps();
   // 1. 3 TV KPIs
   const isVisibility = state.metric === 'vir';
   const zeroLevelLabel = isVisibility ? '위험정보 없음' : LEVEL_NAME[0];
@@ -2295,7 +2320,7 @@ function updateStampUI(isError = false) {
   const collected = sharedReport?.sources;
   const display = currentFsmDisplay();
   const sources = [
-    ['노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
+    [gapMessages.length ? `노면 실측(결측 ${gapMessages.length}곳)` : '노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
     ['살얼음 FSM', display?.slot ?? (collected ? collected.fsm?.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR),
       !display && (collected ? collected.fsm?.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held')],
     ['가시거리 VIR', collected?.vir?.lastReceivedSlot ?? tm?.VR,
@@ -2340,6 +2365,13 @@ function renderRwisSourceStatus(sources) {
   const date = value => value ? `${formatKstHm(value) || '—'} KST` : '—';
   const rows = sources.map(([name, timestamp, held], index) =>
     `${name} · ${status(held || (index === 0 && getRoadObsAgeMs() >= 6 * 60000), timestamp)} · 기준 ${date(timestamp)} · 마지막 정상 수신 ${date(lastBySource[index])}`);
+  rows.push(...gapMessages);
+  const directVr = getRwisCore()?.sources?.VR;
+  if (directVr && directVr.status !== 'current') {
+    const detail = directVr.status === 'unavailable' ? '미수신' :
+      directVr.status === 'held' ? '직전 수신값 유지' : '이전 회차 사용';
+    rows.push('가시거리 직접 조회 · ' + detail + (directVr.error === 'UPSTREAM_TIMEOUT' ? ' · 응답 시간 초과' : ''));
+  }
   rows.push(
     `AWS 1분 실측 · ${observations.length ? '최신 관측 ' + date(observations.at(-1)) : '미확인'} · 지역별 시각은 예보 표에서 확인`,
     `기상청 예보 · 단기 발표 ${date(forecast?.shortBase)} · 초단기 발표 ${date(forecast?.ultraBase)}${forecast?.servedFromLastGood || forecast?.status === 'stale' ? ' · 저장본' : ''}`,

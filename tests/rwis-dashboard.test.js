@@ -936,7 +936,8 @@ test('모바일 버그 수정 검증: diagnostics.js 개별 파이프라인 진�
       { stnId: '14409', roadTemp: 6.5, temp: 6.1 }
     ]
   }, nowMs);
-  assert.equal(roOk.status, 'healthy');
+  assert.equal(roOk.status, 'degraded');
+  assert.equal(roOk.missingRoadStationIds.length, 5);
   assert.equal(roOk.ageMinutes, 2);
   assert.equal(roOk.branchStationsActive, 2);
 
@@ -1186,7 +1187,7 @@ test('RWIS 미수신·빈칸 핫픽스: 무관측소 구간(180·200·220) 인�
   assert.equal(fullFaultLines.isFault, true);
   assert.equal(fullFaultLines.titleLeft, '거창휴(134k)');
   assert.equal(fullFaultLines.titleRight, '결측');
-  assert.equal(fullFaultLines.subLine, '센서 결측');
+  assert.equal(fullFaultLines.subLine, '관측값 결측');
   assert.equal(formatRwisCalloutLines(stnGeochang, null).subLine, '지점 자료 미수신');
 
   const roadOnlyFaultLines = formatRwisCalloutLines(stnGeochang, { roadTemp: null, temp: 4.1, humidity: 68, surfaceState: '관측중' });
@@ -1609,10 +1610,10 @@ test('72시간 이력에서 빠진 시각만 재요청하고 잔여 공백은 CS
   const fakeFetch = async path => {
     const params = new URL(path, 'https://local.test').searchParams;
     const batch = params.get('slots').split(',').map(Number);
-    assert.equal(params.has('force'), requests.length >= 12);
-    assert.ok(batch.length <= 13);
+    assert.equal(params.has('force'), requests.length >= 25);
+    assert.ok(batch.length <= (params.has('force') ? 3 : 6));
     requests.push(batch);
-    const available = batch.filter(ms => ms !== stillMissing && (requests.length > 12 || !gaps.has(ms)));
+    const available = batch.filter(ms => ms !== stillMissing && (params.has('force') || !gaps.has(ms)));
     return Response.json({ ok: true, expectedSlotCount: batch.length,
       times: available.map(ms => new Date(ms).toISOString()),
       stations: Object.fromEntries(BRANCH_STN_ORDER.map(id => [id, {
@@ -1620,8 +1621,9 @@ test('72시간 이력에서 빠진 시각만 재요청하고 잔여 공백은 CS
       }])) });
   };
   const result = await loadHistoryTimeline(timeline, 30, 'branch', undefined, fakeFetch);
-  assert.deepEqual(requests.slice(0, 12).flat(), timeline);
-  assert.deepEqual(requests.slice(12).flat(), [...gaps]);
+  assert.deepEqual(requests.slice(0, 25).flat(), timeline);
+  assert.deepEqual(requests.slice(25, -1).flat(), [...gaps]);
+  assert.deepEqual(requests.at(-1), [stillMissing]);
   assert.deepEqual(historyCoverage(result, 'branch'), { expected: 145, received: 144, missing: [stillMissing], partial: 0 });
   assert.equal(result.stations['14206'].tr[timeline.indexOf(stillMissing)], null);
   assert.equal(result.stations['14206'].tr[timeline.indexOf(stillMissing) + 1], 4.8);
