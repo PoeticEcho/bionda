@@ -76,7 +76,7 @@ import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from 
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
 import { CARTO_TILE_PATH, serveCartoTile } from '../lib/carto-tiles.mjs';
 import { RoadPushStore } from './road-push-store.js';
-import { summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations, mergeRoadReadings } from '../public/rwis-scope.js';
+import { summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations, mergeRoadReadings, summarizeServiceHealth } from '../public/rwis-scope.js';
 import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';
 
 export { AwsRefresh };
@@ -1119,19 +1119,13 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
 
   const aws = summarizeAwsHealth(awsRes);
   const alertCollector = collector ? summarizeAlertCollector(collectorRes.value, nowMs) : null;
-  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status,
-    warningsPipe.status, alertCollector?.status];
-  const overallStatus = allStatuses.includes('critical')
-    ? 'critical'
-    : allStatuses.includes('degraded')
-      ? 'degraded'
-      : 'healthy';
-
+  const pipelines = { aws, roadObs: roadObsPipe, roadRisk012: roadRiskPipe, rwis: rwisPipe,
+    shortTerm13: short13Pipe, warnings: warningsPipe, ...(alertCollector ? { alertCollector } : {}) };
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
     checkedKst: isoKst(kst(nowMs)),
-    overallStatus,
+    ...summarizeServiceHealth(pipelines),
     runtime: {
       platform: 'cloudflare-workers',
       forecastConfigured: Boolean(getServiceKey(env)),
@@ -1139,15 +1133,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       radarConfigured: Boolean(getRadarKey(env)),
       cctvConfigured: isCctvConfigured(env)
     },
-    pipelines: {
-      aws,
-      roadObs: roadObsPipe,
-      roadRisk012: roadRiskPipe,
-      rwis: rwisPipe,
-      shortTerm13: short13Pipe,
-      warnings: warningsPipe,
-      ...(alertCollector ? { alertCollector } : {})
-    }
+    pipelines
   };
 }
 

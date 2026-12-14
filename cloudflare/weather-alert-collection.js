@@ -223,6 +223,8 @@ export class AlertCollection {
       CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
       CREATE INDEX IF NOT EXISTS alert_history_ended ON alert_history(recorded_at, id)
         WHERE kind IN ('no_longer_listed', 'reduced');
+      CREATE INDEX IF NOT EXISTS alert_history_gaps ON alert_history(id)
+        WHERE kind IN ('gap', 'gap_recovered');
       CREATE TABLE IF NOT EXISTS warning_notices (
         id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE,
         announced_at INTEGER NOT NULL, received_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -312,7 +314,7 @@ export class AlertCollection {
       status: delayed || unresolved ? 'degraded' : 'healthy' };
   }
 
-  // One off-cycle request per source, only after the current slot has succeeded.
+  // One recovery claim at a time, only after the current slot has succeeded.
   // Existing failed rows in alert_slots are also the durable backlog across deployments.
   retryGap(source, now, head, current) {
     if (source === 'fsm' || head.lastCompleteSlot !== current || head.recoveryAfter > now) return null;
@@ -742,7 +744,7 @@ export class AlertCollection {
         return [source, { ...head, expectedSlot, stale, status: head.status || 'pending' }];
       }));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
-      const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
+      const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history INDEXED BY alert_history_gaps
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
       return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningRecovery: this.warningRecovery(Date.now()), warningCoverage: 'current_list',
         warningNotices: this.warningNoticeStatus(),

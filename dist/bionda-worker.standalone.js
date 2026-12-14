@@ -4732,11 +4732,21 @@ function summarizeAlertCollector(report, nowMs = Date.now()) {
   const lateSource = Object.values(sources).some(head => head.status === 'failed'
     || (head.stale && (!Number.isFinite(head.lastCompleteSlot) || head.expectedSlot - head.lastCompleteSlot > 5 * 60000)));
   const notices = report.warningNotices;
-  const currentIssue = overdue(report.scheduler) || lateSource || notices?.status !== 'complete'
-    || overdue(notices.lastReceivedAt);
-  const warningBacklogOnly = !currentIssue && report.warningHealth?.delayed === false && report.warningHealth.unresolved > 0;
-  const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
-  return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth,
+  const health = report.warningHealth;
+  const age = Number.isFinite(health?.lastCompleteAt) ? nowMs - health.lastCompleteAt : null;
+  const reasonCodes = [];
+  if (overdue(report.scheduler)) reasonCodes.push('SCHEDULER_OVERDUE');
+  if (lateSource) reasonCodes.push('SOURCE_DELAYED');
+  if (notices?.status !== 'complete' || overdue(notices?.lastReceivedAt)) reasonCodes.push('NOTICE_DELAYED');
+  if (age > 600000) reasonCodes.push('WARNING_OVERDUE');
+  else if (!health || health.delayed) reasonCodes.push('WARNING_UNCONFIRMED');
+  const critical = reasonCodes.includes('WARNING_OVERDUE') || reasonCodes.includes('SCHEDULER_OVERDUE');
+  const status = critical ? 'critical' : reasonCodes.length ? 'degraded' : 'healthy';
+  const backlogStatus = health?.unresolved > 0 ? 'degraded' : health ? 'healthy' : 'unknown';
+  const warningBacklogOnly = status === 'healthy' && backlogStatus === 'degraded';
+  return { status, currentStatus: status, backlogStatus, reasonCodes, warningAgeMs: age,
+    impact: critical ? '현재 경보 확인 불가' : reasonCodes.length ? '일부 경보 확인 지연' : '현재 수신 영향 없음',
+    warningBacklogOnly, scheduler: report.scheduler, warningHealth: health,
     ...(report.warningRecovery ? { warningRecovery: report.warningRecovery } : {}), warningNotices: notices, sources };
 }
 
@@ -4798,6 +4808,20 @@ function branchNoticeText(notices, now) {
     : '기상청 ' + time(n.announcedAt) + ' 발표 · ' + time(n.effectiveAt) + ' ' + warningNoticeTimeLabel(n) + schedule;
   return { title: icon + ' 고령지사 ' + label + schedule + ' · ' + (regions.length === 1 ? regions[0] : regions.length + '곳'),
     body: regions.join(' · ') + change + '\n' + clock };
+}
+
+
+function summarizeServiceHealth(pipelines) {
+  const entries = Object.entries(pipelines);
+  const currentStatus = ['critical', 'degraded'].find(status => entries.some(([, item]) => item.status === status)) || 'healthy';
+  const reasonCodes = entries.flatMap(([name, item]) => item.status === 'healthy' ? []
+    : item.reasonCodes?.length ? item.reasonCodes : [name + '_' + item.status]);
+  const backlogStatus = pipelines.alertCollector?.backlogStatus || 'unknown';
+  return {
+    overallStatus: currentStatus, currentStatus, backlogStatus, reasonCodes,
+    impact: currentStatus === 'critical' ? '핵심 자료 확인 필요'
+      : currentStatus === 'degraded' ? '일부 자료 지연 또는 결측' : '현재 수신 영향 없음'
+  };
 }
 
 const pushEncoder = new TextEncoder();
@@ -5907,6 +5931,8 @@ class AlertCollection {
       CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
       CREATE INDEX IF NOT EXISTS alert_history_ended ON alert_history(recorded_at, id)
         WHERE kind IN ('no_longer_listed', 'reduced');
+      CREATE INDEX IF NOT EXISTS alert_history_gaps ON alert_history(id)
+        WHERE kind IN ('gap', 'gap_recovered');
       CREATE TABLE IF NOT EXISTS warning_notices (
         id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE,
         announced_at INTEGER NOT NULL, received_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -5996,7 +6022,7 @@ class AlertCollection {
       status: delayed || unresolved ? 'degraded' : 'healthy' };
   }
 
-  // One off-cycle request per source, only after the current slot has succeeded.
+  // One recovery claim at a time, only after the current slot has succeeded.
   // Existing failed rows in alert_slots are also the durable backlog across deployments.
   retryGap(source, now, head, current) {
     if (source === 'fsm' || head.lastCompleteSlot !== current || head.recoveryAfter > now) return null;
@@ -6426,7 +6452,7 @@ class AlertCollection {
         return [source, { ...head, expectedSlot, stale, status: head.status || 'pending' }];
       }));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
-      const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
+      const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history INDEXED BY alert_history_gaps
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
       return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningRecovery: this.warningRecovery(Date.now()), warningCoverage: 'current_list',
         warningNotices: this.warningNoticeStatus(),
@@ -7680,19 +7706,13 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
 
   const aws = summarizeAwsHealth(awsRes);
   const alertCollector = collector ? summarizeAlertCollector(collectorRes.value, nowMs) : null;
-  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status,
-    warningsPipe.status, alertCollector?.status];
-  const overallStatus = allStatuses.includes('critical')
-    ? 'critical'
-    : allStatuses.includes('degraded')
-      ? 'degraded'
-      : 'healthy';
-
+  const pipelines = { aws, roadObs: roadObsPipe, roadRisk012: roadRiskPipe, rwis: rwisPipe,
+    shortTerm13: short13Pipe, warnings: warningsPipe, ...(alertCollector ? { alertCollector } : {}) };
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
     checkedKst: isoKst(kst(nowMs)),
-    overallStatus,
+    ...summarizeServiceHealth(pipelines),
     runtime: {
       platform: 'cloudflare-workers',
       forecastConfigured: Boolean(getServiceKey(env)),
@@ -7700,15 +7720,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       radarConfigured: Boolean(getRadarKey(env)),
       cctvConfigured: isCctvConfigured(env)
     },
-    pipelines: {
-      aws,
-      roadObs: roadObsPipe,
-      roadRisk012: roadRiskPipe,
-      rwis: rwisPipe,
-      shortTerm13: short13Pipe,
-      warnings: warningsPipe,
-      ...(alertCollector ? { alertCollector } : {})
-    }
+    pipelines
   };
 }
 

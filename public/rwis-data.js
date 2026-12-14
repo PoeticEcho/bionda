@@ -759,10 +759,23 @@ export function advanceVisibilityAlerts(previous, readings) {
     // A measured high grade can raise the risk. A lower grade needs a newer, complete reading.
     if (last?.slot === current.slot && current.level <= last.level) continue;
     if (current.complete === false && current.level < Math.max(2, last?.level ?? 0)) continue;
-    state[zone] = current;
-    if (last && current.slot - last.slot <= VISIBILITY_VALID_MS && current.level >= 2 && current.level > last.level) {
-      escalated.push(zone);
+    // Display follows current.level immediately. Re-arm each notification threshold
+    // only after two distinct, consecutive, complete five-minute slots below it.
+    const continuous = last && current.slot - last.slot <= VISIBILITY_VALID_MS;
+    const armed = {};
+    const below = {};
+    for (const threshold of [2, 3]) {
+      const ready = !continuous || (last.armed?.[threshold] ?? (last.level < threshold));
+      if (current.level >= threshold) {
+        if (continuous && current.level === threshold && current.level > last.level && ready) escalated.push(zone);
+        armed[threshold] = false;
+      } else {
+        const consecutive = continuous && current.slot - last.slot === 300000;
+        below[threshold] = current.complete === true ? Math.min(2, 1 + (consecutive ? last.below?.[threshold] || 0 : 0)) : 0;
+        armed[threshold] = ready || below[threshold] === 2;
+      }
     }
+    state[zone] = { ...current, armed, below };
   }
   return { state, escalated };
 }
