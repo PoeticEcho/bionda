@@ -38,7 +38,7 @@ import {
   extractRoadObsTm,
   readSharedRoadObs,
   writeSharedRoadObs,
-  SHARED_ROAD_OBS_KEY,
+  currentRoadRows, SHARED_ROAD_OBS_KEY,
   DEFAULT_FRESH_MS,
   DEFAULT_DWELL_MS,
   OVERVIEW_REFRESH_MS
@@ -216,7 +216,7 @@ const toEpochMs = t => {
 };
 
 const records = new Map();
-let roadStations = [];
+let roadStations = readSharedRoadObs({ line: '14' })?.stations || [];
 let roadRiskData = null;
 let initialRoadRiskDone = false;
 const prevRoadRiskSnapshot = new Map();
@@ -1369,7 +1369,7 @@ export function board() {
         condStr += ` (적설 ${n(o.snowDepth, 1)}cm)`;
       }
       const srcTag = Number.isFinite(tempVal)
-        ? el('span', hasObsTemp ? (o?._fromSnapshot ? '저장실측' : '실측') : '모델', `src-micro-tag ${hasObsTemp ? 'is-obs' : 'is-model'}`)
+        ? el('span', hasObsTemp ? (o?._fromSnapshot ? '저장실측' : '실측') : (w?.provisional ? '모델 · 실측 수신 중' : '모델'), `src-micro-tag ${hasObsTemp ? 'is-obs' : 'is-model'}`)
         : null;
       if (srcTag) {
         srcTag.title = hasObsTemp
@@ -1396,21 +1396,27 @@ export function board() {
 
       // 5. 오늘 강수 & 6시간 최대 강수확률 + 미니 바 차트 (보조모델 원천 명시)
       const nums = el('div', '', 'readings');
+      const official = w?.kma?.hours?.slice(0, 6);
+      const popRows = official?.length ? official.map(h => ({ time: h.time, pop: h.chance })) : w?.rows;
       const maxPop =
-        w?.rows?.length && w.rows.some(x => Number.isFinite(x.pop))
-          ? Math.max(...w.rows.map(x => (Number.isFinite(x.pop) ? x.pop : 0)))
+        popRows?.some(x => Number.isFinite(x.pop))
+          ? Math.max(...popRows.map(x => (Number.isFinite(x.pop) ? x.pop : 0)))
           : null;
 
       const leftMetric = el('div');
-      leftMetric.append(el('small', window.innerWidth <= 768 ? '오늘강수(실측)' : '오늘 강수 (실측)'), el('b', amount(o?.dayPrecip ?? w?.today?.precip, 'mm')));
+      const date = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+      const observedToday = o?.time?.slice(0, 10) === date && Number.isFinite(o.dayPrecip);
+      const daily = observedToday ? o.dayPrecip : w?.through?.slice(0, 10) === date ? w?.today?.precip : null;
+      leftMetric.append(el('small', observedToday ? '오늘 강수 (실측)' : '오늘 강수 (모델)'), el('b', amount(daily, 'mm')));
 
       const rightMetric = el('div', '', 'popmetric');
       const popLabel = el('small', window.innerWidth <= 768 ? '6h확률(모델)' : '6시간 최대 강수확률 (모델)');
-      popLabel.title = 'Open-Meteo 시간별 보조모델 강수확률 (기상청 공식 시간별 강수확률은 상단 [1시간 단기예보] 탭 참조)';
+      if (official?.length) popLabel.textContent = window.innerWidth <= 768 ? '6h확률(기상청)' : '6시간 최대 강수확률 (기상청)';
+      popLabel.title = official?.length ? '기상청 · ' + (w.kma.snapshotId || w.kma.sources?.short || '단기예보') : 'Open-Meteo 시간별 보조모델 강수확률';
       rightMetric.append(
         popLabel,
         el('b', Number.isFinite(maxPop) ? `${n(maxPop, 0)}%` : '—'),
-        precipitationStrip(w?.rows)
+        precipitationStrip(popRows)
       );
 
       nums.append(leftMetric, rightMetric);
@@ -2105,7 +2111,7 @@ function hydrateOverviewFromCache() {
   if (!cached || !cached.items) return null;
 
   if (Array.isArray(cached.roadStations) && cached.roadStations.length) {
-    roadStations = cached.roadStations;
+    if (!roadStations.length) roadStations = currentRoadRows(cached.roadStations, cached.roadObsTm);
   }
   if (cached.roadRiskData?.ok) {
     roadRiskData = cached.roadRiskData;
@@ -2236,7 +2242,7 @@ export async function refresh(forceOrOpts = false) {
       if (!bundle?.ok) return false;
       anyLiveFetched = true;
       if (bundle.roadStations?.length) {
-        roadStations = bundle.roadStations;
+        syncOverviewWithSharedRoadObs(bundle.roadStations, bundle.roadObsTm);
         if (!detailPlace) renderMiniMap();
       }
       if (bundle.roadRisk?.ok) {
@@ -2251,7 +2257,7 @@ export async function refresh(forceOrOpts = false) {
           const entry = bundle.items[coord(p)];
           if (!entry) continue;
           const r = record(p);
-          if (entry.observation) r.o = { ...entry.observation, _fromSnapshot: false };
+          if (entry.observation) r.o = refreshObservationWithStations({ ...entry.observation, _fromSnapshot: false }, roadStations);
           if (entry.forecast?.ok) seedKmaForecast(p, entry.forecast);
           if (Array.isArray(entry.warnings)) {
             r.wrn = buildWarningsFromApi(entry.warnings);
@@ -2287,7 +2293,7 @@ export async function refresh(forceOrOpts = false) {
             try {
               const interimW = await loadWeather(p, r.o, { skipKmaNetwork: true });
               if (interimW) {
-                r.w = interimW;
+                r.w = { ...interimW, provisional: true };
                 if (interimW.rows) {
                   probPromises.push(loadProbabilities(p, interimW.rows).then(render).catch(() => {}));
                 }

@@ -43,6 +43,33 @@ export function matchWatchedWarningZone(warning) {
   ) || null;
 }
 
+// Keep actual station timestamps, including tm=0 (sensor unavailable).
+export function mergeRoadReadings(previous, next, now = Date.now()) {
+  if (!next?.stations) return next;
+  const at = (row, batch) => String(row.tm ?? row.tm1 ?? batch.tm1 ?? '');
+  const before = new Map((previous?.stations || []).map(row => [String(row.stnId), row]));
+  const fresh = stamp => {
+    if (!/^\d{12}$/.test(stamp)) return false;
+    const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
+    return age >= -60000 && age <= 900000;
+  };
+  const stations = next.stations.map(row => {
+    const old = before.get(String(row.stnId));
+    if (!old || row.stnId == null || !fresh(at(old, previous))) return row;
+    const stamp = at(row, next);
+    if (stamp === '0') return row;
+    if (at(old, previous) > stamp) return { ...old, tm: at(old, previous), held: true };
+    if (stamp !== at(old, previous)) return row;
+    const merged = { ...row };
+    for (const key of ['roadTemp', 'temp', 'humidity', 'visibility', 'surfaceCode', 'surfaceState']) {
+      if (old[key] != null) merged[key] = old[key];
+    }
+    return merged;
+  });
+  if (previous?.tm1 > next.tm1 && fresh(previous.tm1)) return { ...previous, stale: true };
+  return { ...next, stations };
+}
+
 // Station coverage is independent of the age of the route feed. A bridge
 // without TA still counts when TR1 is valid, but TA alone cannot replace TR1.
 export function summarizeRoadObservations(ro, nowMs = Date.now()) {

@@ -4629,6 +4629,33 @@ function matchWatchedWarningZone(warning) {
   ) || null;
 }
 
+// Keep actual station timestamps, including tm=0 (sensor unavailable).
+function mergeRoadReadings(previous, next, now = Date.now()) {
+  if (!next?.stations) return next;
+  const at = (row, batch) => String(row.tm ?? row.tm1 ?? batch.tm1 ?? '');
+  const before = new Map((previous?.stations || []).map(row => [String(row.stnId), row]));
+  const fresh = stamp => {
+    if (!/^\d{12}$/.test(stamp)) return false;
+    const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
+    return age >= -60000 && age <= 900000;
+  };
+  const stations = next.stations.map(row => {
+    const old = before.get(String(row.stnId));
+    if (!old || row.stnId == null || !fresh(at(old, previous))) return row;
+    const stamp = at(row, next);
+    if (stamp === '0') return row;
+    if (at(old, previous) > stamp) return { ...old, tm: at(old, previous), held: true };
+    if (stamp !== at(old, previous)) return row;
+    const merged = { ...row };
+    for (const key of ['roadTemp', 'temp', 'humidity', 'visibility', 'surfaceCode', 'surfaceState']) {
+      if (old[key] != null) merged[key] = old[key];
+    }
+    return merged;
+  });
+  if (previous?.tm1 > next.tm1 && fresh(previous.tm1)) return { ...previous, stale: true };
+  return { ...next, stations };
+}
+
 // Station coverage is independent of the age of the route feed. A bridge
 // without TA still counts when TR1 is valid, but TA alone cannot replace TR1.
 function summarizeRoadObservations(ro, nowMs = Date.now()) {
@@ -7102,6 +7129,10 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
   return withInFlight(bypassCache ? `${cacheKey}|bypass` : cacheKey, async () => {
     const now = Date.now();
     // 1분 단위 KMA 도로기상관측 실시간 동기화 (1분 전부터 순차 탐색해 rwis.kma.go.kr와 1~2분 내 정합성 유지)
+    let prior = getCached(staleKey);
+    if (!prior && globalThis.caches?.default) {
+      try { prior = await (await globalThis.caches.default.match(edgeLastGoodReq))?.json(); } catch {}
+    }
     const offsetsMinutes = [1, 2, 3, 5, 8];
     let lastStations = [];
     let lastTm1 = '';
@@ -7132,10 +7163,11 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
           const hasRoad = parsed.some(s => s.roadTemp !== null);
           const hasAir = parsed.some(s => s.temp !== null);
           if ((hasRoad && (hasAir || off > 1 || parsed.length < 3)) || (!hasRoad && hasAir)) {
-            const result = { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed };
+            const result = mergeRoadReadings(getCached(staleKey) || prior, { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed });
+            if (result.stale) return result;
             // 45초 단기 캐시로 도로기상상황판(index)과 도로살얼음상황판(rwis) 모두 실시간 정합성 보장
             setCached(cacheKey, result, 45000);
-            setCached(staleKey, result, 20 * 60000);
+            setCached(staleKey, result, 15 * 60000);
             const edgeCache = globalThis.caches?.default;
             if (edgeCache) {
               const bodyStr = JSON.stringify(result);
@@ -7156,7 +7188,8 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
       }
     }
     if (lastStations.length) {
-      const result = { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations };
+      const result = mergeRoadReadings(getCached(staleKey) || prior, { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations });
+      if (result.stale) return result;
       setCached(cacheKey, result, 30000);
       return result;
     }
@@ -8266,35 +8299,53 @@ export default {
       const cctvLastGoodEdgeReq = new Request('https://bionda-edge-cache.internal/__last_good/cctv');
       const edgeCache = globalThis.caches?.default || null;
 
-      if (!refresh) {
-        const memHit = getCached(cctvCacheKey);
-        if (memHit) {
-          return jsonResponse(request, env, 200, { ...memHit, cache: 'HIT' }, {
-            'X-Cache': 'HIT',
-            'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
-          });
-        }
+      const renew = () => withInFlight(cctvCacheKey, async () => {
+        const payload = await buildCctvPayload(env);
+        setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
+        setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
         if (edgeCache) {
-          try {
-            const cached = await edgeCache.match(cctvEdgeReq);
-            if (cached) {
-              const payload = await cached.json();
-              setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
-              setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
-              return jsonResponse(request, env, 200, { ...payload, cache: 'HIT' }, {
-                'X-Cache': 'HIT',
-                'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
-              });
+          const bodyStr = JSON.stringify(payload);
+          putEdgeCache(ctx, cctvEdgeReq, new Response(bodyStr, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
             }
-          } catch {}
+          }));
+          putEdgeCache(ctx, cctvLastGoodEdgeReq, new Response(bodyStr, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': `public, max-age=${CCTV_STALE_MAX_SECONDS}`
+            }
+          }));
+        }
+        return payload;
+      });
+
+      if (!refresh) {
+        let cached = getCached(cctvCacheKey);
+        if (!cached && edgeCache) {
+          try { cached = await (await edgeCache.match(cctvEdgeReq))?.json(); } catch {}
+        }
+        const age = Math.floor((Date.now() - Date.parse(cached?.fetchedAt)) / 1000);
+        const left = CCTV_CACHE_TTL_SECONDS - age;
+        if (cached?.ok && age >= 0 && left > 0) {
+          setCached(cctvCacheKey, cached, left * 1000);
+          setCached(cctvLastGoodKey, cached, (CCTV_STALE_MAX_SECONDS - age) * 1000);
+          if (left <= 120 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
+            setCached('cctv-renew-after', true, 60000);
+            ctx.waitUntil(renew().catch(() => {}));
+          }
+          return jsonResponse(request, env, 200, { ...cached, cache: 'HIT' }, {
+            'X-Cache': 'HIT', 'Cache-Control': `public, max-age=${left}`
+          });
         }
       }
 
       let payload;
       try {
-        payload = refresh
-          ? await buildCctvPayload(env)
-          : await withInFlight(cctvCacheKey, () => buildCctvPayload(env));
+        payload = await renew();
       } catch (err) {
         const code = (err && err.code) || 'UNKNOWN_ERROR';
         const status = code === 'ITS_API_KEY_MISSING' ? 500 : 502;
@@ -8333,26 +8384,6 @@ export default {
         );
       }
 
-      setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
-      setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
-      if (edgeCache) {
-        const bodyStr = JSON.stringify(payload);
-        putEdgeCache(ctx, cctvEdgeReq, new Response(bodyStr, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
-          }
-        }));
-        putEdgeCache(ctx, cctvLastGoodEdgeReq, new Response(bodyStr, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': `public, max-age=${CCTV_STALE_MAX_SECONDS}`
-          }
-        }));
-      }
-
       const mode = refresh ? 'REFRESH' : 'MISS';
       return jsonResponse(request, env, 200, { ...payload, cache: mode }, {
         'X-Cache': mode,
@@ -8373,6 +8404,14 @@ export default {
     const cacheKeyReq = edgeCacheRequest(requestUrl, pathname === '/api/radar');
     if (!bypassEdge) {
       const edgeHit = await matchEdgeCache(request, env, cacheKeyReq);
+      if (edgeHit && pathname === '/api/road-obs' && request.method === 'GET') {
+        const line = requestUrl.searchParams.get('line') || roadLine;
+        const cached = await edgeHit.clone().json().catch(() => null);
+        if (cached?.stations) {
+          const best = mergeRoadReadings(getCached('road-obs-last-good|' + line), cached);
+          return jsonResponse(request, env, 200, best, { 'Cache-Control': 'no-store' });
+        }
+      }
       if (edgeHit && (pathname !== '/api/short-term-12' || request.method === 'HEAD')) return edgeHit;
       if (edgeHit) {
         try {

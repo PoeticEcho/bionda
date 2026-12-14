@@ -49,6 +49,17 @@ export function mountCctv(root, query, title) {
   let selected = null;
   const requestedId = query.get('id');
   let listNotice = '';
+  let retriedId = null;
+  function recoverPlayback(entry) {
+    if (!entry || selected !== entry || request.signal.aborted || retry.disabled) return;
+    const id = cameraId(entry.camera);
+    if (retriedId === id) {
+      status.textContent = '영상 연결 실패 · 새로고침으로 다시 연결해 주세요.';
+      return;
+    }
+    retriedId = id;
+    void load(true);
+  }
 
   function stop() {
     hls?.destroy();
@@ -59,6 +70,7 @@ export function mountCctv(root, query, title) {
   }
 
   function play(entry) {
+    if (selected && cameraId(selected.camera) !== cameraId(entry.camera)) retriedId = null;
     stop();
     selected = entry;
     const camera = entry.camera;
@@ -83,7 +95,7 @@ export function mountCctv(root, query, title) {
     if (/hls|m3u8/i.test(camera.format + ' ' + camera.url) && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
       hls = new window.Hls();
       hls.on(window.Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) status.textContent = '영상 연결에 실패했습니다. 다시 불러오세요.';
+        if (data.fatal) recoverPlayback(entry);
       });
       hls.loadSource(camera.url);
       hls.attachMedia(video);
@@ -173,7 +185,7 @@ export function mountCctv(root, query, title) {
       retry.disabled = false;
     }
   }
-  video.onerror = () => { if (video.error) status.textContent = '영상을 재생할 수 없습니다. 다시 불러오세요.'; };
+  video.onerror = () => { if (video.error) recoverPlayback(selected); };
   picker.ontoggle = () => {
     if (!picker.open) return;
     const row = list.children[entries.indexOf(selected)];
@@ -193,7 +205,7 @@ export function mountCctv(root, query, title) {
       if (next) { event.preventDefault(); next.focus(); }
     }
   };
-  retry.onclick = () => load(true);
+  retry.onclick = () => { retriedId = null; load(true); };
   load(false);
   return () => { request.abort(); stop(); root.replaceChildren(); title.textContent = previousTitle; };
 }

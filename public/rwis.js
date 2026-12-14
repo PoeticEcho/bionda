@@ -17,7 +17,7 @@ import {
   extractRoadObsTm,
   readSharedRoadObs,
   writeSharedRoadObs,
-  SHARED_ROAD_OBS_KEY,
+  currentRoadRows, SHARED_ROAD_OBS_KEY,
   DEFAULT_FRESH_MS,
   DEFAULT_DWELL_MS,
   OVERVIEW_REFRESH_MS
@@ -381,7 +381,8 @@ function getRoadObsAgeMs(nowMs = Date.now()) {
 function applyIncomingRoadObs(list, explicitTm = '', { isLive = true } = {}) {
   if (!Array.isArray(list) || !list.length) return false;
   const synced = writeSharedRoadObs({ line: '14', tm1: explicitTm, stations: list });
-  const bestStations = synced?.stations?.length ? synced.stations : list;
+  const bestStations = synced?.stations ?? currentRoadRows(list, explicitTm);
+  if (!bestStations.length) return false;
   const bestTm = synced?.tm1 || extractRoadObsTm(bestStations, explicitTm);
   const curTm = state.roadObsTm || extractRoadObsTm(state.roadStations);
   if (curTm && bestTm && bestTm < curTm) return false;
@@ -1325,7 +1326,7 @@ function renderZoneCards(enriched) {
       <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}">
         <div class="rzc-top">
           <button type="button" class="rzc-name rzc-open-detail" aria-label="${esc(z.name)} 구간 상세">${esc(z.name.replace('–', ' ↔ '))}</button>
-          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir && bucket.mergedFrom ? '012 FOG ' : ''}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
+          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${bucket.mergedFrom ? (isVir ? '012 FOG ' : '012 FRG ') : isVir ? 'VIR ' : 'FSM '}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
           <div class="rzc-county">${esc(z.county)}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
@@ -2322,7 +2323,7 @@ function updateStampUI(isError = false) {
   const collected = sharedReport?.sources;
   const display = currentFsmDisplay();
   const sources = [
-    [gapMessages.length ? `노면 실측(결측 ${gapMessages.length}곳)` : '노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
+    [gapMessages.length ? `노면 실측(결측 ${gapMessages.length}곳)` : '노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations), getRoadObsAgeMs() >= 6 * 60000],
     ['살얼음 FSM', display?.slot ?? (collected ? collected.fsm?.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR),
       !display && (collected ? collected.fsm?.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held')],
     ['가시거리 VIR', collected?.vir?.lastReceivedSlot ?? tm?.VR,
@@ -2389,6 +2390,7 @@ $('rwisSourceStatusBtn').addEventListener('click', () => {
 });
 
 function renderAll() {
+  state.roadStations = currentRoadRows(state.roadStations, state.roadObsTm);
   const enriched = getEnriched();
   renderCorridorMap(enriched);
   renderZoneCards(enriched);
