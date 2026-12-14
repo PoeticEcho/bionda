@@ -448,8 +448,10 @@ function getZoneLevel(zone) {
 function getZoneRawLevel(zone) {
   const bucket = state.metric === 'vir' ? zone.vir : zone.fsm;
   if (!bucket || bucket.missing) return null;
-  if (state.dir === 'E') return bucket.rawE;
-  if (state.dir === 'S') return bucket.rawS;
+  const delayed = state.metric === 'vir' ? holdsVisibility(zone) : sharedDelayed || sharedReport?.zones?.[zone.suffix]?.held;
+  if (state.dir === 'E') return delayed && bucket.rawE === 0 ? null : bucket.rawE;
+  if (state.dir === 'S') return delayed && bucket.rawS === 0 ? null : bucket.rawS;
+  if (bucket.rawMax === 0 && (bucket.rawE == null || bucket.rawS == null || bucket.complete === false || delayed)) return null;
   return bucket.rawMax;
 }
 
@@ -1195,7 +1197,7 @@ function renderZoneCards(enriched) {
       : bucket.hasLive && getRwisCore()?.sources?.FR?.status === 'held');
     const fmtDirLv = v => (v === null || v === undefined ? '정보 없음' : LEVEL_NAME[v]);
     const badgeText = isMissing
-      ? '정보 없음'
+      ? '판정불가'
       : state.dir === 'both'
         ? (bucket.rawE === bucket.rawS
             ? `양방향 ${LEVEL_NAME[lv]}`
@@ -3424,7 +3426,7 @@ startOfficialWarningNotices($('officialWarningNotices'), {
       warningsPayload: sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload
     });
     if (tvGuard) tvGuard.setAlertActive(true);
-    fetchJsonSafe(`/api/warnings?places=${encodeURIComponent(buildFiveCountyWarningsQuery())}&force=1`, 8000, 0)
+    fetchJsonSafe(`/api/warnings?places=${encodeURIComponent(buildFiveCountyWarningsQuery())}&force=1`, 12000, 0)
       .then(w => {
         if (w?.ok) {
           state.warningsPayload = w;

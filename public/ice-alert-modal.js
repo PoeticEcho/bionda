@@ -372,7 +372,7 @@ export function evaluateBranchIceEscalations({
     const reference = item.referenceTime ? formatAlertRefTime(item.referenceTime, nowMs) : '';
     const previousState = nextStateMap[id];
     const older = reference && previousState?.reference && reference < previousState.reference;
-    const currLv = normalizeIceGrade(older ? previousState.level : item.iceLevel);
+    const currLv = normalizeIceGrade(item.iceLevel == null ? null : older ? previousState.level : item.iceLevel);
     const announcedAt = item.escalatedAt ? formatAlertRefTime(item.escalatedAt, nowMs) : '';
     const newEpisode = !older && item.episodeId && previousState
       && item.episodeId !== previousState.episodeId && Number.isFinite(item.episodeFromLevel)
@@ -486,7 +486,9 @@ export function evaluateBranchIceEscalations({
       && !coveredByFsm(item.alertSource, id, currLv, nextAckMap, nextDismissMap, nextStateMap);
     const dismissedSame = isItemDismissedSameState(nextDismissMap, id, ackStnIds, currLv, activeMeta.escalatedAt);
     // 다른 탭/페이지에서 이미 확인(Ack)되었거나 동일 격상 상태가 자동 닫힘 처리된 경우 jumpedUp에서도 중복 팝업 차단
-    const isTriggered = unackedActive && !dismissedSame && (newEpisode || jumpedUp || newEscalation || !initialized || prevLv === null);
+    // A live baseline is per zone. Restored state and a first reading cannot create a new alert.
+    const isTriggered = initialized && prevLv !== null && !older && unackedActive && !dismissedSame
+      && Boolean(newEpisode || jumpedUp || newEscalation);
     if (isTriggered) escalatedIds.push(id);
 
     const weather = summarizeStationWeather(stnIds, roadStations);
@@ -539,14 +541,16 @@ export function evaluateBranchIceEscalations({
   triggeredItems.sort((a, b) => (b.toLevel - a.toLevel) || ((a.roadTemp ?? 99) - (b.roadTemp ?? 99)));
   activeItems.sort((a, b) => (b.toLevel - a.toLevel) || (a.sortOrder - b.sortOrder));
 
+  const heldCount = branchList.filter(item => item.heldLevel >= 2).length;
   const shouldPopup = triggeredItems.length > 0;
   const displayItems = shouldPopup ? activeItems : [];
   const escalationGroups = shouldPopup ? groupEscalatedItemsByTime(displayItems, refTimeText) : [];
   const popupLevel = shouldPopup
-    ? Math.max(...displayItems.map(t => t.toLevel))
+    ? Math.max(...triggeredItems.map(t => t.toLevel))
     : 0;
 
   return {
+    heldCount,
     initialized: true,
     nextLevels,
     nextEscalations,
@@ -2429,8 +2433,10 @@ export function mountIceAlertModal({
     const newCount = (ev.triggeredItems || []).filter(item => item.isConfirmedEscalation !== false).length;
     const corridor = ev.corridorOverview || [];
     const totalMonitored = corridor.length || 8;
-    backdrop.querySelector('#kecIceCountBadge').textContent =
-      newCount > 0 && displayItems.length > newCount
+    const held = ev.heldCount || 0;
+    backdrop.querySelector('#kecIceCountBadge').textContent = held
+      ? `신규 격상 ${newCount}구간 · 현재 ${displayItems.length + held}/${totalMonitored}구간 · 직전 확인 ${held}구간 포함`
+      : newCount > 0 && displayItems.length > newCount
         ? `신규 격상 ${newCount}구간 · 현재 발효 총 ${displayItems.length}/${totalMonitored}구간`
         : `현재 주의·위험 발효 ${displayItems.length} / 전체 ${totalMonitored}구간`;
 
@@ -2506,6 +2512,15 @@ export function mountIceAlertModal({
         roadStations,
         tmKst
       });
+      const summary = document.getElementById('branchIceSummary');
+      if (summary) {
+        const held = items.filter(item => item.heldLevel >= 2);
+        const unknown = items.filter(item => normalizeIceGrade(item.iceLevel) === null && !item.heldLevel);
+        const labels = ev.activeItems.map(item => item.shortLabel + (item.toLevel === 3 ? ' 위험' : ' 주의'));
+        for (const item of held) labels.push(item.label + (item.heldLevel === 3 ? ' 위험' : ' 주의') + ' (직전 확인)');
+        summary.hidden = !labels.length && !unknown.length;
+        summary.textContent = ['도로살얼음', ...labels, unknown.length ? '판정불가 ' + unknown.length + '구간' : ''].filter(Boolean).join(' · ');
+      }
       prevLevels = ev.nextLevels;
       prevEscalations = ev.nextEscalations;
       initialized = ev.initialized;

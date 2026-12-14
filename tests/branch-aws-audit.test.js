@@ -144,7 +144,9 @@ test('거창휴 분석은 190에 한정되고 분석 확인 뒤에도 실제 FSM
   assert.deepEqual(fallback.filter(i => i.iceLevel !== null).map(i => i.id), ['frg-zone:190']);
   const live = items(['190', '200'].map(suffix => ({ suffix, dir: 'E', fsm: { level: 2 } })));
   const ack = { 'frg-zone:190': { level: 3, atMs: Date.now(), mode: 'ack' } };
-  const active = evaluate({ items: live, ackMap: ack });
+  const baseline = evaluate({ items: live, ackMap: ack });
+  assert.equal(baseline.shouldPopup, false);
+  const active = evaluate({ items: live, ackMap: ack, initialized: true, prevLevels: { 'zone:190': 0, 'zone:200': 0 } });
   assert.deepEqual(active.triggeredItems.map(i => i.id), ['zone:190', 'zone:200']);
   assert.ok(active.activeItems.every(i => i.toLevel === 2));
   const confirmed = Object.fromEntries(active.activeItems.map(i => [i.id, { mode: 'ack', level: 2, atMs: Date.now() }]));

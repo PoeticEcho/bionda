@@ -201,6 +201,7 @@ test('서버 경보 전환 시 확인을 보존하고 같은 등급의 새 발�
 
   const held = evaluateBranchIceEscalations({ items: inputs({ ...initial, notifiable: false, held: true }), nowMs });
   assert.equal(held.shouldPopup, false);
+  assert.equal(held.heldCount, 1);
 
   const next = { ...initial, since: nowMs, slot: nowMs, episodeId: 'second' };
   const repeated = evaluateBranchIceEscalations({
@@ -532,6 +533,7 @@ test('특보 공백은 정확 회차로 한 번만 복구하고 현재 특보와
   await tick(1);
   assert.equal(collector.warningHealth(now).delayed, true);
   await tick(2);
+  assert.deepEqual(calls, [start], '현재 회차 성공 직후 연속 실패 슬롯을 먼저 시도한다');
   assert.deepEqual(collector.warningHealth(now), { delayed: false, unresolved: 1, status: 'degraded', lastCompleteAt: now });
   await tick(3);
   collector = new AlertCollection(ctx, sources);

@@ -110,6 +110,18 @@ test('/rwis/api/cctv 는 프리픽스를 떼고 ITS 호출 → 123대 마스터 
   assert.match(called[0].url, /apiKey=test-its-key/);
 });
 
+test('공개 RWIS 경로와 기존 경로는 동일한 등급 자료를 제공한다', async () => {
+  const worker = await loadWorker();
+  await withFetch(async () => jsonRes(RWIS_SOURCE_SAMPLE), async () => {
+    for (const path of ['/api/rwis', '/api/rwis/', '/api/rwis/api/rwis']) {
+      const url = 'https://bionda.pages.dev' + path + '?refresh=1';
+      const res = await worker.fetch(new Request(url), { RWIS_SOURCE_URL: 'https://example.com/rwis' });
+      assert.equal((await res.json()).zones.length, 16);
+      assert.equal((await worker.fetch(new Request(url, { method: 'OPTIONS' }), {})).status, 204);
+    }
+  });
+});
+
 test('/rwis/api/rwis 는 RWIS_SOURCE_URL 사전 계산 JSON 을 그대로 중계한다', async () => {
   const worker = await loadWorker();
   let hit = '';
@@ -270,9 +282,9 @@ test('/rwis 라우팅은 bionda 자체 rate limit·API 라우팅보다 먼저 �
 //   회사 PC 방화벽이 *.workers.dev 를 막는 환경을 위한 동일 위임.
 // ─────────────────────────────────────────────────────────────
 
-test('/api/rwis 는 rwis-worker 의 / 로 위임된다 (Pages 게이트웨이용)', async () => {
+test('/api/rwis/info 는 rwis-worker 의 / 로 위임된다 (Pages 게이트웨이용)', async () => {
   const worker = await loadWorker();
-  const res = await worker.fetch(new Request('https://bionda.pages.dev/api/rwis'), {});
+  const res = await worker.fetch(new Request('https://bionda.pages.dev/api/rwis/info'), {});
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
   const body = await res.json();
