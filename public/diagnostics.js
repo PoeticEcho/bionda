@@ -299,6 +299,7 @@ if (typeof document !== 'undefined') {
             ${s13.freshness?.servedFromLastGood ? kvRow('자료 제공', s13.freshness.status === 'fresh'
               ? '현재 발표 회차 · 저장본 제공' : '직전 정상본 제공') : ''}
             ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : s13.freshness?.stale ? '이전 발표' : '✓ 단일 최신 세대')))}
+            ${kvRow('정적 백업', state.staticForecast?.label || '확인 중')}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}
           </div>
         </article>
@@ -341,6 +342,7 @@ if (typeof document !== 'undefined') {
       roadRisk012: { status: 'checking' },
       rwis: { status: 'checking' },
       shortTerm13: { status: 'checking' },
+      staticForecast: { status: 'checking' },
       warnings: { status: 'checking' },
       aws: { status: 'checking' }
     };
@@ -440,6 +442,17 @@ if (typeof document !== 'undefined') {
       fetchJsonDiag(apiUrl(`/api/rwis/api/rwis${force ? '?refresh=1' : ''}`), { timeoutMs: 18000, retries: 1, force })
         .then(v => { state.rwis = evaluateRwisHealth(v, Date.now()); })
         .catch(e => { state.rwis = { status: 'degraded', error: e?.message || 'RWIS 조회 지연' }; })
+        .finally(stepDone),
+
+      fetchJsonDiag(apiUrl('/api/short-term-12.json'), { timeoutMs: 8000, retries: 0, force: false })
+        .then(v => {
+          const base = Date.parse(v?.sources?.shortBase);
+          const expected = Date.parse(getForecastFreshness(v).products.short.expected);
+          const late = !Number.isFinite(base) || expected - base >= 6 * 3600000;
+          state.staticForecast = { status: late ? 'degraded' : 'healthy',
+            label: !Number.isFinite(base) ? '발표시각 미확인' : late ? '⚠ 두 회차 이상 지연' : '정상' };
+        })
+        .catch(() => { state.staticForecast = { status: 'degraded', label: '수신 지연' }; })
         .finally(stepDone),
 
       // 4) 13개소 단기·초단기예보 — 전용 요청으로 분리해 단일 Worker 소켓 경합 원천 차단

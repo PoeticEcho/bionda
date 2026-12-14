@@ -257,9 +257,19 @@ test('CCTV 핫픽스: 18초 상류 타임아웃, Worker 30분 STALE 백업, UPST
     assert.equal(r1.status, 200);
     assert.equal(r1.headers.get('X-Cache'), 'MISS');
 
-    // 16분 경과 + 상류 타임아웃 -> 30분 내 STALE 복구
-    now += 16 * 60 * 1000;
+    now += 13 * 60 * 1000;
     failUpstream = true;
+    const renewals = [];
+    const ctx = { waitUntil: promise => renewals.push(promise) };
+    for (let i = 0; i < 2; i++) {
+      const hit = await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'), env, ctx);
+      assert.equal(hit.headers.get('X-Cache'), 'HIT');
+      assert.equal(hit.headers.get('Cache-Control'), 'public, max-age=120');
+    }
+    assert.equal(renewals.length, 1);
+    await Promise.all(renewals);
+    // 실패한 사전 갱신이 15분/30분 기한을 연장하지 않는다.
+    now += 3 * 60 * 1000;
     const r2 = await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'), env);
     assert.equal(r2.status, 200);
     assert.equal(r2.headers.get('X-Cache'), 'STALE');

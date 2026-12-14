@@ -386,6 +386,7 @@ async function fetchShortTerm12(optionsOrForce = false) {
 }
 
 async function fetchRoadStations(line = ROAD_LINE_CODE, bypassCache = false) {
+  const { mergeRoadReadings } = await import('./public/rwis-scope.js');
   const key = getRoadKey();
   if (!key) throw new Error('KMA_ROAD_KEY 또는 KMA_SERVICE_KEY 미설정');
   const cacheKey = `road-obs|${line}`;
@@ -418,16 +419,18 @@ async function fetchRoadStations(line = ROAD_LINE_CODE, bypassCache = false) {
           lastStations = parsed;
           lastTm1 = tm1;
           if (parsed.some(s => s.temp !== null || s.roadTemp !== null)) {
-            const result = { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed };
+            const result = mergeRoadReadings(getCached(staleKey), { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed });
+            if (result.stale) return result;
             setCached(cacheKey, result, 45000);
-            setCached(staleKey, result, 20 * 60000);
+            setCached(staleKey, result, 15 * 60000);
             return result;
           }
         }
       } catch {}
     }
     if (lastStations.length) {
-      const result = { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations };
+      const result = mergeRoadReadings(getCached(staleKey), { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations });
+      if (result.stale) return result;
       setCached(cacheKey, result, 30000);
       return result;
     }

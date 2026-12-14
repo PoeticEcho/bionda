@@ -65,3 +65,17 @@ test('Older bound overview and point forecasts use only a matching comparison gr
     if (data.items) assert.deepEqual(data.items.b.forecast.hours, []);
   }
 });
+
+test('현재 형식 홈 카드도 동일 격자 예보를 사용하고 이전 발표분으로 후퇴하지 않는다', async () => {
+  const { alignBoundForecast } = await import('../lib/bound-forecast.mjs');
+  const batch = require('../public/api/short-term-12.json');
+  const region = batch.regions[0];
+  const point = { ok: true, updatedAt: batch.updatedAt, grid: region.grid, hours: [{ time: region.hours[0].time }],
+    windowStart: region.hours[0].time, sources: { short: region.sources.short } };
+  const read = async payload => (await alignBoundForecast(Response.json(payload), false, () => Response.json(batch))).json();
+  const current = await read(point);
+  assert.equal(current.snapshotId, batch.snapshotId);
+  assert.equal(current.hours[0].wet, region.hours[0].wet);
+  const newer = { ...point, sources: { short: new Date(Date.parse(region.sources.short) + 10800000).toISOString() } };
+  assert.deepEqual(await read(newer), newer);
+});

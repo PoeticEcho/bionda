@@ -634,6 +634,7 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
         rawE: collected.E,
         rawS: collected.S,
         rawMax: collected.level,
+        complete: collected.complete,
         liveLevel: collected.source === 'FSM' ? collected.level : null,
         analysisLevel: collected.frgLevel ?? (collected.source === 'FRG' ? collected.level : null),
         mergedFrom: collected.source === 'FRG' ? 'FRG' : null,

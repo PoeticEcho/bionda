@@ -21,7 +21,7 @@ export function refreshObservationWithStations(obs, stations) {
     time: primary?.time || nearestRoad?.time || obs.time,
     temp: primary?.temp ?? obs.temp,
     humidity: primary?.humidity ?? obs.humidity,
-    dayPrecip: primary?.dayPrecip ?? obs.dayPrecip,
+    dayPrecip: primary?.dayPrecip ?? (curTm.slice(0, 8) === incomingTm.slice(0, 8) ? obs.dayPrecip : null),
     snowDepth: primary?.snowDepth ?? obs.snowDepth,
     windSpeed: primary?.windSpeed ?? obs.windSpeed,
     gustSpeed: primary?.gustSpeed ?? obs.gustSpeed,
