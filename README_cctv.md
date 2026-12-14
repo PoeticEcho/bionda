@@ -142,13 +142,13 @@ jobs:
 
 | 요청 | 위임 대상 | 설명 |
 | --- | --- | --- |
-| `GET /rwis` · `GET /api/rwis` | `/` | 안내(JSON) |
+| `GET /rwis` · `GET /api/rwis/info` | `/` | 안내(JSON) |
 | `GET /rwis/api/status` · `GET /api/rwis/api/status` | `/api/status` | CCTV(123대) + RWIS(16개 구간) 통합 응답 (권장) |
 | `GET /rwis/api/cctv` · `GET /api/rwis/api/cctv` | `/api/cctv` | ITS 목록 + 123대 마스터 매칭 (15분 캐시) |
-| `GET /rwis/api/rwis` · `GET /api/rwis/api/rwis` | `/api/rwis` | 도로살얼음(FSM)·가시거리(VIR) 등급 (정상 120초, 이전 회차 45초, 일부 미수신 15초 캐시) |
+| `GET /api/rwis` · `GET /rwis/api/rwis` · `GET /api/rwis/api/rwis` | `/api/rwis` | 도로살얼음(FSM)·가시거리(VIR) 등급 (정상 120초, 이전 회차 45초, 일부 미수신 15초 캐시) |
 | `GET /rwis/api/stream?cctvId=...` · `GET /api/rwis/api/stream?cctvId=...` | `/api/stream` | 로드플러스 HLS 주소 + 스냅샷 (2분 캐시) |
 
-- 운영 감시는 `https://bionda.pages.dev/api/rwis/api/rwis`에서 16개 방향 구간과 `tm.FR`, `tm.VR`, `sources.FR`, `sources.VR`를 각각 확인합니다. `fallback`은 이전 회차, `unavailable`은 미수신입니다. `/api/rwis`는 안내문만 반환하므로 회차 감시 대상에서 제외합니다.
+- 운영 감시는 `https://bionda.pages.dev/api/rwis/api/rwis`에서 16개 방향 구간과 `tm.FR`, `tm.VR`, `sources.FR`, `sources.VR`를 각각 확인합니다. `fallback`은 이전 회차, `unavailable`은 미수신입니다. `/api/rwis`도 동일한 자료를 반환합니다. 안내문은 `/api/rwis/info`에서 제공합니다.
 - 전국 지도는 `/api/rwis/nationwide`의 `tmKst`와 `levels`, 관할 노면은 `/api/data-health`의 `pipelines.roadObs`에서 자료 지연과 `missingRoadStationIds`를 구분합니다. 거창휴는 `14208`입니다. 한 관측소의 결측으로 장비 고장이나 전체 수집 장애를 단정하지 않습니다.
 - **`*.workers.dev` 가 막힌 사내망**에서는 Pages 게이트웨이를 쓰세요.
   Pages Functions(`functions/api/[[path]].js`)가 `/api/cctv` 만 정확 일치로 가로채고 나머지 `/api/*` 는

@@ -13,8 +13,8 @@ const zoneNames = new Map(RWIS_MASTER.zones.map(zone => [zone.suffix, zone.name]
 export function sharedIceAlertItems(zones, report, delayed = false) {
   return branchAlertItems(zones).map(item => {
     const zone = report.zones[item.id.split(':')[1]];
-    if (!zone || (zone.level >= 2 && (!zone.notifiable || delayed)) || ((delayed || zone.held) && zone.level < 2)) {
-      return { ...item, iceLevel: null };
+    if (!zone || delayed || zone.held || (zone.level >= 2 ? !zone.notifiable : zone.complete === false)) {
+      return { ...item, iceLevel: null, heldLevel: zone?.level >= 2 ? zone.level : null };
     }
     return {
       ...item,
@@ -162,7 +162,7 @@ export function startSharedAlertFeed(onChange) {
       }
     } finally {
       running = false;
-      timer = setTimeout(refresh, mode === 'legacy' ? 5 * minute : minute);
+      timer = setTimeout(refresh, mode === 'legacy' ? minute : report?.sources.warnings.stale || delayed ? 30000 : minute);
     }
   };
   document.addEventListener('visibilitychange', () => {

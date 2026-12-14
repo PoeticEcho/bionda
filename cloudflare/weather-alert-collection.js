@@ -319,16 +319,21 @@ export class AlertCollection {
     const spec = SCHEDULE[source];
     const minute = Math.floor(now / MINUTE);
     const eligibleSlot = Math.min(current - spec.interval * MINUTE, now - ((spec.backfillAt || 0) + 1) * MINUTE);
+    const priority = source === 'warnings' && Number.isFinite(head.priorityGap) && head.priorityGap <= eligibleSlot;
+    const [urgent] = priority ? this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'warnings'
+      AND slot = ? AND status <> 'complete' AND COALESCE(lease_until,0) <= ?
+      AND COALESCE(attempt_minute,-1) < ?`, head.priorityGap, now, minute) : [];
+    if (priority) delete head.priorityGap;
     const recent = source === 'warnings' && head.recoverRecent !== false;
-    const [recentRow] = recent ? this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'warnings'
+    const [recentRow] = recent && !urgent ? this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'warnings'
       AND status <> 'complete' AND slot BETWEEN ? AND ? AND COALESCE(lease_until,0) <= ?
       AND COALESCE(attempt_minute,-1) < ? ORDER BY slot DESC LIMIT 1`,
       current - 60 * MINUTE, eligibleSlot, now, minute - 2) : [];
-    const [oldest] = recentRow ? [] : this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY alert_slots_retry_order WHERE source = ?
+    const [oldest] = urgent || recentRow ? [] : this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY alert_slots_retry_order WHERE source = ?
       AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
       AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
       source, eligibleSlot, now, minute);
-    const row = recentRow || oldest;
+    const row = urgent || recentRow || oldest;
     if (!row) return null;
     const token = crypto.randomUUID();
     this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
@@ -422,7 +427,17 @@ export class AlertCollection {
   }
 
   async collect(source, now) {
-    await this.collectClaim(source, now, this.claim(source, now));
+    const claim = this.claim(source, now);
+    await this.collectClaim(source, now, claim);
+    // Recover one priority gap only after live collection succeeds, respecting the retry budget.
+    if (source === 'warnings' && claim && !claim.late) {
+      const recovery = this.storage.transactionSync(() => {
+        const head = this.head(source);
+        if (head.retryAt > now || !Number.isFinite(head.priorityGap) || currentSlot(source, Date.now()) !== claim.slot) return null;
+        return this.retryGap(source, now, head, claim.slot);
+      });
+      await this.collectClaim(source, now, recovery);
+    }
     if (source === 'fsm') await this.collectClaim(source, now, this.claimFsmRecovery(now));
   }
 
@@ -469,6 +484,9 @@ export class AlertCollection {
         }
       }
       if (currentAttempt) {
+        if (source === 'warnings' && !snapshot && head.lastAttemptedSlot === slot && head.status === 'failed') {
+          head.priorityGap = slot;
+        }
         const consecutiveFailures = head.consecutiveFailures || 0;
         Object.assign(head, {
           lastAttemptedSlot: slot, lastAttemptAt: checkedAt, status, error, errorCode,

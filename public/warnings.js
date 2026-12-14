@@ -381,7 +381,7 @@ export async function fetchBatchWarnings(placesList = [], { force = false, hard 
       const extra = `${bypass ? '&force=1' : ''}${hard ? '&hard=1' : ''}`;
       const res = await fetch(
         apiUrl('/api/warnings?places=' + encodeURIComponent(serialized) + extra),
-        { signal: AbortSignal.timeout(10000), ...(bypass ? { cache: 'no-store' } : {}) }
+        { signal: AbortSignal.timeout(12000), ...(bypass ? { cache: 'no-store' } : {}) }
       );
       if (res.ok) {
         const data = await res.json();
@@ -440,7 +440,7 @@ export async function fetchPlaceWarnings(place) {
     try {
       const res = await fetch(
         apiUrl('/api/warnings?name=' + encodeURIComponent(place.name) + '&lat=' + place.lat + '&lon=' + place.lon),
-        { signal: AbortSignal.timeout(10000) }
+        { signal: AbortSignal.timeout(12000) }
       );
       if (res.ok) {
         const data = await res.json();

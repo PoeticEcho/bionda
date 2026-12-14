@@ -582,7 +582,13 @@ function showRisk() {
   const known = sections.filter(section => section.grade !== null);
   const warnings = known.filter(section => section.grade >= 2);
   const high = known.reduce((max, section) => Math.max(max, section.grade), -1);
-  setHudLevel(high < 0 ? null : high);
+  const missing = sections.filter(section => section.grade === null || !section.complete).length;
+  const uncertain = missing || !riskAvailable;
+  setHudLevel(high < 0 || (high === 0 && uncertain) ? null : high);
+  if (uncertain && high <= 0) {
+    hudGrade.hidden = false;
+    hudGrade.textContent = !riskAvailable && snapshot ? '수신 지연' : '판정불가';
+  }
   if (!sections.length) {
     riskStatus.textContent = '이 범위의 살얼음(FSM) 등급 자료 없음';
     return;
@@ -610,7 +616,8 @@ function showRisk() {
   const danger = warnings.filter(section => section.grade === 3).length;
   const caution = warnings.length - danger;
   const counts = [danger && '위험 ' + danger + '개', caution && '주의 ' + caution + '개'].filter(Boolean);
-  const label = known.length ? counts.join(' · ') || '주의·위험 구간 없음' : '수신 구간 없음';
+  if (missing) counts.push('판정불가·일부 결측 ' + missing + '개');
+  const label = counts.join(' · ') || (riskAvailable ? '주의·위험 구간 없음' : '직전 자료');
   riskStatus.textContent = '살얼음(FSM) · ' + label + ' · 기상청 ' + time + ' 기준' + (riskAvailable ? '' : ' · 수신 지연');
   if (!riskAvailable) riskAlert.hidden = true;
   if (!warnings.length) return;
@@ -810,7 +817,8 @@ const formatUpdate = timestamp => Number.isFinite(timestamp) ? kstClock.format(t
 function renderUpdateStatus() {
   refreshTime.textContent = lastRefreshAt === null ? '--:--' : kstClock.format(lastRefreshAt);
   refreshButton.title = '새로고침 · ' + formatUpdate(lastRefreshAt);
-  const riskOk = riskAvailable && freshRisk(snapshot);
+  const riskOk = riskAvailable && freshRisk(snapshot) && scope && network &&
+    readSections(network, scope.branchIds, snapshot.levels).every(section => section.complete && section.grade !== null);
   const latestObs = (stationData || []).reduce((latest, station) => Math.max(latest, Date.parse(station.observedAt) || 0), 0);
   const observationsOk = stationAvailable && latestObs > Date.now() - 10 * 60000;
   const overall = refreshing ? '수신 중' : lastRefreshAt === null ? '수신 대기'

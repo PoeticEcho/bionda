@@ -607,7 +607,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
     getRoadKey() ? withDeadline(fetchRoadStations(ROAD_LINE_CODE, force), 6500, '도로관측 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getRoadKey() ? withDeadline(fetchRoadRisk('012', force), 7500, '012선 위험정보 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getServiceKey() ? withDeadline(fetchShortTerm12({ force, refreshShort: false, refreshUltra: force }), 11500, '13개소 단기예보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
-    getServiceKey() ? withDeadline(fetchWrnNowList(force), 6000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
+    getServiceKey() ? withDeadline(fetchWrnNowList(force), 11000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey() ? withInFlight(`aws-observations|${force}`, () => fetchAwsRegions(getServiceKey(), { getCached, setCached, force })) : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
 
@@ -907,7 +907,7 @@ async function fetchWrnNowList() {
       u.searchParams.set('disp', '0');
       u.searchParams.set('help', '2');
       u.searchParams.set('authKey', deEncodedKey(key));
-      const r = await fetch(u, { signal: AbortSignal.timeout(6500) });
+      const r = await fetch(u, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) throw new Error(`KMA 특보 응답 오류 HTTP ${r.status}`);
       const buf = Buffer.from(await r.arrayBuffer());
       const text = new TextDecoder('euc-kr').decode(buf);
@@ -1052,7 +1052,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/rwis' || pathname.startsWith('/api/rwis/')) {
       try {
         const { handleRwisFetch } = await import('./cloudflare/rwis-worker.js');
-        const strippedPath = pathname.slice('/api/rwis'.length) || '/';
+        const suffix = pathname.slice('/api/rwis'.length);
+        const strippedPath = /^\/*$/.test(suffix) ? '/api/rwis' : suffix === '/info' ? '/' : suffix;
         const targetUrl = new URL(strippedPath + requestUrl.search, 'http://localhost');
         const workerRes = await handleRwisFetch(new Request(targetUrl.toString(), { method: req.method }), process.env, null);
         const hdrs = Object.fromEntries(workerRes.headers.entries());

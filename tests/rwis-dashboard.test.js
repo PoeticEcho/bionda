@@ -1045,8 +1045,9 @@ test('도로살얼음 격상 팝업 TV 고도화: 1분(60초) 카운트다운, 8
     tmKst: '2026-11-27T10:20:00+09:00', nowMs: t0
   });
   assert.equal(atFirstVisit.activeItems.length, 5);
-  assert.equal(atFirstVisit.escalationGroups[0].newCount, 0);
-  assert.equal(atFirstVisit.escalationGroups[0].hasConfirmedTime, false);
+  assert.equal(atFirstVisit.shouldPopup, false);
+  assert.deepEqual(atFirstVisit.triggeredItems, []);
+  assert.equal(atFirstVisit.activeItems.every(item => !item.isNewlyTriggered), true);
 
   // 2) 10:20에 2개 구간(160, 180) 동시 격상 -> 1개 그룹(10:20, 4칸 그리드)
   const wave1 = evaluateBranchIceEscalations({

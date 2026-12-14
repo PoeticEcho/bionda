@@ -88,7 +88,8 @@ export { AwsRefresh };
  *
  * /api/rwis 도 같은 대상으로 위임합니다. (회사 PC 방화벽이 *.workers.dev 를 막는 환경에서
  * 이미 Service Binding 으로 연결된 Pages 게이트웨이 bionda.pages.dev/api/* 를 통과시키기 위함)
- *   /api/rwis              → /
+ *   /api/rwis              → /api/rwis
+ *   /api/rwis/info         → /
  *   /api/rwis/api/status   → /api/status
  *   /api/rwis/api/cctv     → /api/cctv   (Pages functions 의 `/api/cctv` 정확 일치에도 걸리지 않음)
  */
@@ -99,7 +100,9 @@ function matchRwisPrefix(pathname) {
 }
 
 function rewriteRwisRequest(request, url, prefix) {
-  const stripped = url.pathname.slice(prefix.length) || '/';
+  const suffix = url.pathname.slice(prefix.length);
+  const stripped = prefix === '/api/rwis' && /^\/*$/.test(suffix) ? '/api/rwis'
+    : suffix === '/info' ? '/' : suffix || '/';
   const target = new URL(url.toString());
   target.pathname = stripped.startsWith('/') ? stripped : `/${stripped}`;
   return new Request(target.toString(), request);
@@ -831,7 +834,7 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
         )
       : Promise.resolve(null),
     getServiceKey(env)
-      ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
+      ? withDeadline(fetchWrnNowList(env, force), 11000, '특보 조회 지연')
       : Promise.resolve([])
   ]);
 
@@ -1013,7 +1016,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
         )
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey(env)
-      ? withDeadline(fetchWrnNowList(env, force), 6000, '특보 조회 지연')
+      ? withDeadline(fetchWrnNowList(env, force), 11000, '특보 조회 지연')
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     serveAwsObservations(request, env, ctx, new URL(request.url)).then(response => response.json()),
     collector ? withDeadline(collector.fetch('https://collector.internal/status').then(response => response.json()),
@@ -1409,7 +1412,7 @@ async function readWarningRows(url, channel, parse) {
   const start = performance.now();
   const timing = { channel, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
   try {
-    const response = await fetchWithTimeout(url.toString(), {}, 6500);
+    const response = await fetchWithTimeout(url.toString(), {}, 10000);
     timing.headersMs = Math.round(performance.now() - start);
     timing.status = response.status;
     timing.phase = 'http';
