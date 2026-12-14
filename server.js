@@ -614,7 +614,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
     getServiceKey() ? withInFlight(`aws-observations|${force}`, () => fetchAwsRegions(getServiceKey(), { getCached, setCached, force })) : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
 
-  const { summarizeRoadObservations } = await import('./public/rwis-scope.js');
+  const { summarizeRoadObservations, summarizeServiceHealth } = await import('./public/rwis-scope.js');
   const roadObsPipe = roadObsRes.status === 'fulfilled'
     ? summarizeRoadObservations(roadObsRes.value, nowMs)
     : { status: 'critical', error: errMessage(roadObsRes.reason || '도로관측 미수신') };
@@ -661,12 +661,12 @@ async function buildDataHealthPayload({ force = false } = {}) {
     : { status: 'degraded', error: errMessage(wrnRes.reason || '특보 지연') };
 
   const aws = summarizeAwsHealth(awsRes);
-  const statuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status];
+  const currentPipelines = { aws, roadObs: roadObsPipe, roadRisk012: roadRiskPipe, shortTerm13: short13Pipe, warnings: warningsPipe };
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
     checkedKst: isoKst(kst(nowMs)),
-    overallStatus: statuses.includes('critical') ? 'critical' : statuses.includes('degraded') ? 'degraded' : 'healthy',
+    ...summarizeServiceHealth(currentPipelines),
     runtime: {
       platform: 'node',
       forecastConfigured: Boolean(getServiceKey()),

@@ -145,7 +145,8 @@ test('진단은 과거 특보 미복구와 현재 수신 또는 예약 실행 �
     warningHealth: { status: 'degraded', delayed: false, unresolved: 74 }
   };
   const latest = summarizeAlertCollector(report, now);
-  assert.equal(latest.status, 'degraded');
+  assert.equal(latest.status, 'healthy');
+  assert.equal(latest.backlogStatus, 'degraded');
   assert.equal(latest.warningBacklogOnly, true);
   for (const change of [
     { warningHealth: { ...report.warningHealth, delayed: true } },
@@ -154,7 +155,7 @@ test('진단은 과거 특보 미복구와 현재 수신 또는 예약 실행 �
     { scheduler: now - 4 * 60000 }
   ]) {
     const summary = summarizeAlertCollector({ ...report, ...change }, now);
-    assert.equal(summary.status, 'degraded');
+    assert.equal(summary.status, change.scheduler ? 'critical' : 'degraded');
     assert.equal(summary.warningBacklogOnly, false);
   }
 });
@@ -200,4 +201,19 @@ test('Pages 정적 예보의 GET·HEAD는 발표시각을 유지하고 조회 �
   const head = await invoke('HEAD');
   assert.equal(head.headers.get('Cache-Control'), 'no-store');
   assert.equal(await head.text(), '');
+});
+
+test('특보 확인 10분 초과와 예약 수집 중단은 과거 복구 상태와 독립적인 중대 경고', async () => {
+  const { summarizeAlertCollector, summarizeServiceHealth } = await import('../public/rwis-scope.js');
+  const now = Date.now();
+  const report = { ok: true, scheduler: now, sources: {}, warningNotices: { status: 'complete', lastReceivedAt: now },
+    warningHealth: { delayed: false, unresolved: 82, lastCompleteAt: now } };
+  const summarize = () => summarizeServiceHealth({ alertCollector: summarizeAlertCollector(report, now) });
+  assert.equal(summarize().overallStatus, 'healthy');
+  assert.equal(summarize().backlogStatus, 'degraded');
+  report.warningHealth.lastCompleteAt -= 600001;
+  assert.deepEqual(summarize().reasonCodes, ['WARNING_OVERDUE']);
+  assert.equal(summarize().currentStatus, 'critical');
+  report.scheduler -= 180001;
+  assert.ok(summarize().reasonCodes.includes('SCHEDULER_OVERDUE'));
 });

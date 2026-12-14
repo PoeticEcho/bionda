@@ -1635,3 +1635,27 @@ test('72시간 이력에서 빠진 시각만 재요청하고 잔여 공백은 CS
     stnId: '14206', kind: '예비살포', timeIso: new Date(stillMissing).toISOString()
   } }).matched, false);
 });
+
+test('VIR 동일 단계는 완전한 5분 하향 두 회차 뒤 재알림, 상위 단계는 즉시 표시', async () => {
+  const { advanceVisibilityAlerts } = await import('../public/rwis-data.js');
+  let state = {};
+  const next = (slot, level, complete = true) => {
+    const result = advanceVisibilityAlerts(state, { 170: { slot: slot * 300000, level, complete } });
+    state = result.state;
+    return result.escalated;
+  };
+  assert.deepEqual(next(0, 0), []);
+  assert.deepEqual(next(1, 2), ['170']);
+  assert.deepEqual(next(2, 0), []);
+  assert.deepEqual(next(2, 0), []);
+  assert.deepEqual(next(3, 2), []);
+  assert.deepEqual(next(4, 3), ['170']);
+  assert.deepEqual(next(5, 0), []);
+  assert.equal(state[170].level, 0);
+  next(6, 0, false);
+  next(7, 0);
+  assert.deepEqual(next(8, 3), []);
+  next(9, 0);
+  next(10, 0);
+  assert.deepEqual(next(11, 3), ['170']);
+});

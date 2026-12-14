@@ -383,7 +383,8 @@ export function evaluateBranchIceEscalations({
         if (entries[id]?.escalatedAt < announcedAt) delete entries[id];
       }
     }
-    const prevLv = normalizeIceGrade(prevLevels[id]);
+    const otherSource = id.startsWith('frg-zone:') ? id.slice(4) : id.startsWith('zone:') ? 'frg-' + id : null;
+    const prevLv = normalizeIceGrade(prevLevels[id] ?? (otherSource ? prevLevels[otherSource] : null));
     const shortLbl = item.shortLabel || compactCorridorLabel(item.label || id);
     const mobileLbl = item.mobileLabel || mobileCorridorLabel(item.label || id);
 
@@ -406,6 +407,7 @@ export function evaluateBranchIceEscalations({
     }
 
     nextLevels[id] = currLv;
+    if (otherSource) delete nextLevels[otherSource];
 
     // 0 또는 1단계로 하강/해제되면 기존 확인(Ack)·자동닫힘·격상 시각 기록을 즉시 초기화해 재격상 시 새 시각으로 알림!
     if (currLv <= 1) {
@@ -825,6 +827,22 @@ export function claimIceAnnouncements(state, items, nowMs = Date.now()) {
   return fresh;
 }
 
+const ICE_ACTIVITY_KEY = 'weather-watch:ice-activity:v1';
+function recordIceActivity(kind, count) {
+  if (!count) return;
+  const day = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  const previous = readJsonStorage(ICE_ACTIVITY_KEY);
+  const next = previous.day === day ? previous : { day };
+  next[kind] = (Number(next[kind]) || 0) + count;
+  writeJsonStorage(ICE_ACTIVITY_KEY, next);
+}
+
+export function readIceActivity() {
+  const activity = readJsonStorage(ICE_ACTIVITY_KEY);
+  const day = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  return activity.day === day ? activity : { day };
+}
+
 function syncIceAnnouncements(items, onClaim, ready) {
   if (!items.length) return;
   const key = 'weather-watch:ice-announcements:v1';
@@ -833,6 +851,7 @@ function syncIceAnnouncements(items, onClaim, ready) {
     const state = readJsonStorage(key);
     const fresh = claimIceAnnouncements(state, items);
     writeJsonStorage(key, state);
+    if (onClaim) recordIceActivity('suppressed', items.length - fresh.length);
     if (fresh.length) onClaim?.(fresh);
   };
   if (globalThis.navigator?.locks) globalThis.navigator.locks.request(key, apply);
@@ -1945,6 +1964,7 @@ export function mountIceAlertModal({
     }
     const itemsToAck = getActiveItemsForClose();
     if (itemsToAck.length) {
+      recordIceActivity('acknowledged', 1);
       const nowMs = Date.now();
       writeScopedEntries(ICE_ALERT_ACK_KEY, itemsToAck, (t, prev) => ({
         level: Math.max(Number(prev?.level || 0), Number(t.toLevel || 2)),
@@ -2402,6 +2422,7 @@ export function mountIceAlertModal({
   function announceIcePopup(ev) {
     const samples = ev.triggeredItems.map(item => ({ ...item, iceLevel: item.toLevel, notify: true }));
     syncIceAnnouncements(samples, fresh => {
+      recordIceActivity('shown', 1);
       const ids = new Set(fresh);
       const activeItems = ev.activeItems.map(item => ({ ...item, isNewlyTriggered: ids.has(item.id) }));
       renderPopup({ ...ev, activeItems, triggeredItems: ev.triggeredItems.filter(item => ids.has(item.id)),
@@ -2512,6 +2533,9 @@ export function mountIceAlertModal({
         roadStations,
         tmKst
       });
+      if (pendingIcePopup && !pendingIcePopup.triggeredItems.every(trigger =>
+        ev.activeItems.some(item => item.id === trigger.id && item.toLevel === trigger.toLevel &&
+          item.escalatedAt === trigger.escalatedAt))) pendingIcePopup = null;
       const summary = document.getElementById('branchIceSummary');
       if (summary) {
         const held = items.filter(item => item.heldLevel >= 2);

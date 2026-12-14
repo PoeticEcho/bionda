@@ -32,7 +32,7 @@ export function renderOfficialWarningNotices(container, report) {
   const lastStamp = Number.isFinite(report.lastReceivedAt) ? ` · 수신 ${kstNoticeTime.format(report.lastReceivedAt)}` : '';
   const status = report.status === 'complete' ? ` · ${rows.length}건` : ' · 수신 지연';
   container.querySelector('summary').textContent = `기상청 특보 통보 이력${status}`;
-  container.querySelector('p').textContent = `대설·호우·태풍 · 최근 24시간${lastStamp}`;
+  container.querySelector('p').textContent = `관할 대설·호우·태풍 · 최근 24시간 ${report.events.length === 200 ? '200건 이상' : report.events.length + '건'}${lastStamp}`;
   list.replaceChildren(...rows.map(event => {
     const li = document.createElement('li');
     li.textContent = `${event.region} ${warningNoticeTitle(event)} · 발표 ${kstNoticeTime.format(event.announcedAt)} · ${warningNoticeTimeLabel(event)} ${kstNoticeTime.format(event.effectiveAt)}`;
@@ -122,7 +122,8 @@ export function startOfficialWarningNotices(container, {
         cursor = Math.max(cursor ?? 0, report.cursor);
         try { localStorage.setItem(cursorKey, String(cursor)); } catch {}
         const now = Date.now();
-        const notices = fresh.filter(event => Number.isFinite(event.announcedAt) && event.announcedAt <= now &&
+        const notices = fresh.filter(event => Number.isFinite(event.announcedAt) && event.announcedAt >= watchingSince &&
+          event.announcedAt <= now &&
           now - event.announcedAt < 30 * MINUTE && !isReplacedWarningNotice(event, fresh));
         if (notices.length) {
           if (deviceAlerts) {

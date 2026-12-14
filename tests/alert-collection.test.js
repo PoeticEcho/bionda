@@ -873,3 +873,15 @@ test('푸시 기준 이벤트가 바뀌면 같은 시각에도 대시보드 ETag
   assert.equal(updated.status, 200);
   assert.equal((await updated.json()).zones['160'].eventId, 'event-2');
 });
+
+test('운영 재검증은 미시도 슬롯, 백필, 종료 후 복구를 구분한다', async () => {
+  const { summarizeWindow } = await import('../scripts/verify-alert-window.mjs');
+  const attempt = (slot, status, backfill = false, recorded_at = slot) =>
+    ({ source: 'warnings', kind: 'attempt', slot, recorded_at, data: {status, backfill} });
+  assert.deepEqual(summarizeWindow([
+    attempt(0, 'complete'), attempt(120000, 'failed'), attempt(120000, 'complete', true, 230000),
+    attempt(240000, 'failed'), attempt(240000, 'complete', true, 500000),
+    attempt(480000, 'complete')
+  ], 0, 480000), { expected: 4, attempted: 3, first: 1, firstPercent: 25, completed: 2,
+    completePercent: 50, unresolved: 2, up: 0, down: 0 });
+});

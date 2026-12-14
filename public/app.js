@@ -556,8 +556,8 @@ function checkRoadRiskEscalations(payload) {
       id: `stn:${s.stnId}`,
       label: `${s.name}(${s.km}k)`,
       inBranch: Number.isFinite(s.km) ? s.km >= 95.0 && s.km <= 176.0 : true,
-      iceLevel: iceLv ?? 0,
-      fogLevel: fogLv ?? 0,
+      iceLevel: iceLv,
+      fogLevel: fogLv,
       linkedPlace: findNearestPlace(s.lat, s.lon)
     });
   }
@@ -571,8 +571,8 @@ function checkRoadRiskEscalations(payload) {
       id: `place:${coord(p)}`,
       label: `${p.name}${pr.stationName ? ` · ${pr.stationName}` : ''}`,
       inBranch: Number.isFinite(pr.stationKm) ? pr.stationKm >= 95.0 && pr.stationKm <= 176.0 : true,
-      iceLevel: iceLv ?? 0,
-      fogLevel: fogLv ?? 0,
+      iceLevel: iceLv,
+      fogLevel: fogLv,
       linkedPlace: p
     });
   }
@@ -581,7 +581,10 @@ function checkRoadRiskEscalations(payload) {
   const tmShort = payload.tmKst ? fmt(payload.tmKst) : '방금';
   for (const item of targetsList) {
     const prev = prevRoadRiskSnapshot.get(item.id);
-    prevRoadRiskSnapshot.set(item.id, { iceLevel: item.iceLevel, fogLevel: item.fogLevel });
+    prevRoadRiskSnapshot.set(item.id, {
+      iceLevel: item.iceLevel ?? prev?.iceLevel,
+      fogLevel: item.fogLevel ?? prev?.fogLevel
+    });
     if (!initialRoadRiskDone || !prev) continue;
 
     if (isRoadRiskEscalated(prev.iceLevel, item.iceLevel)) {

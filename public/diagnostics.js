@@ -3,7 +3,7 @@ import { renderOfficialWarningNotices, warningHealthText } from './official-warn
 import { apiUrl, getApiBase, sanitizeApiBase, setApiBase } from './config.js';
 import { CORRIDOR_MAP_STATIONS, SHORT13_MAP_LOCATIONS } from './rwis-data.js';
 import { summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations } from './rwis-scope.js?v=tr1-coverage';
-import { mountIceAlertModal } from './ice-alert-modal.js';
+import { mountIceAlertModal, readIceActivity } from './ice-alert-modal.js';
 import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
 const { getForecastFreshness } = forecastFreshnessModule.default || globalThis.biondaForecastFreshness;
@@ -380,6 +380,8 @@ if (typeof document !== 'undefined') {
     alertStatus.textContent = '확인 중';
     alertSources.replaceChildren();
     alertGaps.replaceChildren();
+    const activity = readIceActivity();
+    addLine(alertSources, `이 브라우저 오늘 · 살얼음 팝업 ${activity.shown || 0}회 · 중복 억제 ${activity.suppressed || 0}구간 · 직접 확인 ${activity.acknowledged || 0}회`);
     let collectorHealth = 'degraded';
     let warningBacklog = 0;
     const alertTask = async () => {
@@ -393,9 +395,10 @@ if (typeof document !== 'undefined') {
         collectorHealth = collector.status;
         warningBacklog = collector.warningBacklogOnly ? collector.warningHealth.unresolved : 0;
         addLine(alertSources, warningHealthText(data.warningHealth));
-        if (collectorHealth === 'degraded') {
-          alertStatus.textContent += warningBacklog ? ' · 과거 특보 회차 복구 중' : ' · 수집 확인 필요';
-        }
+        if (warningBacklog) alertStatus.textContent += ' · 과거 특보 회차 복구 중';
+        if (collectorHealth !== 'healthy') alertStatus.textContent += ' · ' + collector.impact;
+        const age = collector.warningAgeMs;
+        addLine(alertSources, `특보 최종 정상 확인 후 ${age == null ? '경과시간 미확인' : Math.floor(age / 60000) + '분'} · ${collector.impact}`);
         const notices = collector.warningNotices;
         const noticeStatus = notices?.status === 'complete' && Date.now() - notices.lastReceivedAt <= 180000 ? '정상' : '수신 지연';
         addLine(alertSources, `특보 통보 이력 ${noticeStatus} · 마지막 정상 수신 ${stamp(notices?.lastReceivedAt)}${notices?.error ? ' · ' + notices.error : ''}`);
@@ -492,7 +495,7 @@ if (typeof document !== 'undefined') {
       await Promise.allSettled(tasks);
       if (gen !== activeRunGen) return;
 
-      const cardStatuses = Object.values(state).map(pipeline => pipeline.status);
+      const cardStatuses = Object.entries(state).filter(([key]) => key !== 'staticForecast').map(([, pipeline]) => pipeline.status);
       const coreStatuses = [...cardStatuses, collectorHealth];
       const overallStatus = coreStatuses.includes('critical')
         ? 'critical'
@@ -504,10 +507,11 @@ if (typeof document !== 'undefined') {
       $('diagOverallText').textContent = warningBacklog && cardStatuses.every(status => status === 'healthy')
         ? `⚠️ 현재 수신 정상 · 특보 최근 24시간 미복구 ${warningBacklog}회`
         : overallStatus === 'healthy'
-          ? '✅ 전 데이터 파이프라인 정상 — 시각 정합성·불변식·캐시 상태 양호'
+          ? '✅ 현재 실시간 자료 수신 정상'
           : overallStatus === 'degraded'
             ? '⚠️ 일부 파이프라인 지연 또는 직전 회차 보완 동작 중 — 아래 상세 카드를 확인하세요'
             : '🚨 일부 핵심 파이프라인 응답 지연 — 아래 확인 필요 카드의 상세 사유를 확인하세요';
+      if (state.staticForecast.status !== 'healthy') $('diagOverallText').textContent += ' · 정적 백업 ' + state.staticForecast.label;
       $('diagCheckedAt').textContent = `점검 완료: ${fmtTime(new Date().toISOString())}`;
       renderCards(state);
     } finally {
