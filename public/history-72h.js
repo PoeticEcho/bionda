@@ -1,3 +1,4 @@
+import { contextHeader, loadHistoryContext } from './history-context.js';
 import { apiUrl } from './config.js';
 
 export const BRANCH_STN_ORDER = ['14206', '14409', '14207', '14208', '14209', '14103', '14410'];
@@ -272,7 +273,7 @@ export function analyzeSprayEventWindow({ merged, event } = {}) {
 /**
  * 엑셀/한셀에서 한글 깨짐 없이 바로 열리는 UTF-8 BOM CSV 문자열 생성 순수 함수
  */
-export function buildHistoryCsvContent({ merged, scope = 'branch', sprayEvents = [] } = {}) {
+export function buildHistoryCsvContent({ merged, scope = 'branch', sprayEvents = [], context = null } = {}) {
   const targetIds = stationOrder(scope);
 
   // 각 살포 이벤트를 가장 가까운 슬롯 인덱스에 매핑
@@ -314,7 +315,7 @@ export function buildHistoryCsvContent({ merged, scope = 'branch', sprayEvents =
     '근무메모',
     '관측자료상태'
   ];
-  const lines = [header.join(',')];
+  const lines = [[...header, ...(context ? contextHeader : [])].join(',')];
 
   const slotLen = merged?.times?.length || 0;
   for (let i = 0; i < slotLen; i++) {
@@ -348,11 +349,19 @@ export function buildHistoryCsvContent({ merged, scope = 'branch', sprayEvents =
         s.presalt[i] ?? '',
         sprayLabel,
         sprayMemo,
-        Number.isFinite(s.tr[i]) ? '수신' : hasTemperature(s, i) ? '노면 결측' : '미수신'
+        Number.isFinite(s.tr[i]) ? '수신' : hasTemperature(s, i) ? '노면 결측' : '미수신',
+        ...(context ? ['관측', ...Array(contextHeader.length - 1).fill('')] : [])
       ].map(csvCell).join(','));
     }
   }
 
+  for (const row of context || []) {
+    const cells = contextHeader.map((_, i) => {
+      const value = String(row[i] ?? '');
+      return csvCell(/^\s*[=+@-]/.test(value) ? "'" + value : value);
+    });
+    lines.push([...Array(header.length).fill(''), ...cells].join(','));
+  }
   return '\uFEFF' + lines.join('\r\n');
 }
 
@@ -396,6 +405,7 @@ if (typeof document !== 'undefined') {
     const timeline = buildHistoryTimeline(endMs, totalHours, stepMin);
     const scope = $('histScopeSelect');
 
+    $('contextStatus').textContent = '';
     const btn = $('btnFetch72h');
     const csvBtn = $('btnDownloadCsv');
     const progBox = $('histProgressBox');
@@ -782,13 +792,27 @@ if (typeof document !== 'undefined') {
     } catch {}
   });
 
-  $('btnDownloadCsv')?.addEventListener('click', () => {
+  $('btnDownloadCsv')?.addEventListener('click', async () => {
     if (!state.merged?.slotCount) return;
-    const csv = buildHistoryCsvContent({
-      merged: state.merged,
-      scope: $('histScopeSelect').value,
-      sprayEvents: state.sprays
-    });
+    const options = { merged: state.merged, scope: $('histScopeSelect').value, sprayEvents: [...state.sprays] };
+    const status = $('contextStatus');
+    status.textContent = '';
+    if ($('includeContext').checked) {
+      const { times } = options.merged;
+      $('btnDownloadCsv').disabled = true;
+      $('btnFetch72h').disabled = true;
+      status.textContent = '특보·살얼음·예보 이력 조회 중…';
+      try {
+        options.context = await loadHistoryContext(Date.parse(times[0]), Date.parse(times.at(-1)));
+        status.textContent = '추가 기록 ' + options.context.length + '행 · 미수신과 조회 불완전 표기를 확인하세요.';
+      } catch {
+        status.textContent = '부가 자료 조회 실패 · 관측 CSV만 다운로드합니다.';
+      } finally {
+        $('btnDownloadCsv').disabled = false;
+        $('btnFetch72h').disabled = false;
+      }
+    }
+    const csv = buildHistoryCsvContent(options);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

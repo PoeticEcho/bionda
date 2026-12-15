@@ -1,3 +1,4 @@
+import { rememberForecast } from './forecast-journal.js';
 import * as forecastFreshnessModule from './forecast-freshness.js';
 import { renderForecastBriefing } from './share.js';
 import { openPngShare } from './share-dialog.js';
@@ -1102,6 +1103,7 @@ async function fetchShortTerm12Data(optsOrForce = false) {
           }
           const isEdgeLastGood = Boolean(data?.sources?.servedFromLastGood && !revalidate && !force);
           state.payload = data;
+          void rememberForecast(data);
           state.fromSnapshot = false;
           state.fromCache = false;
           state.fromLastGood = isEdgeLastGood;

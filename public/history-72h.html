@@ -38,6 +38,12 @@
         <button type="button" id="btnFetch72h" class="ops-btn is-primary">📥 기상정보 수동 조회하기</button>
         <button type="button" id="btnDownloadCsv" class="ops-btn is-emerald" disabled>📊 엑셀 호환 CSV 생성·다운로드</button>
       </div>
+      <div class="ops-hero-title">
+        <label><input type="checkbox" id="includeContext" checked> 특보·살얼음·6시간 예보 포함</label>
+        <p>관측행 아래 T열부터 방향별 살얼음 변동과 특보 누락·복구 이력, 이 브라우저의 예보 수신본, 다운로드 시점 현황을 구분해 담습니다. 선택을 해제하면 기존 19열 CSV를 받습니다.</p>
+        <p>예보는 이 기기에서 상황판·시간별 예보·통합 CSV 사용 중 수신한 변경분만 최대 72시간 조회할 수 있습니다. 서버 기록시각은 담당자 열람 시각과 다를 수 있습니다.</p>
+        <p id="contextStatus" role="status"></p>
+      </div>
     </section>
 
     <section class="ops-card">
@@ -153,6 +159,6 @@
     </section>
   </main>
 
-  <script type="module" src="./history-72h.js?v=coverage-2"></script>
+  <script type="module" src="./history-72h.js?v=context-1"></script>
 </body>
 </html>
