@@ -873,3 +873,165 @@ test('푸시 기준 이벤트가 바뀌면 같은 시각에도 대시보드 ETag
   assert.equal(updated.status, 200);
   assert.equal((await updated.json()).zones['160'].eventId, 'event-2');
 });
+
+test('시간 초과 후 5초 뒤 같은 회차에서 한 번만 재시도하고 두 시도를 따로 기록한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const slot = Date.UTC(2026, 11, 14, 12, 42);
+  let now = slot + 34000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { assert.equal(ms, 5000); now += ms; fn(); });
+  const collector = new AlertCollection(sqliteContext(), { warnings(s, late, attempt) {
+    assert.equal(s, slot);
+    assert.equal(late, false);
+    if (attempt === 1) {
+      now += 16000;
+      throw Object.assign(new Error('timeout'), { warningTiming: { timeout: true, phase: 'headers' } });
+    }
+    assert.equal(now, slot + 55000);
+    return [];
+  } });
+  await Promise.all([collector.collect('warnings', now), collector.collect('warnings', now)]);
+  await collector.collect('warnings', slot + 94000);
+  const {items} = await (await collector.fetch(new Request('https://test/history?source=warnings&type=attempt'))).json();
+  assert.deepEqual(items.map(i => [i.data.status, i.data.quick, i.data.backfill]),
+    [['failed', false, false], ['complete', true, false]]);
+  assert.equal(items[0].data.timing.phase, 'headers');
+  assert.equal(collector.head('warnings').lastCompleteSlot, slot);
+});
+
+test('429, 다른 회차, 재시도 임대와 겹치면 빠른 재시도를 건너뛴다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const slot = Date.UTC(2026, 11, 14, 12, 42);
+  t.mock.method(Date, 'now', () => slot);
+  let calls = 0;
+  const c = new AlertCollection(sqliteContext(), {warnings() {
+    calls++;
+    throw Object.assign(new Error('HTTP 429'), {retryAt: slot + 90000, warningTiming: {status: 429}});
+  }});
+  await c.collect('warnings', slot);
+  await c.collect('warnings', slot + 60000);
+  assert.equal(c.claimQuickRetry(slot, slot + 5000), null);
+  assert.equal(c.claimQuickRetry(slot, slot + 110000), null);
+  assert.equal(c.claimQuickRetry(slot, slot + 120000), null);
+  assert.equal(calls, 1);
+  const claim = c.claim('warnings', slot + 94000);
+  assert.equal(claim.attempt, 2);
+  assert.equal(c.claimQuickRetry(slot, slot + 95000), null);
+});
+
+test('신규 누락이 계속 생겨도 24시간 내 미시도 회차를 먼저 복구하고 실패한 회차만 대기한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const now = Date.UTC(2026, 11, 15, 10);
+  const m = 60000;
+  let clock = now;
+  t.mock.method(Date, 'now', () => clock);
+  const db = sqliteContext();
+  const attempts = [];
+  const c = new AlertCollection(db, {warnings(slot, late) {
+    if (late) { attempts.push((slot - now) / m); throw new Error('timeout'); }
+    return [];
+  }});
+  c.saveHead('warnings', {firstExpectedSlot: now - 4000*m, lastExpectedSlot: now, lastCompleteSlot: now, active: {}});
+  function missing(offset, count, last) {
+    db.storage.sql.exec("INSERT INTO alert_slots(source,slot,attempts,attempt_minute,status) VALUES ('warnings',?,?,?,'failed')",
+      now + offset*m, count, now/m + last);
+  }
+  missing(-4000, 2, -3999);
+  missing(-1300, 4, -500);
+  missing(-1200, 3, -1199);
+  missing(-800, 2, -799);
+  missing(-16, 2, -15);
+  for (const n of [0, 1, 2, 4, 6]) {
+    clock = now + n*m;
+    if (n === 2) missing(-2, 2, -1);
+    c.storage.transactionSync(() => c.retryGap('warnings', clock, c.head('warnings'), now));
+    const claimed = [...c.sql.exec("SELECT slot,token FROM alert_slots WHERE token IS NOT NULL")];
+    for (const row of claimed) await c.collectClaim('warnings', clock, {...row, late: true, recovery: true});
+  }
+  assert.deepEqual(attempts, [-16, -1200, -2, -800]);
+});
+
+test('통보문 시도 이력은 현황과 분리되며 성공·시간 초과·과거 복구를 구별한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  let now = Date.UTC(2026, 11, 14, 12, 42);
+  t.mock.method(Date, 'now', () => now);
+  let calls = 0;
+  const c = new AlertCollection(sqliteContext(), {officialWarnings() {
+    if (!calls++) throw Object.assign(new Error('timeout'), {warningTiming: {phase:'body', timeout:true}});
+    return [];
+  }});
+  await c.collectWarningNotices(now);
+  await c.collectWarningNotices(now);
+  now += 60000;
+  await c.collectWarningNotices(now);
+  const read = async source => (await c.fetch(new Request('https://test/history?source='+source+'&type=attempt'))).json();
+  const {items} = await read('notices');
+  assert.deepEqual(items.map(r=>[r.data.status,r.data.backfill]), [['failed',false],['complete',false],['complete',true]]);
+  assert.equal(items[0].data.timing.phase, 'body');
+  assert.deepEqual((await read('warnings')).items, []);
+});
+
+test('새 Worker는 전국 직전 정상값만 지연으로 표시하고 20분 이후나 저장값이 없으면 실패한다', { skip: !DatabaseSync }, async t => {
+  const { default: worker, __resetWorkerCaches } = await import('../cloudflare/worker.js');
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const slot = Date.UTC(2026, 11, 14, 12, 42);
+  let now = slot;
+  t.mock.method(Date, 'now', () => now);
+  __resetWorkerCaches();
+  t.after(__resetWorkerCaches);
+  t.mock.method(globalThis, 'fetch', async () => new Response('invalid'));
+  const rows = parseWrnNowSnapshot(header + warningRow);
+  rows.push({...rows[0], regId:'L9999999', regKo:'관할외'});
+  const c = new AlertCollection(sqliteContext(), {warnings(s, late) { return late ? [] : rows; }});
+  const env = {KMA_SERVICE_KEY:'test',WEATHER_ALERT_COLLECTION:{getByName:()=>({fetch:async url=>c.fetch(new Request(url))})}};
+  const read = () => worker.fetch(new Request('https://test/api/warnings'),env);
+  assert.equal((await read()).status, 502);
+  await c.collect('warnings', now);
+  c.sql.exec("INSERT INTO alert_slots(source, slot, attempts, status) VALUES ('warnings', ?, 2, 'failed')",slot-120000);
+  now += 60000;
+  await c.collect('warnings', now);
+  assert.equal(c.head('warnings').lastRecoveredSlot, slot-120000);
+  now = slot + 1199000;
+  const response = await read();
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const data = await response.json();
+  assert.equal(data.stale,true);
+  assert.equal(data.warningsConfirmed,false);
+  assert.equal(data.totalNational,2);
+  assert.equal(Date.parse(data.updatedAt),slot);
+  now += 1000;
+  assert.equal((await read()).status,502);
+});
+
+test('특보 7회 연속 첫 시도 타임아웃에서 실제 요청 제한과 다음 분 복구를 검증한다', { skip: !DatabaseSync }, async t => {
+  const { WeatherAlertCollection } = await import('../cloudflare/worker.js');
+  const start = Date.UTC(2026, 11, 14, 12, 42);
+  let now = start;
+  const deadlines = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { assert.equal(ms, 5000); now += ms; fn(); });
+  t.mock.method(AbortSignal, 'timeout', ms => { deadlines.push(ms); return new AbortController().signal; });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (calls % 3) {
+      now += deadlines.at(-1);
+      throw new DOMException('timed out','TimeoutError');
+    }
+    now += 1000;
+    return new Response(emptyWarnings);
+  });
+  const c = new WeatherAlertCollection(sqliteContext(), {KMA_SERVICE_KEY: 'test'});
+  for (let i=0; i<14; i++) {
+    now = start + i*60000 + 34000;
+    await c.collect('warnings', now);
+  }
+  assert.equal(calls, 21);
+  assert.deepEqual(deadlines, Array(7).fill([16000,10000,10000]).flat());
+  const {items} = await (await c.fetch(new Request('https://test/history?source=warnings&type=attempt'))).json();
+  assert.equal(items.filter(i => i.data.quick).length,7);
+  assert.equal(items.filter(i => i.data.status === 'failed').length,14);
+  assert.equal(items.filter(i => i.data.status === 'complete').length,7);
+  assert.equal(c.warningHealth(now).unresolved,0);
+  assert.equal(c.head('warnings').priorityGap, undefined);
+});
