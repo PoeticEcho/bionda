@@ -1408,11 +1408,11 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
   });
 }
 
-async function readWarningRows(url, channel, parse) {
+async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
   const start = performance.now();
-  const timing = { channel, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
+  const timing = { channel, timeoutMs, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
   try {
-    const response = await fetchWithTimeout(url.toString(), {}, 10000);
+    const response = await fetchWithTimeout(url.toString(), {}, timeoutMs);
     timing.headersMs = Math.round(performance.now() - start);
     timing.status = response.status;
     timing.phase = 'http';
@@ -1434,7 +1434,7 @@ async function readWarningRows(url, channel, parse) {
   }
 }
 
-async function fetchWarningCollectionSnapshot(env, historicalSlot) {
+async function fetchWarningCollectionSnapshot(env, historicalSlot, timeoutMs) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php');
@@ -1448,7 +1448,7 @@ async function fetchWarningCollectionSnapshot(env, historicalSlot) {
     const rows = parseWrnNowSnapshot(text, historicalSlot);
     if (tm && rows.some(row => row.tmFc > tm)) throw new Error('대상 회차 이후의 특보 발표 수신');
     return rows;
-  });
+  }, timeoutMs);
   Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
   return parsed;
 }
@@ -1468,14 +1468,26 @@ async function fetchWrnNowList(env, bypassCache = false) {
       return parsed;
     } catch (e) {
       console.warn('[fetchWrnNowList]', errMessage(e));
-      const stale = getCached(staleKey);
-      if (stale) {
-        const out = [...stale];
-        Object.defineProperties(out, { _stale: { value: true }, _checkedAt: { value: stale._checkedAt } });
-        setCached(cacheKey, out, 45000);
-        return out;
+      // The Durable Object holds only the most recent validated nationwide
+      // list, never a historical recovery or the narrower dashboard subset.
+      const local = getCached(staleKey);
+      let previous = local && { checkedAt: Date.parse(local._checkedAt), rows: local };
+      const collector = alertCollectionStub(env);
+      if (collector) {
+        try {
+          const saved = await withDeadline(collector.fetch('https://collector.internal/warning-last-good')
+            .then(res => res.status === 200 ? res.json() : null), 750);
+          if (Array.isArray(saved?.rows) && Number.isFinite(saved.checkedAt) &&
+              saved.checkedAt <= Date.now() && (!previous || saved.checkedAt > previous.checkedAt)) previous = saved;
+        } catch { /* A storage outage must not suppress the local fallback. */ }
       }
-      throw e;
+      const remaining = previous ? previous.checkedAt + 20 * 60000 - Date.now() : 0;
+      if (!(remaining > 0 && remaining <= 20 * 60000)) throw e;
+      const out = [...previous.rows];
+      Object.defineProperties(out, { _stale: { value: true },
+        _checkedAt: { value: new Date(previous.checkedAt).toISOString() } });
+      setCached(cacheKey, out, Math.min(45000, remaining));
+      return out;
     }
   });
 }
@@ -1558,7 +1570,10 @@ function collectionSources(env) {
     new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
     { checkPublication: !late });
   return {
-    warnings: (slot, late) => fetchWarningCollectionSnapshot(env, late ? slot : undefined),
+    // Keep the public request deadline at 10s. Cron has room for a slower
+    // first response, one quick retry and (after live success) one gap.
+    warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
+      late ? 15000 : attempt === 1 ? 16000 : 10000),
     officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
@@ -2264,7 +2279,7 @@ export default {
         const isStale = Boolean(all._stale);
         const hasSubZones = all.some(w => w.regUpKo && w.regKo !== w.regUpKo);
         const capPolyMap = (parsedPlaces || name) && hasSubZones ? await getCapPolygonMap(isHard) : new Map();
-        const cacheCtrl = bypassNow || !all._checkedAt ? 'no-store' : (isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90');
+        const cacheCtrl = bypassNow || !all._checkedAt || isStale ? 'no-store' : 'public, max-age=55, s-maxage=90';
 
         if (parsedPlaces) {
           const items = {};

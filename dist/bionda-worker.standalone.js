@@ -5666,7 +5666,7 @@ const WARNING_NOTICE_SOURCE = 'official-warning-notices';
 const FSM_RECOVERY_OFFSETS = [20, 30, 45, 60];
 const FSM_RECOVERY_WINDOW = 120 * MINUTE;
 const SCHEDULE = {
-  warnings: { interval: 2, delay: 0 },
+  warnings: { interval: 2, delay: 0, regularAttempts: 3 },
   fsm: { interval: 5, delay: 9, regularAttempts: 5, backfillAt: 14 },
   vir: { interval: 5, delay: 19, regularAttempts: 5, backfillAt: 29 },
   frg: { interval: 5, delay: 3, backfillAt: 16 }
@@ -5872,12 +5872,16 @@ class AlertCollection {
       CREATE INDEX IF NOT EXISTS alert_slots_unfinished ON alert_slots(source, slot) WHERE status <> 'complete';
       CREATE INDEX IF NOT EXISTS alert_slots_retry_order ON alert_slots(source, COALESCE(attempt_minute,-1), slot)
         WHERE status <> 'complete';
+      CREATE INDEX IF NOT EXISTS warning_first_recovery ON alert_slots(slot)
+        WHERE source = 'warnings' AND status <> 'complete' AND COALESCE(attempt_minute,-1) < slot/60000 + 2;
       CREATE TABLE IF NOT EXISTS alert_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, slot INTEGER NOT NULL,
         recorded_at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS alert_history_source_slot ON alert_history(source, slot, kind);
       CREATE INDEX IF NOT EXISTS alert_history_source_id ON alert_history(source, id);
+      CREATE INDEX IF NOT EXISTS alert_history_gaps ON alert_history(id)
+        WHERE kind IN ('gap', 'gap_recovered');
       CREATE INDEX IF NOT EXISTS alert_history_ended ON alert_history(recorded_at, id)
         WHERE kind IN ('no_longer_listed', 'reduced');
       CREATE TABLE IF NOT EXISTS warning_notices (
@@ -5976,29 +5980,50 @@ class AlertCollection {
     const spec = SCHEDULE[source];
     const minute = Math.floor(now / MINUTE);
     const eligibleSlot = Math.min(current - spec.interval * MINUTE, now - ((spec.backfillAt || 0) + 1) * MINUTE);
-    const priority = source === 'warnings' && Number.isFinite(head.priorityGap) && head.priorityGap <= eligibleSlot;
-    const [urgent] = priority ? this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'warnings'
-      AND slot = ? AND status <> 'complete' AND COALESCE(lease_until,0) <= ?
-      AND COALESCE(attempt_minute,-1) < ?`, head.priorityGap, now, minute) : [];
-    if (priority) delete head.priorityGap;
-    const recent = source === 'warnings' && head.recoverRecent !== false;
-    const [recentRow] = recent && !urgent ? this.sql.exec(`SELECT slot FROM alert_slots WHERE source = 'warnings'
-      AND status <> 'complete' AND slot BETWEEN ? AND ? AND COALESCE(lease_until,0) <= ?
-      AND COALESCE(attempt_minute,-1) < ? ORDER BY slot DESC LIMIT 1`,
-      current - 60 * MINUTE, eligibleSlot, now, minute - 2) : [];
-    const [oldest] = urgent || recentRow ? [] : this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY alert_slots_retry_order WHERE source = ?
-      AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
-      AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
-      source, eligibleSlot, now, minute);
-    const row = urgent || recentRow || oldest;
+    const row = source === 'warnings' ? this.warningGap(head, current, eligibleSlot, now, minute)
+      : [...this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY alert_slots_retry_order WHERE source = ?
+        AND status <> 'complete' AND slot <= ? AND COALESCE(lease_until,0) <= ?
+        AND COALESCE(attempt_minute,-1) < ? ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`,
+        source, eligibleSlot, now, minute)][0];
     if (!row) return null;
     const token = crypto.randomUUID();
     this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
       WHERE source = ? AND slot = ?`, token, now + 55000, minute, source, row.slot);
-    head.recoveryAfter = source === 'warnings' ? now + 5 * MINUTE : (minute + 1) * MINUTE;
-    if (source === 'warnings') head.recoverRecent = !recent;
+    head.recoveryAfter = source === 'warnings' ? now + 2 * MINUTE : (minute + 1) * MINUTE;
+    if (source === 'warnings') {
+      if (head.priorityGap === row.slot) delete head.priorityGap;
+      head.recoverRecent = head.recoverRecent === false;
+    }
     this.saveHead(source, head);
     return { slot: row.slot, token, late: true, recovery: true };
+  }
+
+  warningGap(head, current, eligible, now, minute) {
+    // Within a two-minute slot both regular and quick attempts belong to live
+    // collection. A later attempt_minute means a historical request was made.
+    const floor = current - NOTICE_HISTORY_MS;
+    const untried = newest => [...this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY warning_first_recovery
+      WHERE source = 'warnings' AND status <> 'complete' AND COALESCE(attempt_minute,-1) < slot/60000 + 2
+        AND slot BETWEEN ? AND ? AND COALESCE(lease_until,0) <= ?
+      ORDER BY slot ${newest ? 'DESC' : 'ASC'} LIMIT 1`,
+      newest ? current - 60 * MINUTE : floor, eligible, now)][0];
+    // Alternate a new gap with the oldest untried gap. Never let an old
+    // upstream timeout block a different slot for the full retry interval.
+    const first = (head.recoverRecent !== false && untried(true)) || untried(false);
+    if (first) return first;
+    const [retry] = this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY alert_slots_unfinished
+      WHERE source = 'warnings' AND status <> 'complete' AND slot BETWEEN ? AND ?
+        AND attempts < 7 AND attempt_minute <= ? AND COALESCE(lease_until,0) <= ?
+      ORDER BY slot LIMIT 1`, floor, eligible, minute - 5, now);
+    if (retry) return retry;
+    // Leave a bounded trickle for older history without consuming live capacity.
+    if (head.archiveAfter > now) return null;
+    const [archive] = this.sql.exec(`SELECT slot FROM alert_slots INDEXED BY alert_slots_retry_order
+      WHERE source = 'warnings' AND status <> 'complete' AND slot < ?
+        AND COALESCE(lease_until,0) <= ? AND COALESCE(attempt_minute,-1) <= ?
+      ORDER BY COALESCE(attempt_minute,-1), slot LIMIT 1`, floor, now, minute - 30);
+    if (archive) head.archiveAfter = now + 30 * MINUTE;
+    return archive;
   }
 
   claim(source, now) {
@@ -6051,7 +6076,7 @@ class AlertCollection {
           attempts = attempts + 1, token = excluded.token, lease_until = excluded.lease_until,
           attempt_minute = excluded.attempt_minute`,
         source, target, token, now + 55000, minute);
-        return { slot: target, token, late };
+        return { slot: target, token, late, attempt: (row?.attempts || 0) + 1 };
       }
       return this.retryGap(source, now, head, slot);
     });
@@ -6083,11 +6108,32 @@ class AlertCollection {
     });
   }
 
+  claimQuickRetry(slot, now) {
+    if (now < slot || now + 12000 >= slot + 2 * MINUTE) return null;
+    return this.storage.transactionSync(() => {
+      const head = this.head('warnings');
+      if (head.retryAt > now || head.lastExpectedSlot !== slot || head.lastCompleteSlot === slot) return null;
+      const token = crypto.randomUUID();
+      const [row] = this.sql.exec(`UPDATE alert_slots SET attempts = 2, token = ?, lease_until = ?, attempt_minute = ?
+        WHERE source = 'warnings' AND slot = ? AND status = 'failed' AND attempts = 1 AND token IS NULL
+        RETURNING slot`, token, now + 55000, Math.floor(now / MINUTE), slot);
+      return row ? { slot, token, late: false, attempt: 2, quick: true } : null;
+    });
+  }
+
   async collect(source, now) {
     const claim = this.claim(source, now);
-    await this.collectClaim(source, now, claim);
+    if (!claim) return;
+    const timedOut = await this.collectClaim(source, now, claim);
+    if (source === 'warnings' && timedOut && !claim.late && claim.attempt === 1 &&
+        Date.now() + 17000 < claim.slot + 2 * MINUTE) {
+      await new Promise(resolve => setTimeout(resolve, 5000));
+      now = Date.now();
+      const retry = this.claimQuickRetry(claim.slot, now);
+      if (retry) await this.collectClaim(source, now, retry);
+    }
     // Recover one priority gap only after live collection succeeds, respecting the retry budget.
-    if (source === 'warnings' && claim && !claim.late) {
+    if (source === 'warnings' && !claim.late) {
       const recovery = this.storage.transactionSync(() => {
         const head = this.head(source);
         if (head.retryAt > now || !Number.isFinite(head.priorityGap) || currentSlot(source, Date.now()) !== claim.slot) return null;
@@ -6101,15 +6147,18 @@ class AlertCollection {
   async collectClaim(source, now, claim) {
     if (!claim) return;
     const { slot, token, late } = claim;
-    let snapshot;
+    let snapshot, national;
     let failure;
     try {
-      snapshot = normalize(source, await this.sources[source](slot, late));
+      const data = await this.sources[source](slot, late, claim.attempt);
+      snapshot = normalize(source, data);
+      if (source === 'warnings' && !late) national = data;
     } catch (error) {
       failure = error;
     }
     const checkedAt = Date.now();
     let warningCompletionChange = 0;
+    let timedOut = false;
     this.storage.transactionSync(() => {
       const row = [...this.sql.exec('SELECT token, status FROM alert_slots WHERE source = ? AND slot = ?', source, slot)][0];
       if (row?.token !== token) return;
@@ -6125,22 +6174,28 @@ class AlertCollection {
       status, checkedAt, snapshot ? JSON.stringify(snapshot) : null, error, source, slot);
       if (source === 'warnings') warningCompletionChange = Number(status === 'complete') - Number(row.status === 'complete');
       if (source === 'fsm') this.dashboardCache = null;
-      this.history(source, slot, checkedAt, 'attempt', { status, error, errorCode, backfill: Boolean(late), snapshot });
+      const timing = snapshot?.timing ?? failure?.warningTiming ?? null;
+      timedOut = timing?.timeout === true;
+      this.history(source, slot, checkedAt, 'attempt', { status, error, errorCode, backfill: Boolean(late), snapshot,
+        ...(source === 'warnings' ? { quick: !!claim.quick, timing } : {}) });
       if (claim.recovery) {
         head.recoveryFailures = snapshot?.complete ? 0 : Math.min(5, (head.recoveryFailures || 0) + 1);
         head.recoveryAfter = Math.max(head.recoveryAfter, failure?.retryAt || 0,
-          now + (2 ** head.recoveryFailures) * MINUTE);
+          now + (source === 'warnings' ? 2 : 2 ** head.recoveryFailures) * MINUTE);
       }
       if (!claim.recovery && Number.isFinite(failure?.retryAt)) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
       const currentAttempt = !late && (head.lastAttemptedSlot == null || slot >= head.lastAttemptedSlot);
       if (source === 'warnings') {
-        const timing = (snapshot ? snapshot.timing : failure?.warningTiming) ?? null;
         if (timing && (late || currentAttempt)) head[late ? 'backfillTiming' : 'currentTiming'] = timing;
         if (claim.recovery && Number.isFinite(failure?.retryAt)) {
           head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
         }
       }
       if (currentAttempt) {
+        if (source === 'warnings' && snapshot?.complete) {
+          if (head.priorityGap === slot) delete head.priorityGap;
+          if (national) this.saveHead('warnings-last-good', { checkedAt, rows: national });
+        }
         if (source === 'warnings' && !snapshot && head.lastAttemptedSlot === slot && head.status === 'failed') {
           head.priorityGap = slot;
         }
@@ -6187,6 +6242,7 @@ class AlertCollection {
     if (warningCompletionChange && window && slot >= window.first && slot < window.expected) {
       window.count += warningCompletionChange;
     }
+    return timedOut;
   }
 
   dashboardHeads(now) {
@@ -6231,6 +6287,10 @@ class AlertCollection {
     this.storage.transactionSync(() => {
       const head = this.head(WARNING_NOTICE_SOURCE);
       if (head.attemptMinute !== minute) return;
+      this.history('notices', minute * MINUTE, receivedAt, 'attempt', {
+        status: failure ? 'failed' : 'complete', backfill: false,
+        timing: events?.warningTiming ?? failure?.warningTiming ?? null
+      });
       if (failure) {
         this.saveHead(WARNING_NOTICE_SOURCE, { ...head, status: 'failed',
           currentTiming: failure.warningTiming ?? null,
@@ -6290,6 +6350,9 @@ class AlertCollection {
       const head = this.head(WARNING_NOTICE_SOURCE);
       if (head.recoveryUntil !== claim.until || head.recoveryAfter !== now + 5 * MINUTE) return;
       head.backfillTiming = (events?.warningTiming ?? failure?.warningTiming) ?? null;
+      this.history('notices', claim.from, receivedAt, 'attempt', {
+        status: failure ? 'failed' : 'complete', backfill: true, timing: head.backfillTiming
+      });
       if (failure) {
         if (failure.retryAt > receivedAt) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
         this.saveHead(WARNING_NOTICE_SOURCE, head);
@@ -6391,6 +6454,10 @@ class AlertCollection {
       return Response.json({ ok: true });
     }
     if (request.method !== 'GET') return new Response(null, { status: 405 });
+    if (url.pathname === '/warning-last-good') {
+      const { rows, checkedAt } = this.head('warnings-last-good');
+      return Array.isArray(rows) ? Response.json({ rows, checkedAt }) : new Response(null, { status: 204 });
+    }
     if (url.pathname === '/status') {
       const sources = Object.fromEntries(Object.keys(SCHEDULE).filter(source => typeof this.sources[source] === 'function').map(source => {
         const head = this.head(source);
@@ -6399,7 +6466,7 @@ class AlertCollection {
         return [source, { ...head, expectedSlot, stale, status: head.status || 'pending' }];
       }));
       const latest = [...this.sql.exec('SELECT MAX(id) AS id FROM alert_history')][0];
-      const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history
+      const recentGaps = [...this.sql.exec(`SELECT source, slot, kind FROM alert_history INDEXED BY alert_history_gaps
         WHERE kind IN ('gap', 'gap_recovered') ORDER BY id DESC LIMIT 12`)];
       return Response.json({ ok: true, warningHealth: this.warningHealth(Date.now()), warningRecovery: this.warningRecovery(Date.now()), warningCoverage: 'current_list',
         warningNotices: this.warningNoticeStatus(),
@@ -6420,7 +6487,7 @@ class AlertCollection {
       const from = Number(url.searchParams.get('from') || 0);
       const to = Number(url.searchParams.get('to') || Number.MAX_SAFE_INTEGER);
       const type = url.searchParams.get('type') || '';
-      if ((source && !Object.hasOwn(SCHEDULE, source)) || !Number.isSafeInteger(after) || after < 0
+      if ((source && source !== 'notices' && !Object.hasOwn(SCHEDULE, source)) || !Number.isSafeInteger(after) || after < 0
         || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from
         || !['', 'attempt', 'gap', 'event'].includes(type)
         || !Number.isInteger(limit) || limit < 1 || limit > 100) {
@@ -7942,11 +8009,11 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
   });
 }
 
-async function readWarningRows(url, channel, parse) {
+async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
   const start = performance.now();
-  const timing = { channel, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
+  const timing = { channel, timeoutMs, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
   try {
-    const response = await fetchWithTimeout(url.toString(), {}, 10000);
+    const response = await fetchWithTimeout(url.toString(), {}, timeoutMs);
     timing.headersMs = Math.round(performance.now() - start);
     timing.status = response.status;
     timing.phase = 'http';
@@ -7968,7 +8035,7 @@ async function readWarningRows(url, channel, parse) {
   }
 }
 
-async function fetchWarningCollectionSnapshot(env, historicalSlot) {
+async function fetchWarningCollectionSnapshot(env, historicalSlot, timeoutMs) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php');
@@ -7982,7 +8049,7 @@ async function fetchWarningCollectionSnapshot(env, historicalSlot) {
     const rows = parseWrnNowSnapshot(text, historicalSlot);
     if (tm && rows.some(row => row.tmFc > tm)) throw new Error('대상 회차 이후의 특보 발표 수신');
     return rows;
-  });
+  }, timeoutMs);
   Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
   return parsed;
 }
@@ -8002,14 +8069,26 @@ async function fetchWrnNowList(env, bypassCache = false) {
       return parsed;
     } catch (e) {
       console.warn('[fetchWrnNowList]', errMessage(e));
-      const stale = getCached(staleKey);
-      if (stale) {
-        const out = [...stale];
-        Object.defineProperties(out, { _stale: { value: true }, _checkedAt: { value: stale._checkedAt } });
-        setCached(cacheKey, out, 45000);
-        return out;
+      // The Durable Object holds only the most recent validated nationwide
+      // list, never a historical recovery or the narrower dashboard subset.
+      const local = getCached(staleKey);
+      let previous = local && { checkedAt: Date.parse(local._checkedAt), rows: local };
+      const collector = alertCollectionStub(env);
+      if (collector) {
+        try {
+          const saved = await withDeadline(collector.fetch('https://collector.internal/warning-last-good')
+            .then(res => res.status === 200 ? res.json() : null), 750);
+          if (Array.isArray(saved?.rows) && Number.isFinite(saved.checkedAt) &&
+              saved.checkedAt <= Date.now() && (!previous || saved.checkedAt > previous.checkedAt)) previous = saved;
+        } catch { /* A storage outage must not suppress the local fallback. */ }
       }
-      throw e;
+      const remaining = previous ? previous.checkedAt + 20 * 60000 - Date.now() : 0;
+      if (!(remaining > 0 && remaining <= 20 * 60000)) throw e;
+      const out = [...previous.rows];
+      Object.defineProperties(out, { _stale: { value: true },
+        _checkedAt: { value: new Date(previous.checkedAt).toISOString() } });
+      setCached(cacheKey, out, Math.min(45000, remaining));
+      return out;
     }
   });
 }
@@ -8092,7 +8171,10 @@ function collectionSources(env) {
     new Date(slot + 9 * 3600000).toISOString().slice(0, 16).replace(/\D/g, ''),
     { checkPublication: !late });
   return {
-    warnings: (slot, late) => fetchWarningCollectionSnapshot(env, late ? slot : undefined),
+    // Keep the public request deadline at 10s. Cron has room for a slower
+    // first response, one quick retry and (after live success) one gap.
+    warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
+      late ? 15000 : attempt === 1 ? 16000 : 10000),
     officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
@@ -8798,7 +8880,7 @@ export default {
         const isStale = Boolean(all._stale);
         const hasSubZones = all.some(w => w.regUpKo && w.regKo !== w.regUpKo);
         const capPolyMap = (parsedPlaces || name) && hasSubZones ? await getCapPolygonMap(isHard) : new Map();
-        const cacheCtrl = bypassNow || !all._checkedAt ? 'no-store' : (isStale ? 'public, max-age=30, s-maxage=30' : 'public, max-age=55, s-maxage=90');
+        const cacheCtrl = bypassNow || !all._checkedAt || isStale ? 'no-store' : 'public, max-age=55, s-maxage=90';
 
         if (parsedPlaces) {
           const items = {};

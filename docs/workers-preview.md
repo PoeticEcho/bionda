@@ -2,7 +2,7 @@
 
 Workers Free 네임스페이스 한도(오류 10067)에 도달한 계정에서도 HTTP 경로를 검증할 수 있도록 별도 설정을 제공한다.
 
-- Workers Builds의 `codex/bionda-safety`, `codex/bionda-consistency`, `codex/bionda-operations` 브랜치에서는 설치 단계가 임시 체크아웃에 `wrangler.json`을 만든다. Wrangler는 이 파일을 `wrangler.toml`보다 먼저 읽는다.
+- Workers Builds의 `codex/bionda-warning-reliability`, `codex/bionda-safety`, `codex/bionda-consistency`, `codex/bionda-operations` 브랜치에서는 설치 단계가 임시 체크아웃에 `wrangler.json`을 만든다. Wrangler는 이 파일을 `wrangler.toml`보다 먼저 읽는다.
 - 설치 스크립트를 생략하거나 다른 브랜치에서도 이 설정을 쓰려면 **비운영 브랜치 배포 명령**에만 `npx wrangler preview --config wrangler.preview.json`을 지정한다.
 - 운영 배포는 기존 `wrangler.toml`을 사용한다. Pages 빌드와 일반 로컬 설치에서는 설정을 생성하지 않는다.
 
