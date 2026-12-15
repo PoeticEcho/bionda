@@ -1035,3 +1035,35 @@ test('특보 7회 연속 첫 시도 타임아웃에서 실제 요청 제한과 �
   assert.equal(c.warningHealth(now).unresolved,0);
   assert.equal(c.head('warnings').priorityGap, undefined);
 });
+
+test('특보 직전 회차가 실패하면 다음 회차의 유예 시간에도 정상 수신 전까지 확인 지연을 유지한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { sharedWarnings } = await import('../public/shared-alerts.js');
+  const start = Date.UTC(2026, 11, 15, 10, 16);
+  let now = start + 35000;
+  t.mock.method(Date, 'now', () => now);
+  const c = new AlertCollection(sqliteContext(), { warnings(slot, late) {
+    if (slot === start + 120000 && !late) throw new Error('timeout');
+    return [];
+  }});
+  const check = async delayed => {
+    const {body} = await c.dashboardSnapshot(now);
+    assert.equal(c.warningHealth(now).delayed, delayed);
+    assert.equal(body.sources.warnings.stale, delayed);
+    assert.equal(sharedWarnings(body).warningsConfirmed, !delayed);
+  };
+  await c.collect('warnings', now);
+  now = start + 120000;
+  await check(false);
+  now += 50000;
+  await c.collect('warnings', now);
+  await check(true);
+  now += 60000;
+  await c.collect('warnings', now);
+  now = start + 240000;
+  await check(true);
+  now += 35000;
+  await check(true);
+  await c.collect('warnings', now);
+  await check(false);
+});

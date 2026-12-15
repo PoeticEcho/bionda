@@ -5781,13 +5781,21 @@ function updateIceEpisodes(head, previousActive, slot) {
   head.episodes = episodes;
 }
 
+// Grant the publication grace period only if the preceding slot was confirmed.
+function warningIsDelayed(head, expected, now) {
+  return !head.lastCompleteAt || (head.lastCompleteSlot !== expected &&
+    (head.lastAttemptedSlot === expected || now >= expected + MINUTE ||
+      head.lastCompleteSlot !== expected - SCHEDULE.warnings.interval * MINUTE));
+}
+
 function alertDashboard(heads, now) {
   const summaries = Object.fromEntries(Object.entries(heads).map(([source, head]) => {
     const slot = currentSlot(source, now);
     const grace = 60 * 1000;
     const due = slot + SCHEDULE[source].delay * MINUTE;
     const failed = head.lastAttemptedSlot === slot && head.status === 'failed';
-    const stale = failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
+    const stale = source === 'warnings' ? warningIsDelayed(head, slot, now)
+      : failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
     return [source, {
       lastReceivedAt: head.lastReceivedAt ?? null,
       lastCompleteAt: head.lastCompleteAt ?? null,
@@ -5967,8 +5975,7 @@ class AlertCollection {
     }
     this.warningWindow = { first, expected, count };
     const unresolved = Math.max(0, (expected - first) / step - count);
-    const delayed = !head.lastCompleteAt || (head.lastCompleteSlot !== expected &&
-      (head.lastAttemptedSlot === expected || now >= expected + MINUTE || head.lastCompleteSlot !== expected - step));
+    const delayed = warningIsDelayed(head, expected, now);
     return { lastCompleteAt: head.lastCompleteAt ?? null, unresolved, delayed,
       status: delayed || unresolved ? 'degraded' : 'healthy' };
   }
