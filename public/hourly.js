@@ -954,6 +954,10 @@ export function alignClientHourlyPayload(payload, nowMs = Date.now()) {
 function buildBackgroundHourlyOpts(sources, nowMs = Date.now()) {
   const shortDue = sources ? isShortUpdateDue(sources, nowMs) : false;
   const ultraDue = sources ? isUltraUpdateDue(sources, nowMs) : false;
+  if (!shortDue && ultraDue && getForecastFreshness({ sources }, nowMs).products.ultra.state === 'current') {
+    // A delayed 10-minute overlay should revalidate the shared batch, not force 13 grid requests.
+    return { revalidate: true, silent: !!state.payload };
+  }
   if (shortDue || ultraDue) {
     return {
       force: true,
@@ -1014,10 +1018,8 @@ export function computeManualRefreshFlags(sources = {}, nowMs = Date.now()) {
 }
 
 export function isUltraUpdateDue(sources = {}, nowMs = Date.now()) {
-  const ultraMs = Date.parse(sources?.ultraBase || '');
-  if (!Number.isFinite(ultraMs)) return true;
-  // KMA 초단기는 매시 :30 발표분이 :35 무렵 생성되므로 직전 HH:30 대비 66분 경과(예: 05:30 -> 06:36) 시 신규 갱신 대상
-  return (nowMs - ultraMs) >= 66 * 60000;
+  const { ultra, vsrt10m } = getForecastFreshness({ sources }, nowMs).products;
+  return ultra.state !== 'current' || (vsrt10m.state !== 'current' && vsrt10m.state !== 'unavailable');
 }
 
 async function loadHourlySnapshot() {

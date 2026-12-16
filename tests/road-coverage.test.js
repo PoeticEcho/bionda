@@ -67,6 +67,14 @@ test('최신 회차도 TR1이 빠지면 진단에 반영하고 지점 중복과 
   assert.equal(report.branchStationsActive, 6);
   assert.equal(report.delayed, false);
   assert.deepEqual(report.missingRoadStationIds, ['14208']);
+  assert.deepEqual(report.reasonCodes, ['KMA_14208_MISSING']);
+  const { summarizeRoadFetchFailure } = await import('../public/rwis-scope.js');
+  const stamp = Date.parse('2026-12-13T09:00:00+09:00');
+  const fallback = summarizeRoadFetchFailure(ro, 'timeout', stamp + 900000);
+  assert.equal(fallback.status, 'degraded');
+  assert.equal(fallback.servedFromLastGood, true);
+  assert.ok(fallback.reasonCodes.includes('ROAD_OBS_FETCH_FAILED'));
+  assert.equal(summarizeRoadFetchFailure(ro, 'timeout', stamp + 900001).status, 'critical');
   geo.roadTemp = 0;
   geo.tm = '202612130855';
   assert.equal(summarizeRoadObservations(ro, end).status, 'degraded');

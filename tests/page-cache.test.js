@@ -243,3 +243,31 @@ test('writeSharedRoadObs & refreshObservationWithStations: 양전교 등 도로�
   assert.equal(notDowngraded.roadTemp, 7.9);
   assert.equal(notDowngraded.temp, 6.6);
 });
+
+test('같은 관측시각의 결측 보완, 개별 지점 역행 차단, 관측 15분 후 만료', async () => {
+  const { writeSharedRoadObs, readSharedRoadObs } = await import('../public/page-cache.js');
+  const storage = createMockStorage();
+  const nowMs = Date.parse('2026-12-14T00:01:00+09:00');
+  const tm = '202612132359';
+  const save = (tm1, stations) => writeSharedRoadObs({ storage, nowMs, tm1, stations });
+  save(tm, [{ stnId: 'A', tm, roadTemp: 3, temp: null }, { stnId: 'B', tm, roadTemp: 1 }]);
+  const result = save('202612140001', [
+    { stnId: 'A', tm, roadTemp: null, temp: 5 },
+    { stnId: 'B', tm: '202612132357', roadTemp: 9 },
+    { stnId: 'C', tm: '202612140001', roadTemp: 2 }
+  ]);
+  assert.equal(result.stations[0].temp, 5);
+  assert.deepEqual(result.stations.map(row => row.roadTemp), [3,1,2]);
+  assert.deepEqual(readSharedRoadObs({ storage, nowMs: nowMs + 14 * 60000 }).stations.map(row => row.stnId), ['C']);
+});
+
+test('첫 접속 오늘 강수는 모델과 실측 0을 구분하고 전날 값과 미수신 0을 버린다', async () => {
+  const { dailyPrecipReading } = await import('../public/weather.js');
+  const time = '2026-12-16T00:02:00+09:00';
+  const now = Date.parse(time);
+  const model = { hasModel: true, through: time, today: { precip: 11.5 } };
+  assert.deepEqual(dailyPrecipReading(null, model, now), { value: 11.5, source: '모델' });
+  assert.deepEqual(dailyPrecipReading({ time, dayPrecip: 0 }, model, now), { value: 0, source: '실측' });
+  assert.deepEqual(dailyPrecipReading({ time: '2026-12-15T23:59:00+09:00', dayPrecip: 4 }, { ...model, hasModel: false }, now),
+    { value: null, source: '수신 대기' });
+});

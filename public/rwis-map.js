@@ -618,7 +618,7 @@ function showRisk() {
   const counts = [danger && '위험 ' + danger + '개', caution && '주의 ' + caution + '개'].filter(Boolean);
   if (missing) counts.push('판정불가·일부 결측 ' + missing + '개');
   const label = counts.join(' · ') || (riskAvailable ? '주의·위험 구간 없음' : '직전 자료');
-  riskStatus.textContent = '살얼음(FSM) · ' + label + ' · 기상청 ' + time + ' 기준' + (riskAvailable ? '' : ' · 수신 지연');
+  riskStatus.textContent = '살얼음(FSM) · ' + label + ' · 기상청 ' + time + ' 기준' + (riskAvailable ? '' : ' · 수신 지연 · 직전 자료');
   if (!riskAvailable) riskAlert.hidden = true;
   if (!warnings.length) return;
 
@@ -846,8 +846,9 @@ async function refreshRisk(force = false) {
     });
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const next = await response.json();
-    riskAvailable = acceptRiskSnapshot(next, snapshot);
-    if (riskAvailable) snapshot = next;
+    const accepted = acceptRiskSnapshot(next, snapshot);
+    if (accepted) snapshot = next;
+    riskAvailable = accepted && !next.stale && !next.servedFromLastGood;
   } catch {
     riskAvailable = false;
   }

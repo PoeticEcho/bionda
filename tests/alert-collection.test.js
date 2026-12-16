@@ -955,6 +955,7 @@ test('통보문 시도 이력은 현황과 분리되며 성공·시간 초과·�
   const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
   let now = Date.UTC(2026, 11, 14, 12, 42);
   t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { now += ms; fn(); });
   let calls = 0;
   const c = new AlertCollection(sqliteContext(), {officialWarnings() {
     if (!calls++) throw Object.assign(new Error('timeout'), {warningTiming: {phase:'body', timeout:true}});
@@ -966,7 +967,10 @@ test('통보문 시도 이력은 현황과 분리되며 성공·시간 초과·�
   await c.collectWarningNotices(now);
   const read = async source => (await c.fetch(new Request('https://test/history?source='+source+'&type=attempt'))).json();
   const {items} = await read('notices');
-  assert.deepEqual(items.map(r=>[r.data.status,r.data.backfill]), [['failed',false],['complete',false],['complete',true]]);
+  assert.deepEqual(items.map(r=>[r.data.status,r.data.backfill]), [['failed',false],['complete',false],['complete',true],['complete',false]]);
+  assert.equal(items[1].data.quick, true);
+  assert.equal(items[0].slot, items[1].slot);
+  assert.equal(items[1].data.until - items[1].data.from, 1800000);
   assert.equal(items[0].data.timing.phase, 'body');
   assert.deepEqual((await read('warnings')).items, []);
 });
@@ -1027,7 +1031,7 @@ test('특보 7회 연속 첫 시도 타임아웃에서 실제 요청 제한과 �
     await c.collect('warnings', now);
   }
   assert.equal(calls, 21);
-  assert.deepEqual(deadlines, Array(7).fill([16000,10000,10000]).flat());
+  assert.deepEqual(deadlines, Array(7).fill([20000,10000,10000]).flat());
   const {items} = await (await c.fetch(new Request('https://test/history?source=warnings&type=attempt'))).json();
   assert.equal(items.filter(i => i.data.quick).length,7);
   assert.equal(items.filter(i => i.data.status === 'failed').length,14);
@@ -1066,4 +1070,51 @@ test('특보 직전 회차가 실패하면 다음 회차의 유예 시간에도 
   await check(true);
   await c.collect('warnings', now);
   await check(false);
+});
+
+test('발행 대기 한 회차는 직전 양방향을 유지하고 미발표 중 격상 알림을 보내지 않는다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const start = Date.UTC(2026, 11, 16, 9);
+  let now;
+  t.mock.method(Date, 'now', () => now);
+  for (const [source, offset] of [['fsm', 9], ['vir', 19]]) {
+    const c = new AlertCollection(sqliteContext(), { [source](slot) {
+      if (slot !== start) throw Object.assign(new Error('대기'), { code: 'RWIS_NOT_PUBLISHED' });
+      return Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir =>
+        ({ suffix, dir, [source]: { level: suffix === '160' ? 2 : 1, knownLinks: 2, totalLinks: 2 } })));
+    } });
+    now = start + offset * 60000;
+    await c.collect(source, now);
+    now += 8 * 60000;
+    await c.collect(source, now);
+    const report = c.dashboardHeads(now);
+    const zones = source === 'fsm' ? report.zones : report.visibilityZones;
+    assert.equal(report.sources[source].awaitingPublication, true);
+    assert.equal(zones['160'].notifiable, false);
+    assert.equal(zones['180'].slot, start);
+    assert.equal(zones['180'].held, true);
+    assert.equal(zones['180'].level, 1);
+    assert.equal(c.dashboardHeads(now + 2 * 60000).sources[source].awaitingPublication, false);
+  }
+});
+
+test('통보문 429 또는 다음 회차가 임박한 경우 즉시 재시도하지 않는다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const start = Date.UTC(2026, 11, 16, 9);
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  let calls = 0;
+  const c = new AlertCollection(sqliteContext(), { officialWarnings() {
+    calls++;
+    if (calls === 1) throw Object.assign(new Error('429'), { warningTiming: { status: 429 }, retryAt: start + 90000 });
+    throw Object.assign(new Error('timeout'), { warningTiming: { timeout: true } });
+  } });
+  await c.collectWarningNotices(now);
+  now += 60000;
+  await c.collectWarningNotices(now);
+  assert.equal(calls, 1);
+  now += 55000;
+  await c.collectWarningNotices(now);
+  assert.equal(calls, 2);
 });

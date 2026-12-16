@@ -258,6 +258,7 @@ if (typeof document !== 'undefined') {
             ${kvRow('고령지사 관할 관측소', ro.branchStationsActive != null ? `${ro.branchStationsActive} / ${ro.branchStationsExpected}개소` : (ro.error || '—'))}
             ${kvRow('14번 노선 전체 수신', ro.totalStations != null ? `${ro.totalStations}개소` : '—')}
             ${ro.missingRoadStationIds?.length ? kvRow('노면온도 결측', CORRIDOR_MAP_STATIONS.filter(s => ro.missingRoadStationIds.includes(s.stnId)).map(s => s.shortName).join(' · ')) : ''}
+            ${ro.reasonCodes?.includes('KMA_14208_MISSING') ? kvRow('거창휴게소 14208', '기상청 관측값 결측 · 대체 없음') : ''}
             ${kvRow('자료 시각', ro.status === 'checking' ? '—' : ro.stale ? '직전 정상본 유지 중' : ro.error || ro.delayed ? '수신 지연' : '최신 회차 수신')}
           </div>
         </article>
@@ -299,6 +300,7 @@ if (typeof document !== 'undefined') {
             ${s13.freshness?.servedFromLastGood ? kvRow('자료 제공', s13.freshness.status === 'fresh'
               ? '현재 발표 회차 · 저장본 제공' : '직전 정상본 제공') : ''}
             ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : s13.freshness?.stale ? '이전 발표' : '✓ 단일 최신 세대')))}
+            ${kvRow('정적 백업', state.staticForecast?.label || '확인 중')}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}
           </div>
         </article>
@@ -341,6 +343,7 @@ if (typeof document !== 'undefined') {
       roadRisk012: { status: 'checking' },
       rwis: { status: 'checking' },
       shortTerm13: { status: 'checking' },
+      staticForecast: { status: 'checking' },
       warnings: { status: 'checking' },
       aws: { status: 'checking' }
     };
@@ -391,9 +394,10 @@ if (typeof document !== 'undefined') {
         collectorHealth = collector.status;
         warningBacklog = collector.warningBacklogOnly ? collector.warningHealth.unresolved : 0;
         addLine(alertSources, warningHealthText(data.warningHealth));
-        if (collectorHealth === 'degraded') {
-          alertStatus.textContent += warningBacklog ? ' · 과거 특보 회차 복구 중' : ' · 수집 확인 필요';
-        }
+        if (warningBacklog) alertStatus.textContent += ' · 과거 특보 회차 복구 중';
+        if (collectorHealth !== 'healthy') alertStatus.textContent += ' · ' + collector.impact;
+        const age = collector.warningAgeMs;
+        addLine(alertSources, `특보 최종 정상 확인 후 ${age == null ? '경과시간 미확인' : Math.floor(age / 60000) + '분'} · ${collector.impact}`);
         const notices = collector.warningNotices;
         const noticeStatus = notices?.status === 'complete' && Date.now() - notices.lastReceivedAt <= 180000 ? '정상' : '수신 지연';
         addLine(alertSources, `특보 통보 이력 ${noticeStatus} · 마지막 정상 수신 ${stamp(notices?.lastReceivedAt)}${notices?.error ? ' · ' + notices.error : ''}`);
@@ -442,6 +446,17 @@ if (typeof document !== 'undefined') {
         .catch(e => { state.rwis = { status: 'degraded', error: e?.message || 'RWIS 조회 지연' }; })
         .finally(stepDone),
 
+      fetchJsonDiag(apiUrl('/api/short-term-12.json'), { timeoutMs: 8000, retries: 0, force: false })
+        .then(v => {
+          const base = Date.parse(v?.sources?.shortBase);
+          const expected = Date.parse(getForecastFreshness(v).products.short.expected);
+          const late = !Number.isFinite(base) || expected - base >= 6 * 3600000;
+          state.staticForecast = { status: late ? 'degraded' : 'healthy',
+            label: !Number.isFinite(base) ? '발표시각 미확인' : late ? '⚠ 두 회차 이상 지연' : '정상' };
+        })
+        .catch(() => { state.staticForecast = { status: 'degraded', label: '수신 지연' }; })
+        .finally(stepDone),
+
       // 4) 13개소 단기·초단기예보 — 전용 요청으로 분리해 단일 Worker 소켓 경합 원천 차단
       fetchJsonDiag(
         apiUrl(`/api/short-term-12?roster=13${force ? '&force=1&refreshUltra=1' : ''}`),
@@ -479,7 +494,7 @@ if (typeof document !== 'undefined') {
       await Promise.allSettled(tasks);
       if (gen !== activeRunGen) return;
 
-      const cardStatuses = Object.values(state).map(pipeline => pipeline.status);
+      const cardStatuses = Object.entries(state).filter(([key]) => key !== 'staticForecast').map(([, pipeline]) => pipeline.status);
       const coreStatuses = [...cardStatuses, collectorHealth];
       const overallStatus = coreStatuses.includes('critical')
         ? 'critical'
@@ -491,10 +506,11 @@ if (typeof document !== 'undefined') {
       $('diagOverallText').textContent = warningBacklog && cardStatuses.every(status => status === 'healthy')
         ? `⚠️ 현재 수신 정상 · 특보 최근 24시간 미복구 ${warningBacklog}회`
         : overallStatus === 'healthy'
-          ? '✅ 전 데이터 파이프라인 정상 — 시각 정합성·불변식·캐시 상태 양호'
+          ? '✅ 현재 실시간 자료 수신 정상'
           : overallStatus === 'degraded'
             ? '⚠️ 일부 파이프라인 지연 또는 직전 회차 보완 동작 중 — 아래 상세 카드를 확인하세요'
             : '🚨 일부 핵심 파이프라인 응답 지연 — 아래 확인 필요 카드의 상세 사유를 확인하세요';
+      if (state.staticForecast.status !== 'healthy') $('diagOverallText').textContent += ' · 정적 백업 ' + state.staticForecast.label;
       $('diagCheckedAt').textContent = `점검 완료: ${fmtTime(new Date().toISOString())}`;
       renderCards(state);
     } finally {

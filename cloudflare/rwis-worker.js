@@ -1164,29 +1164,46 @@ async function readNationwideRisk(env) {
   const cached = await cacheRead(nationwideKey);
   if (cached) return cached;
   nationwidePending ??= (async () => {
-    const tm = await fetchRiskTm(env, 'FR');
-    const tmKst = `${tm.slice(0, 4)}-${tm.slice(4, 6)}-${tm.slice(6, 8)}T${tm.slice(8, 10)}:${tm.slice(10, 12)}:00+09:00`;
     const previous = await cacheRead(`${nationwideKey}:last`);
-    if (previous && previous.tmKst > tmKst) throw httpError('RWIS_SLOT_REGRESSED', '전국 RWIS 기준시각 지연');
-    let data = previous;
-    if (previous?.tmKst !== tmKst) {
-      const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', null, 12000);
-      if (!table.complete || table.empty || (table.code && !/^0+$/.test(table.code))) {
-        throw httpError('RWIS_SLOT_UNAVAILABLE', '전국 RWIS 위험등급 표 미수신');
+    const deadline = Date.now() + 14000;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const tm = await fetchRiskTm(env, 'FR', Math.min(4500, deadline - Date.now()));
+        const tmKst = `${tm.slice(0, 4)}-${tm.slice(4, 6)}-${tm.slice(6, 8)}T${tm.slice(8, 10)}:${tm.slice(10, 12)}:00+09:00`;
+        if (previous && previous.tmKst > tmKst) throw httpError('RWIS_SLOT_REGRESSED', '전국 RWIS 기준시각 지연');
+        let data = previous;
+        if (previous?.tmKst !== tmKst) {
+          const budget = deadline - Date.now();
+          if (budget < 500) throw httpError('RWIS_SLOT_UNAVAILABLE', '전국 RWIS 조회 지연');
+          const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', null, Math.min(12000, budget));
+          if (!table.complete || table.empty || !table.levels.size || (table.code && !/^0+$/.test(table.code))) {
+            throw httpError('RWIS_SLOT_UNAVAILABLE', '전국 RWIS 위험등급 표 미수신');
+          }
+          data = { ok: true, tmKst, levels: Object.fromEntries(table.levels) };
+          await cacheWrite(`${nationwideKey}:last`, data, 3600);
+        }
+        await cacheWrite(nationwideKey, data, 60);
+        return data;
+      } catch (error) {
+        if (!attempt && !error.retryAt && Date.now() + 3000 < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 750));
+          if (Date.now() + 1000 < deadline) continue;
+        }
+        const age = Date.now() - Date.parse(previous?.tmKst);
+        if (!previous?.ok || !(age >= 0 && age <= 45 * 60000)) throw error;
+        // Do not extend the last-good TTL or announce a cached risk as new.
+        return { ...previous, stale: true, servedFromLastGood: true, sourceError: error.code || 'UPSTREAM_ERROR' };
       }
-      data = { ok: true, tmKst, levels: Object.fromEntries(table.levels) };
-      await cacheWrite(`${nationwideKey}:last`, data, 3600);
     }
-    await cacheWrite(nationwideKey, data, 60);
-    return data;
   })().finally(() => { nationwidePending = null; });
   return nationwidePending;
 }
 
 async function handleNationwideRisk(env) {
   try {
-    return jsonResponse(await readNationwideRisk(env), 200, {
-      'Cache-Control': 'public, max-age=30, s-maxage=60',
+    const result = await readNationwideRisk(env);
+    return jsonResponse(result, 200, {
+      'Cache-Control': result.stale ? 'no-store' : 'public, max-age=30, s-maxage=60',
     });
   } catch (err) {
     return jsonResponse(errorPayload(err, 'rwis'), 502, { 'Cache-Control': 'no-store' });

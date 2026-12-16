@@ -43,6 +43,33 @@ export function matchWatchedWarningZone(warning) {
   ) || null;
 }
 
+// Keep actual station timestamps, including tm=0 (sensor unavailable).
+export function mergeRoadReadings(previous, next, now = Date.now()) {
+  if (!next?.stations) return next;
+  const at = (row, batch) => String(row.tm ?? row.tm1 ?? batch.tm1 ?? '');
+  const before = new Map((previous?.stations || []).map(row => [String(row.stnId), row]));
+  const fresh = stamp => {
+    if (!/^\d{12}$/.test(stamp)) return false;
+    const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
+    return age >= -60000 && age <= 900000;
+  };
+  const stations = next.stations.map(row => {
+    const old = before.get(String(row.stnId));
+    if (!old || row.stnId == null || !fresh(at(old, previous))) return row;
+    const stamp = at(row, next);
+    if (stamp === '0') return row;
+    if (at(old, previous) > stamp) return { ...old, tm: at(old, previous), held: true };
+    if (stamp !== at(old, previous)) return row;
+    const merged = { ...row };
+    for (const key of ['roadTemp', 'temp', 'humidity', 'visibility', 'surfaceCode', 'surfaceState']) {
+      if (merged[key] == null && old[key] != null) merged[key] = old[key];
+    }
+    return merged;
+  });
+  if (previous?.tm1 > next.tm1 && fresh(previous.tm1)) return { ...previous, stale: true };
+  return { ...next, stations };
+}
+
 // Station coverage is independent of the age of the route feed. A bridge
 // without TA still counts when TR1 is valid, but TA alone cannot replace TR1.
 export function summarizeRoadObservations(ro, nowMs = Date.now()) {
@@ -66,7 +93,23 @@ export function summarizeRoadObservations(ro, nowMs = Date.now()) {
     status: missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
     tm1, ageMinutes, stale, totalStations: list.length,
     branchStationsExpected: ids.length, branchStationsActive: ids.length - missing.length,
-    missingRoadStationIds: missing, delayed
+    missingRoadStationIds: missing, delayed,
+    reasonCodes: [
+      ...(delayed ? ['ROAD_OBS_DELAYED'] : []),
+      ...(missing.includes('14208') ? ['KMA_14208_MISSING'] : []),
+      ...(missing.some(id => id !== '14208') ? ['ROAD_STATION_MISSING'] : [])
+    ]
+  };
+}
+
+export function summarizeRoadFetchFailure(previous, error, now = Date.now()) {
+  const report = summarizeRoadObservations({ ...previous, stale: true }, now);
+  const stamp = String(report.tm1 || '');
+  const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
+  const usable = Boolean(report.branchStationsActive && age >= 0 && age <= 15 * 60000);
+  return {
+    ...(usable ? report : { status: 'critical' }), servedFromLastGood: usable, error,
+    reasonCodes: ['ROAD_OBS_FETCH_FAILED', ...(usable ? report.reasonCodes : [])]
   };
 }
 
@@ -119,11 +162,21 @@ export function summarizeAlertCollector(report, nowMs = Date.now()) {
   const lateSource = Object.values(sources).some(head => head.status === 'failed'
     || (head.stale && (!Number.isFinite(head.lastCompleteSlot) || head.expectedSlot - head.lastCompleteSlot > 5 * 60000)));
   const notices = report.warningNotices;
-  const currentIssue = overdue(report.scheduler) || lateSource || notices?.status !== 'complete'
-    || overdue(notices.lastReceivedAt);
-  const warningBacklogOnly = !currentIssue && report.warningHealth?.delayed === false && report.warningHealth.unresolved > 0;
-  const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
-  return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth,
+  const health = report.warningHealth;
+  const age = Number.isFinite(health?.lastCompleteAt) ? nowMs - health.lastCompleteAt : null;
+  const reasonCodes = [];
+  if (overdue(report.scheduler)) reasonCodes.push('SCHEDULER_OVERDUE');
+  if (lateSource) reasonCodes.push('SOURCE_DELAYED');
+  if (notices?.status !== 'complete' || overdue(notices?.lastReceivedAt)) reasonCodes.push('NOTICE_DELAYED');
+  if (age > 600000) reasonCodes.push('WARNING_OVERDUE');
+  else if (!health || health.delayed) reasonCodes.push('WARNING_UNCONFIRMED');
+  const critical = reasonCodes.includes('WARNING_OVERDUE') || reasonCodes.includes('SCHEDULER_OVERDUE');
+  const status = critical ? 'critical' : reasonCodes.length ? 'degraded' : 'healthy';
+  const backlogStatus = health?.unresolved > 0 ? 'degraded' : health ? 'healthy' : 'unknown';
+  const warningBacklogOnly = status === 'healthy' && backlogStatus === 'degraded';
+  return { status, currentStatus: status, backlogStatus, reasonCodes, warningAgeMs: age,
+    impact: critical ? '현재 경보 확인 불가' : reasonCodes.length ? '일부 경보 확인 지연' : '현재 수신 영향 없음',
+    warningBacklogOnly, scheduler: report.scheduler, warningHealth: health,
     ...(report.warningRecovery ? { warningRecovery: report.warningRecovery } : {}), warningNotices: notices, sources };
 }
 
@@ -185,4 +238,21 @@ export function branchNoticeText(notices, now) {
     : '기상청 ' + time(n.announcedAt) + ' 발표 · ' + time(n.effectiveAt) + ' ' + warningNoticeTimeLabel(n) + schedule;
   return { title: icon + ' 고령지사 ' + label + schedule + ' · ' + (regions.length === 1 ? regions[0] : regions.length + '곳'),
     body: regions.join(' · ') + change + '\n' + clock };
+}
+
+
+export function summarizeServiceHealth(pipelines) {
+  const entries = Object.entries(pipelines);
+  const currentStatus = ['critical', 'degraded'].find(status => entries.some(([, item]) => item.status === status)) || 'healthy';
+  const reasonCodes = entries.flatMap(([name, item]) => item.status === 'healthy' ? []
+    : item.reasonCodes?.length ? item.reasonCodes : [name + '_' + item.status]);
+  const backlogStatus = pipelines.alertCollector?.backlogStatus || 'unknown';
+  return {
+    overallStatus: currentStatus, currentStatus, backlogStatus, reasonCodes,
+    // A station gap alone says nothing about scheduler or transport health.
+    collectionStatus: pipelines.alertCollector?.currentStatus ?? 'unknown',
+    roadCoverageStatus: pipelines.roadObs?.status ?? 'unknown',
+    impact: currentStatus === 'critical' ? '핵심 자료 확인 필요'
+      : currentStatus === 'degraded' ? '일부 자료 지연 또는 결측' : '현재 수신 영향 없음'
+  };
 }

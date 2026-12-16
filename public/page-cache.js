@@ -3,6 +3,17 @@
  * 머무름(3분) 백그라운드 SWR(Stale-While-Revalidate) 최신화를 위한 경량 로컬 캐시 유틸리티
  */
 
+import { mergeRoadReadings } from './rwis-scope.js';
+
+export function currentRoadRows(rows, tm, now = Date.now()) {
+  return (rows || []).filter(row => {
+    const stamp = String(row.tm ?? row.tm1 ?? tm ?? '');
+    if (!/^\d{12}$/.test(stamp)) return false;
+    const ms = Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
+    return now - ms >= -60000 && now - ms <= 900000;
+  });
+}
+
 export const CACHE_PREFIX = 'weather-watch:cache:';
 export const DEFAULT_FRESH_MS = 5 * 60000;      // 5분: 페이지 왕복 전환 시 즉시 표출 및 중복 호출 방지
 export const DEFAULT_STALE_MAX_MS = 20 * 60000; // 20분: 초과 시 폐기, 5~20분 사이는 먼저 표출 후 즉시 SWR
@@ -51,7 +62,8 @@ export function readSharedRoadObs({
     const age = nowMs - Number(parsed.savedAt || 0);
     if (!Number.isFinite(age) || age < -30000 || age > maxAgeMs) return null;
     const tm1 = extractRoadObsTm(parsed.stations, parsed.tm1);
-    return { line: String(line), tm1, stations: parsed.stations, savedAt: Number(parsed.savedAt) };
+    const stations = currentRoadRows(parsed.stations, tm1, nowMs);
+    return stations.length ? { line: String(line), tm1, stations, savedAt: Number(parsed.savedAt) } : null;
   } catch {
     return null;
   }
@@ -79,8 +91,10 @@ export function writeSharedRoadObs({
     line: String(line),
     tm1: incomingTm || existing?.tm1 || '',
     savedAt: nowMs,
-    stations
+    stations: currentRoadRows(mergeRoadReadings(existing, { tm1: incomingTm, stations }, nowMs).stations, incomingTm, nowMs)
   };
+  // A fresh all-missing batch must invalidate earlier readings too.
+  if (!record.stations.length && !incomingTm) return existing || { ...record, tm1: '' };
   if (storage) {
     try {
       storage.setItem(SHARED_ROAD_OBS_KEY, JSON.stringify(record));

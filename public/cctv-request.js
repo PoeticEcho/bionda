@@ -22,3 +22,28 @@ export async function fetchCctvDirectory(url, { signal, onRetry, cache } = {}) {
   }
   return response;
 }
+
+// Some streams stop advancing without a media error. A user pause, a finished
+// clip or a background tab must never trigger another directory request.
+export function watchCameraProgress(video, onStall) {
+  let position = video.currentTime;
+  let since = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    if (document.hidden || video.paused || video.ended || video.seeking || video.currentTime !== position) {
+      position = video.currentTime;
+      since = now;
+    } else if (now - since >= 15000) {
+      since = now;
+      onStall();
+    }
+  }, 3000);
+  const reset = () => { since = performance.now(); };
+  document.addEventListener('visibilitychange', reset);
+  video.addEventListener('play', reset);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', reset);
+    video.removeEventListener('play', reset);
+  };
+}

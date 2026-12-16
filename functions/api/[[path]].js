@@ -43,8 +43,9 @@ export async function onRequest(context) {
   if (method === 'GET' && url.pathname === '/api/cctv') {
     return servePagesCctv(context);
   }
-  if (context.env?.API_WORKER && typeof context.env.API_WORKER.fetch === 'function') {
-    const service = context.env.API_WORKER;
+  const hasBinding = typeof context.env?.API_WORKER?.fetch === 'function';
+  if (hasBinding || ['/api/overview-bundle', '/api/forecast', '/api/short-term-12'].includes(url.pathname)) {
+    const service = hasBinding ? context.env.API_WORKER : { fetch: req => worker.fetch(req, context.env, context) };
     if ((method === 'GET' || method === 'HEAD') && url.pathname === '/api/short-term-12' && url.searchParams.get('view') === 'aws') {
       return service.fetch(context.request);
     }
@@ -55,7 +56,7 @@ export async function onRequest(context) {
         const params = new URL(request.url).searchParams;
         const explicitRefresh = ['force', 'hard', 'refresh', 'refreshShort', 'refreshUltra'].some(key => params.get(key) === '1');
         let bound;
-        if (comparison && !explicitRefresh) {
+        if (!explicitRefresh) {
           bound = await service.fetch(request).catch(() => null);
           if (bound?.ok) return completeBoundHourlyResponse(bound, request, service);
           if (!getServiceKey(context.env) && bound) return bound;
@@ -67,14 +68,20 @@ export async function onRequest(context) {
         return completeBoundHourlyResponse(bound ?? await service.fetch(request), request, service);
       }
       if (comparison) return servePagesShortTerm12(context, loadComparison);
-      if (getServiceKey(context.env) && (!bundle || context.env.KMA_ROAD_KEY)) {
-        const local = await worker.fetch(context.request, context.env, context);
-        if (local.ok) return local;
+      let upstream;
+      if (hasBinding && getServiceKey(context.env) && (!bundle || context.env.KMA_ROAD_KEY)) {
+        upstream = await worker.fetch(context.request, context.env, context);
       }
-      const upstream = await service.fetch(context.request);
+      if (!upstream?.ok) upstream = await service.fetch(context.request);
       return alignBoundForecast(upstream, bundle, () => {
         const target = new URL('/api/short-term-12?roster=13', url);
-        return loadComparison(new Request(target, { headers: context.request.headers }));
+        const request = new Request(target, { headers: context.request.headers });
+        const load = servePagesShortTerm12({ ...context, request, waitUntil: context.waitUntil?.bind(context) }, loadComparison);
+        // Do not hold up warnings or observations while the comparison cache is cold.
+        context.waitUntil?.(load.catch(() => {}));
+        let timer;
+        const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 2000); });
+        return Promise.race([load, timeout]).finally(() => clearTimeout(timer));
       });
     }
     return service.fetch(context.request);
