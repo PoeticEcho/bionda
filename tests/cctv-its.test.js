@@ -257,9 +257,19 @@ test('CCTV 핫픽스: 18초 상류 타임아웃, Worker 30분 STALE 백업, UPST
     assert.equal(r1.status, 200);
     assert.equal(r1.headers.get('X-Cache'), 'MISS');
 
-    // 16분 경과 + 상류 타임아웃 -> 30분 내 STALE 복구
-    now += 16 * 60 * 1000;
+    now += 13 * 60 * 1000;
     failUpstream = true;
+    const renewals = [];
+    const ctx = { waitUntil: promise => renewals.push(promise) };
+    for (let i = 0; i < 2; i++) {
+      const hit = await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'), env, ctx);
+      assert.equal(hit.headers.get('X-Cache'), 'HIT');
+      assert.equal(hit.headers.get('Cache-Control'), 'public, max-age=120');
+    }
+    assert.equal(renewals.length, 1);
+    await Promise.all(renewals);
+    // 실패한 사전 갱신이 15분/30분 기한을 연장하지 않는다.
+    now += 3 * 60 * 1000;
     const r2 = await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'), env);
     assert.equal(r2.status, 200);
     assert.equal(r2.headers.get('X-Cache'), 'STALE');
@@ -290,4 +300,33 @@ test('CCTV 핫픽스: 18초 상류 타임아웃, Worker 30분 STALE 백업, UPST
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('CCTV 재생 정지 감시는 사용자 일시정지·백그라운드·종료를 제외한다', async t => {
+  const { watchCameraProgress } = await import('../public/cctv-request.js');
+  let now = 0, tick, stopped = false, calls = 0;
+  const doc = globalThis.document;
+  globalThis.document = new EventTarget();
+  t.after(() => { if (doc) globalThis.document = doc; else delete globalThis.document; });
+  t.mock.method(globalThis, 'setInterval', fn => { tick = fn; return 42; });
+  t.mock.method(globalThis, 'clearInterval', id => { stopped = id === 42; });
+  t.mock.method(performance, 'now', () => now);
+  const video = Object.assign(new EventTarget(), { currentTime: 1.25, paused: true });
+  const cleanup = watchCameraProgress(video, () => calls++);
+  now = 20000; tick();
+  video.paused = false;
+  document.hidden = true;
+  now = 40000; tick();
+  document.hidden = false;
+  video.currentTime++;
+  now = 50000; tick();
+  now = 64999; tick();
+  assert.equal(calls, 0);
+  now++; tick();
+  assert.equal(calls, 1);
+  video.ended = true;
+  now += 30000; tick();
+  assert.equal(calls, 1);
+  cleanup();
+  assert.equal(stopped, true);
 });

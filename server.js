@@ -386,6 +386,7 @@ async function fetchShortTerm12(optionsOrForce = false) {
 }
 
 async function fetchRoadStations(line = ROAD_LINE_CODE, bypassCache = false) {
+  const { mergeRoadReadings } = await import('./public/rwis-scope.js');
   const key = getRoadKey();
   if (!key) throw new Error('KMA_ROAD_KEY 또는 KMA_SERVICE_KEY 미설정');
   const cacheKey = `road-obs|${line}`;
@@ -418,16 +419,18 @@ async function fetchRoadStations(line = ROAD_LINE_CODE, bypassCache = false) {
           lastStations = parsed;
           lastTm1 = tm1;
           if (parsed.some(s => s.temp !== null || s.roadTemp !== null)) {
-            const result = { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed };
+            const result = mergeRoadReadings(getCached(staleKey), { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed });
+            if (result.stale) return result;
             setCached(cacheKey, result, 45000);
-            setCached(staleKey, result, 20 * 60000);
+            setCached(staleKey, result, 15 * 60000);
             return result;
           }
         }
       } catch {}
     }
     if (lastStations.length) {
-      const result = { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations };
+      const result = mergeRoadReadings(getCached(staleKey), { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations });
+      if (result.stale) return result;
       setCached(cacheKey, result, 30000);
       return result;
     }
@@ -604,17 +607,21 @@ async function buildDataHealthPayload({ force = false } = {}) {
     ]).finally(() => { if (t) clearTimeout(t); });
   };
   const [roadObsRes, roadRiskRes, short12Res, wrnRes, awsRes] = await Promise.allSettled([
-    getRoadKey() ? withDeadline(fetchRoadStations(ROAD_LINE_CODE, force), 6500, '도로관측 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
+    getRoadKey() ? withDeadline(fetchRoadStations(ROAD_LINE_CODE, force), 11000, '도로관측 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getRoadKey() ? withDeadline(fetchRoadRisk('012', force), 7500, '012선 위험정보 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getServiceKey() ? withDeadline(fetchShortTerm12({ force, refreshShort: false, refreshUltra: force }), 11500, '13개소 단기예보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey() ? withDeadline(fetchWrnNowList(force), 11000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey() ? withInFlight(`aws-observations|${force}`, () => fetchAwsRegions(getServiceKey(), { getCached, setCached, force })) : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
 
-  const { summarizeRoadObservations } = await import('./public/rwis-scope.js');
-  const roadObsPipe = roadObsRes.status === 'fulfilled'
-    ? summarizeRoadObservations(roadObsRes.value, nowMs)
-    : { status: 'critical', error: errMessage(roadObsRes.reason || '도로관측 미수신') };
+  const { summarizeRoadObservations, summarizeRoadFetchFailure, summarizeServiceHealth } = await import('./public/rwis-scope.js');
+  let roadObsPipe;
+  if (roadObsRes.status === 'fulfilled') {
+    roadObsPipe = summarizeRoadObservations(roadObsRes.value, nowMs);
+  } else {
+    let previous = getCached(`road-obs-last-good|${ROAD_LINE_CODE}`);
+    roadObsPipe = summarizeRoadFetchFailure(previous, errMessage(roadObsRes.reason || '도로관측 미수신'));
+  }
 
   const rr = roadRiskRes.status === 'fulfilled' ? roadRiskRes.value : null;
   const br = rr?.branchSummary || {};
@@ -658,12 +665,12 @@ async function buildDataHealthPayload({ force = false } = {}) {
     : { status: 'degraded', error: errMessage(wrnRes.reason || '특보 지연') };
 
   const aws = summarizeAwsHealth(awsRes);
-  const statuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, short13Pipe.status, warningsPipe.status];
+  const currentPipelines = { aws, roadObs: roadObsPipe, roadRisk012: roadRiskPipe, shortTerm13: short13Pipe, warnings: warningsPipe };
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
     checkedKst: isoKst(kst(nowMs)),
-    overallStatus: statuses.includes('critical') ? 'critical' : statuses.includes('degraded') ? 'degraded' : 'healthy',
+    ...summarizeServiceHealth(currentPipelines),
     runtime: {
       platform: 'node',
       forecastConfigured: Boolean(getServiceKey()),

@@ -562,3 +562,32 @@ test('전국 지도 관측은 관측소명과 노면·기온·습도를 보존�
     ]);
   });
 });
+
+test('전국 RWIS는 재시도 후 직전 자료를 지연으로만 반환하고 기한 초과 시 502를 유지한다', async t => {
+  const worker = await loadWorker();
+  let now = Date.parse('2026-12-16T11:50:00+09:00');
+  t.mock.method(Date, 'now', () => now);
+  const read = () => worker.fetch(new Request('https://bionda.pages.dev/api/rwis/nationwide'), {});
+  let queries = 0;
+  await withFetch(async input => {
+    if (String(input).includes('getNrmRoadRiskTimeSet')) {
+      return Response.json({ body: { items: [{ nrmMaxTm: queries ? '202612161145' : '202612161140' }] } });
+    }
+    queries++;
+    if (queries > 1) return Response.json({ header: {resultCode: '03'}, body: {items: []} });
+    return Response.json({header: {resultCode: '00'}, body: {items: [{LINK_ID:'2160016200', FSM:2}]}});
+  }, async () => {
+    const first = await (await read()).json();
+    assert.equal(first.ok, true);
+    now += 61000;
+    const res = await read();
+    assert.equal(queries, 3);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const fallback = await res.json();
+    assert.equal(fallback.tmKst, first.tmKst);
+    assert.equal(fallback.stale, true);
+    assert.deepEqual(fallback.levels, first.levels);
+    now += 35 * 60000;
+    assert.equal((await read()).status, 502);
+  });
+});

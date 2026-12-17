@@ -4468,29 +4468,46 @@ async function readNationwideRisk(env) {
   const cached = await cacheRead(nationwideKey);
   if (cached) return cached;
   nationwidePending ??= (async () => {
-    const tm = await fetchRiskTm(env, 'FR');
-    const tmKst = `${tm.slice(0, 4)}-${tm.slice(4, 6)}-${tm.slice(6, 8)}T${tm.slice(8, 10)}:${tm.slice(10, 12)}:00+09:00`;
     const previous = await cacheRead(`${nationwideKey}:last`);
-    if (previous && previous.tmKst > tmKst) throw httpError('RWIS_SLOT_REGRESSED', '전국 RWIS 기준시각 지연');
-    let data = previous;
-    if (previous?.tmKst !== tmKst) {
-      const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', null, 12000);
-      if (!table.complete || table.empty || (table.code && !/^0+$/.test(table.code))) {
-        throw httpError('RWIS_SLOT_UNAVAILABLE', '전국 RWIS 위험등급 표 미수신');
+    const deadline = Date.now() + 14000;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const tm = await fetchRiskTm(env, 'FR', Math.min(4500, deadline - Date.now()));
+        const tmKst = `${tm.slice(0, 4)}-${tm.slice(4, 6)}-${tm.slice(6, 8)}T${tm.slice(8, 10)}:${tm.slice(10, 12)}:00+09:00`;
+        if (previous && previous.tmKst > tmKst) throw httpError('RWIS_SLOT_REGRESSED', '전국 RWIS 기준시각 지연');
+        let data = previous;
+        if (previous?.tmKst !== tmKst) {
+          const budget = deadline - Date.now();
+          if (budget < 500) throw httpError('RWIS_SLOT_UNAVAILABLE', '전국 RWIS 조회 지연');
+          const table = await fetchRiskTableSlot(env, 'FR', tm, 'FSM', null, Math.min(12000, budget));
+          if (!table.complete || table.empty || !table.levels.size || (table.code && !/^0+$/.test(table.code))) {
+            throw httpError('RWIS_SLOT_UNAVAILABLE', '전국 RWIS 위험등급 표 미수신');
+          }
+          data = { ok: true, tmKst, levels: Object.fromEntries(table.levels) };
+          await cacheWrite(`${nationwideKey}:last`, data, 3600);
+        }
+        await cacheWrite(nationwideKey, data, 60);
+        return data;
+      } catch (error) {
+        if (!attempt && !error.retryAt && Date.now() + 3000 < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 750));
+          if (Date.now() + 1000 < deadline) continue;
+        }
+        const age = Date.now() - Date.parse(previous?.tmKst);
+        if (!previous?.ok || !(age >= 0 && age <= 45 * 60000)) throw error;
+        // Do not extend the last-good TTL or announce a cached risk as new.
+        return { ...previous, stale: true, servedFromLastGood: true, sourceError: error.code || 'UPSTREAM_ERROR' };
       }
-      data = { ok: true, tmKst, levels: Object.fromEntries(table.levels) };
-      await cacheWrite(`${nationwideKey}:last`, data, 3600);
     }
-    await cacheWrite(nationwideKey, data, 60);
-    return data;
   })().finally(() => { nationwidePending = null; });
   return nationwidePending;
 }
 
 async function handleNationwideRisk(env) {
   try {
-    return jsonResponse(await readNationwideRisk(env), 200, {
-      'Cache-Control': 'public, max-age=30, s-maxage=60',
+    const result = await readNationwideRisk(env);
+    return jsonResponse(result, 200, {
+      'Cache-Control': result.stale ? 'no-store' : 'public, max-age=30, s-maxage=60',
     });
   } catch (err) {
     return jsonResponse(errorPayload(err, 'rwis'), 502, { 'Cache-Control': 'no-store' });
@@ -4629,6 +4646,33 @@ function matchWatchedWarningZone(warning) {
   ) || null;
 }
 
+// Keep actual station timestamps, including tm=0 (sensor unavailable).
+function mergeRoadReadings(previous, next, now = Date.now()) {
+  if (!next?.stations) return next;
+  const at = (row, batch) => String(row.tm ?? row.tm1 ?? batch.tm1 ?? '');
+  const before = new Map((previous?.stations || []).map(row => [String(row.stnId), row]));
+  const fresh = stamp => {
+    if (!/^\d{12}$/.test(stamp)) return false;
+    const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
+    return age >= -60000 && age <= 900000;
+  };
+  const stations = next.stations.map(row => {
+    const old = before.get(String(row.stnId));
+    if (!old || row.stnId == null || !fresh(at(old, previous))) return row;
+    const stamp = at(row, next);
+    if (stamp === '0') return row;
+    if (at(old, previous) > stamp) return { ...old, tm: at(old, previous), held: true };
+    if (stamp !== at(old, previous)) return row;
+    const merged = { ...row };
+    for (const key of ['roadTemp', 'temp', 'humidity', 'visibility', 'surfaceCode', 'surfaceState']) {
+      if (merged[key] == null && old[key] != null) merged[key] = old[key];
+    }
+    return merged;
+  });
+  if (previous?.tm1 > next.tm1 && fresh(previous.tm1)) return { ...previous, stale: true };
+  return { ...next, stations };
+}
+
 // Station coverage is independent of the age of the route feed. A bridge
 // without TA still counts when TR1 is valid, but TA alone cannot replace TR1.
 function summarizeRoadObservations(ro, nowMs = Date.now()) {
@@ -4652,7 +4696,23 @@ function summarizeRoadObservations(ro, nowMs = Date.now()) {
     status: missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
     tm1, ageMinutes, stale, totalStations: list.length,
     branchStationsExpected: ids.length, branchStationsActive: ids.length - missing.length,
-    missingRoadStationIds: missing, delayed
+    missingRoadStationIds: missing, delayed,
+    reasonCodes: [
+      ...(delayed ? ['ROAD_OBS_DELAYED'] : []),
+      ...(missing.includes('14208') ? ['KMA_14208_MISSING'] : []),
+      ...(missing.some(id => id !== '14208') ? ['ROAD_STATION_MISSING'] : [])
+    ]
+  };
+}
+
+function summarizeRoadFetchFailure(previous, error, now = Date.now()) {
+  const report = summarizeRoadObservations({ ...previous, stale: true }, now);
+  const stamp = String(report.tm1 || '');
+  const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
+  const usable = Boolean(report.branchStationsActive && age >= 0 && age <= 15 * 60000);
+  return {
+    ...(usable ? report : { status: 'critical' }), servedFromLastGood: usable, error,
+    reasonCodes: ['ROAD_OBS_FETCH_FAILED', ...(usable ? report.reasonCodes : [])]
   };
 }
 
@@ -4705,11 +4765,21 @@ function summarizeAlertCollector(report, nowMs = Date.now()) {
   const lateSource = Object.values(sources).some(head => head.status === 'failed'
     || (head.stale && (!Number.isFinite(head.lastCompleteSlot) || head.expectedSlot - head.lastCompleteSlot > 5 * 60000)));
   const notices = report.warningNotices;
-  const currentIssue = overdue(report.scheduler) || lateSource || notices?.status !== 'complete'
-    || overdue(notices.lastReceivedAt);
-  const warningBacklogOnly = !currentIssue && report.warningHealth?.delayed === false && report.warningHealth.unresolved > 0;
-  const status = currentIssue || report.warningHealth?.status !== 'healthy' ? 'degraded' : 'healthy';
-  return { status, warningBacklogOnly, scheduler: report.scheduler, warningHealth: report.warningHealth,
+  const health = report.warningHealth;
+  const age = Number.isFinite(health?.lastCompleteAt) ? nowMs - health.lastCompleteAt : null;
+  const reasonCodes = [];
+  if (overdue(report.scheduler)) reasonCodes.push('SCHEDULER_OVERDUE');
+  if (lateSource) reasonCodes.push('SOURCE_DELAYED');
+  if (notices?.status !== 'complete' || overdue(notices?.lastReceivedAt)) reasonCodes.push('NOTICE_DELAYED');
+  if (age > 600000) reasonCodes.push('WARNING_OVERDUE');
+  else if (!health || health.delayed) reasonCodes.push('WARNING_UNCONFIRMED');
+  const critical = reasonCodes.includes('WARNING_OVERDUE') || reasonCodes.includes('SCHEDULER_OVERDUE');
+  const status = critical ? 'critical' : reasonCodes.length ? 'degraded' : 'healthy';
+  const backlogStatus = health?.unresolved > 0 ? 'degraded' : health ? 'healthy' : 'unknown';
+  const warningBacklogOnly = status === 'healthy' && backlogStatus === 'degraded';
+  return { status, currentStatus: status, backlogStatus, reasonCodes, warningAgeMs: age,
+    impact: critical ? '현재 경보 확인 불가' : reasonCodes.length ? '일부 경보 확인 지연' : '현재 수신 영향 없음',
+    warningBacklogOnly, scheduler: report.scheduler, warningHealth: health,
     ...(report.warningRecovery ? { warningRecovery: report.warningRecovery } : {}), warningNotices: notices, sources };
 }
 
@@ -4771,6 +4841,23 @@ function branchNoticeText(notices, now) {
     : '기상청 ' + time(n.announcedAt) + ' 발표 · ' + time(n.effectiveAt) + ' ' + warningNoticeTimeLabel(n) + schedule;
   return { title: icon + ' 고령지사 ' + label + schedule + ' · ' + (regions.length === 1 ? regions[0] : regions.length + '곳'),
     body: regions.join(' · ') + change + '\n' + clock };
+}
+
+
+function summarizeServiceHealth(pipelines) {
+  const entries = Object.entries(pipelines);
+  const currentStatus = ['critical', 'degraded'].find(status => entries.some(([, item]) => item.status === status)) || 'healthy';
+  const reasonCodes = entries.flatMap(([name, item]) => item.status === 'healthy' ? []
+    : item.reasonCodes?.length ? item.reasonCodes : [name + '_' + item.status]);
+  const backlogStatus = pipelines.alertCollector?.backlogStatus || 'unknown';
+  return {
+    overallStatus: currentStatus, currentStatus, backlogStatus, reasonCodes,
+    // A station gap alone says nothing about scheduler or transport health.
+    collectionStatus: pipelines.alertCollector?.currentStatus ?? 'unknown',
+    roadCoverageStatus: pipelines.roadObs?.status ?? 'unknown',
+    impact: currentStatus === 'critical' ? '핵심 자료 확인 필요'
+      : currentStatus === 'degraded' ? '일부 자료 지연 또는 결측' : '현재 수신 영향 없음'
+  };
 }
 
 const pushEncoder = new TextEncoder();
@@ -5794,6 +5881,10 @@ function alertDashboard(heads, now) {
     const grace = 60 * 1000;
     const due = slot + SCHEDULE[source].delay * MINUTE;
     const failed = head.lastAttemptedSlot === slot && head.status === 'failed';
+    const awaitingPublication = (source === 'fsm' || source === 'vir') &&
+      head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
+      head.lastCompleteSlot === slot - SCHEDULE[source].interval * MINUTE &&
+      now < due + SCHEDULE[source].regularAttempts * MINUTE;
     const stale = source === 'warnings' ? warningIsDelayed(head, slot, now)
       : failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
     return [source, {
@@ -5801,6 +5892,7 @@ function alertDashboard(heads, now) {
       lastCompleteAt: head.lastCompleteAt ?? null,
       lastReceivedSlot: head.lastReceivedSlot ?? null,
       expectedSlot: slot,
+      awaitingPublication,
       status: head.status || 'pending',
       stale
     }];
@@ -5812,7 +5904,10 @@ function alertDashboard(heads, now) {
     const { delay, interval } = SCHEDULE[source];
     const maxAge = Math.max(source === 'vir' ? 30 : 12, delay + interval) * MINUTE;
     const current = row.slot === head.lastReceivedSlot && now - row.slot <= maxAge;
-    return current || row.level >= 2 ? { ...row, current } : null;
+    // Explicitly distinguish one pending edition from a failed/partial feed.
+    // Retain the previous complete directions for display, never as a new alert.
+    const waiting = summaries[source].awaitingPublication && row.slot === head.lastCompleteSlot && row.complete;
+    return current || waiting || row.level >= 2 ? { ...row, current } : null;
   };
   const describeZone = (source, zone, east, south, fallback = null) => {
     const rows = [east, south, fallback].filter(Boolean);
@@ -5822,7 +5917,7 @@ function alertDashboard(heads, now) {
     const latest = Math.max(...controlling.map(row => row.slot));
     const episode = heads[source].episodes?.[zone];
     const since = episode?.level === level ? episode.since : null;
-    const held = !controlling.some(row => row.current) || summaries[source].stale
+    const held = !controlling.some(row => row.current) || summaries[source].stale || summaries[source].awaitingPublication
       || (source === 'vir' && heads.vir.lastReceivedWasLate === true);
     return {
       E: east?.level ?? fallback?.level ?? null,
@@ -5841,8 +5936,10 @@ function alertDashboard(heads, now) {
     const east = select('fsm', zone, 'E');
     const south = select('fsm', zone, 'S');
     const analysis = select('frg', zone);
-    const frg = east || south ? null : analysis;
-    const state = describeZone(frg ? 'frg' : 'fsm', zone, east, south, frg);
+    const useHigherAnalysis = summaries.fsm.awaitingPublication && analysis?.current && analysis.level >= 2 &&
+      analysis.level > Math.max(east?.level ?? -1, south?.level ?? -1);
+    const frg = useHigherAnalysis || (!east && !south) ? analysis : null;
+    const state = frg ? describeZone('frg', zone, null, null, frg) : describeZone('fsm', zone, east, south);
     if (state.level === null) return [zone, state];
     const controlling = [east, south, frg].filter(row => row?.level === state.level && row.slot === state.slot);
     const receivedAt = Math.max(...controlling.map(row => row.checkedAt));
@@ -6283,19 +6380,45 @@ class AlertCollection {
       return { from: now - NOTICE_WINDOW_MS };
     });
     if (!claim) return;
-    let events;
-    let failure;
-    try {
-      events = await this.sources.officialWarnings(claim.from, now);
-    } catch (error) {
-      failure = error;
+    // Give the live warning list a head start on shared collection ticks.
+    const deadline = (minute + 1) * MINUTE;
+    const ownsMinute = () => this.head(WARNING_NOTICE_SOURCE).attemptMinute === minute;
+    if (this.sources.warnings && minute % 2 === 0 && Date.now() + 13000 < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!ownsMinute()) return;
+    }
+    let events, failure;
+    let quick = false, firstLogged = false;
+    const read = async () => {
+      try {
+        events = await this.sources.officialWarnings(claim.from, now);
+        failure = null;
+      } catch (error) {
+        failure = error;
+      }
+    };
+    await read();
+    const timing = failure?.warningTiming;
+    if ((timing?.timeout || timing?.status >= 500) && timing.status !== 429 &&
+        !failure.retryAt && Date.now() + 13000 < deadline && ownsMinute()) {
+      firstLogged = true;
+      this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
+        status: 'failed', backfill: false, quick: false, timing, from: claim.from, until: now
+      });
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!ownsMinute()) return;
+      // A delayed timer must not consume the next scheduled minute.
+      if (Date.now() + 10000 < deadline) {
+        quick = true;
+        await read();
+      }
     }
     const receivedAt = Date.now();
     this.storage.transactionSync(() => {
       const head = this.head(WARNING_NOTICE_SOURCE);
       if (head.attemptMinute !== minute) return;
-      this.history('notices', minute * MINUTE, receivedAt, 'attempt', {
-        status: failure ? 'failed' : 'complete', backfill: false,
+      if (quick || !firstLogged) this.history('notices', minute * MINUTE, receivedAt, 'attempt', {
+        status: failure ? 'failed' : 'complete', backfill: false, quick, from: claim.from, until: now,
         timing: events?.warningTiming ?? failure?.warningTiming ?? null
       });
       if (failure) {
@@ -6358,7 +6481,7 @@ class AlertCollection {
       if (head.recoveryUntil !== claim.until || head.recoveryAfter !== now + 5 * MINUTE) return;
       head.backfillTiming = (events?.warningTiming ?? failure?.warningTiming) ?? null;
       this.history('notices', claim.from, receivedAt, 'attempt', {
-        status: failure ? 'failed' : 'complete', backfill: true, timing: head.backfillTiming
+        status: failure ? 'failed' : 'complete', backfill: true, from: claim.from, until: claim.until, timing: head.backfillTiming
       });
       if (failure) {
         if (failure.retryAt > receivedAt) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
@@ -6391,6 +6514,7 @@ class AlertCollection {
     const head = this.head(WARNING_NOTICE_SOURCE);
     return {
       status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt ?? null,
+      coveredUntil: head.coveredUntil ?? null,
       lastAttemptAt: head.lastAttemptAt ?? null, retryAt: head.retryAt ?? null, error: head.error ?? null
     };
   }
@@ -7176,6 +7300,10 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
   return withInFlight(bypassCache ? `${cacheKey}|bypass` : cacheKey, async () => {
     const now = Date.now();
     // 1분 단위 KMA 도로기상관측 실시간 동기화 (1분 전부터 순차 탐색해 rwis.kma.go.kr와 1~2분 내 정합성 유지)
+    let prior = getCached(staleKey);
+    if (!prior && globalThis.caches?.default) {
+      try { prior = await (await globalThis.caches.default.match(edgeLastGoodReq))?.json(); } catch {}
+    }
     const offsetsMinutes = [1, 2, 3, 5, 8];
     let lastStations = [];
     let lastTm1 = '';
@@ -7206,10 +7334,11 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
           const hasRoad = parsed.some(s => s.roadTemp !== null);
           const hasAir = parsed.some(s => s.temp !== null);
           if ((hasRoad && (hasAir || off > 1 || parsed.length < 3)) || (!hasRoad && hasAir)) {
-            const result = { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed };
+            const result = mergeRoadReadings(getCached(staleKey) || prior, { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed });
+            if (result.stale) return result;
             // 45초 단기 캐시로 도로기상상황판(index)과 도로살얼음상황판(rwis) 모두 실시간 정합성 보장
             setCached(cacheKey, result, 45000);
-            setCached(staleKey, result, 20 * 60000);
+            setCached(staleKey, result, 15 * 60000);
             const edgeCache = globalThis.caches?.default;
             if (edgeCache) {
               const bodyStr = JSON.stringify(result);
@@ -7230,7 +7359,8 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
       }
     }
     if (lastStations.length) {
-      const result = { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations };
+      const result = mergeRoadReadings(getCached(staleKey) || prior, { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations });
+      if (result.stale) return result;
       setCached(cacheKey, result, 30000);
       return result;
     }
@@ -7595,7 +7725,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       ? withDeadline(
           (!force ? readEdgeCachedJson(`/api/road-obs?line=${encodeURIComponent(roadLine)}`) : Promise.resolve(null))
             .then(hit => hit || fetchRoadStations(env, roadLine, force, ctx)),
-          6500,
+          11000,
           '도로관측 조회 지연'
         )
       : Promise.reject(new Error('ROAD_KEY_MISSING')),
@@ -7637,9 +7767,19 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
   };
 
   // 1) 도로기상관측 (1분 주기)
-  const roadObsPipe = roadObsRes.status === 'fulfilled'
-    ? summarizeRoadObservations(roadObsRes.value, nowMs)
-    : { status: 'critical', error: errMessage(roadObsRes.reason || '도로관측 미수신') };
+  let roadObsPipe;
+  if (roadObsRes.status === 'fulfilled') {
+    roadObsPipe = summarizeRoadObservations(roadObsRes.value, nowMs);
+  } else {
+    let previous = getCached(`road-obs-last-good|${roadLine}`);
+    if (!previous) {
+      try {
+        const key = new Request(`https://bionda-edge-cache.internal/__last_good/road-obs/${encodeURIComponent(roadLine)}`);
+        previous = await (await globalThis.caches?.default?.match(key))?.json();
+      } catch {}
+    }
+    roadObsPipe = summarizeRoadFetchFailure(previous, errMessage(roadObsRes.reason || '도로관측 미수신'));
+  }
 
   // 2) 012선 도로살얼음 위험정보 ZIP (5분 주기)
   let roadRiskPipe;
@@ -7721,19 +7861,13 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
 
   const aws = summarizeAwsHealth(awsRes);
   const alertCollector = collector ? summarizeAlertCollector(collectorRes.value, nowMs) : null;
-  const allStatuses = [aws.status, roadObsPipe.status, roadRiskPipe.status, rwisPipe.status, short13Pipe.status,
-    warningsPipe.status, alertCollector?.status];
-  const overallStatus = allStatuses.includes('critical')
-    ? 'critical'
-    : allStatuses.includes('degraded')
-      ? 'degraded'
-      : 'healthy';
-
+  const pipelines = { aws, roadObs: roadObsPipe, roadRisk012: roadRiskPipe, rwis: rwisPipe,
+    shortTerm13: short13Pipe, warnings: warningsPipe, ...(alertCollector ? { alertCollector } : {}) };
   return {
     ok: true,
     checkedAt: new Date(nowMs).toISOString(),
     checkedKst: isoKst(kst(nowMs)),
-    overallStatus,
+    ...summarizeServiceHealth(pipelines),
     runtime: {
       platform: 'cloudflare-workers',
       forecastConfigured: Boolean(getServiceKey(env)),
@@ -7741,15 +7875,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       radarConfigured: Boolean(getRadarKey(env)),
       cctvConfigured: isCctvConfigured(env)
     },
-    pipelines: {
-      aws,
-      roadObs: roadObsPipe,
-      roadRisk012: roadRiskPipe,
-      rwis: rwisPipe,
-      shortTerm13: short13Pipe,
-      warnings: warningsPipe,
-      ...(alertCollector ? { alertCollector } : {})
-    }
+    pipelines
   };
 }
 
@@ -8181,7 +8307,7 @@ function collectionSources(env) {
     // Keep the public request deadline at 10s. Cron has room for a slower
     // first response, one quick retry and (after live success) one gap.
     warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
-      late ? 15000 : attempt === 1 ? 16000 : 10000),
+      late ? 15000 : attempt === 1 ? 20000 : 10000),
     officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
@@ -8355,35 +8481,53 @@ export default {
       const cctvLastGoodEdgeReq = new Request('https://bionda-edge-cache.internal/__last_good/cctv');
       const edgeCache = globalThis.caches?.default || null;
 
-      if (!refresh) {
-        const memHit = getCached(cctvCacheKey);
-        if (memHit) {
-          return jsonResponse(request, env, 200, { ...memHit, cache: 'HIT' }, {
-            'X-Cache': 'HIT',
-            'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
-          });
-        }
+      const renew = () => withInFlight(cctvCacheKey, async () => {
+        const payload = await buildCctvPayload(env);
+        setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
+        setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
         if (edgeCache) {
-          try {
-            const cached = await edgeCache.match(cctvEdgeReq);
-            if (cached) {
-              const payload = await cached.json();
-              setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
-              setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
-              return jsonResponse(request, env, 200, { ...payload, cache: 'HIT' }, {
-                'X-Cache': 'HIT',
-                'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
-              });
+          const bodyStr = JSON.stringify(payload);
+          putEdgeCache(ctx, cctvEdgeReq, new Response(bodyStr, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
             }
-          } catch {}
+          }));
+          putEdgeCache(ctx, cctvLastGoodEdgeReq, new Response(bodyStr, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': `public, max-age=${CCTV_STALE_MAX_SECONDS}`
+            }
+          }));
+        }
+        return payload;
+      });
+
+      if (!refresh) {
+        let cached = getCached(cctvCacheKey);
+        if (!cached && edgeCache) {
+          try { cached = await (await edgeCache.match(cctvEdgeReq))?.json(); } catch {}
+        }
+        const age = Math.floor((Date.now() - Date.parse(cached?.fetchedAt)) / 1000);
+        const left = CCTV_CACHE_TTL_SECONDS - age;
+        if (cached?.ok && age >= 0 && left > 0) {
+          setCached(cctvCacheKey, cached, left * 1000);
+          setCached(cctvLastGoodKey, cached, (CCTV_STALE_MAX_SECONDS - age) * 1000);
+          if (left <= 120 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
+            setCached('cctv-renew-after', true, 60000);
+            ctx.waitUntil(renew().catch(() => {}));
+          }
+          return jsonResponse(request, env, 200, { ...cached, cache: 'HIT' }, {
+            'X-Cache': 'HIT', 'Cache-Control': `public, max-age=${left}`
+          });
         }
       }
 
       let payload;
       try {
-        payload = refresh
-          ? await buildCctvPayload(env)
-          : await withInFlight(cctvCacheKey, () => buildCctvPayload(env));
+        payload = await renew();
       } catch (err) {
         const code = (err && err.code) || 'UNKNOWN_ERROR';
         const status = code === 'ITS_API_KEY_MISSING' ? 500 : 502;
@@ -8422,26 +8566,6 @@ export default {
         );
       }
 
-      setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
-      setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
-      if (edgeCache) {
-        const bodyStr = JSON.stringify(payload);
-        putEdgeCache(ctx, cctvEdgeReq, new Response(bodyStr, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
-          }
-        }));
-        putEdgeCache(ctx, cctvLastGoodEdgeReq, new Response(bodyStr, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': `public, max-age=${CCTV_STALE_MAX_SECONDS}`
-          }
-        }));
-      }
-
       const mode = refresh ? 'REFRESH' : 'MISS';
       return jsonResponse(request, env, 200, { ...payload, cache: mode }, {
         'X-Cache': mode,
@@ -8462,6 +8586,14 @@ export default {
     const cacheKeyReq = edgeCacheRequest(requestUrl, pathname === '/api/radar');
     if (!bypassEdge) {
       const edgeHit = await matchEdgeCache(request, env, cacheKeyReq);
+      if (edgeHit && pathname === '/api/road-obs' && request.method === 'GET') {
+        const line = requestUrl.searchParams.get('line') || roadLine;
+        const cached = await edgeHit.clone().json().catch(() => null);
+        if (cached?.stations) {
+          const best = mergeRoadReadings(getCached('road-obs-last-good|' + line), cached);
+          return jsonResponse(request, env, 200, best, { 'Cache-Control': 'no-store' });
+        }
+      }
       if (edgeHit && (pathname !== '/api/short-term-12' || request.method === 'HEAD')) return edgeHit;
       if (edgeHit) {
         try {
@@ -8786,10 +8918,11 @@ export default {
     if (pathname === '/api/data-health') {
       try {
         const value = await buildDataHealthPayload(env, request, { force: bypassNow }, ctx);
+        const cacheHealth = !bypassNow && value.pipelines.roadObs.status !== 'critical' && !value.pipelines.roadObs.stale;
         const res = jsonResponse(request, env, 200, value, {
-          'Cache-Control': bypassNow ? 'no-store' : 'public, max-age=30, s-maxage=45'
+          'Cache-Control': cacheHealth ? 'public, max-age=30, s-maxage=45' : 'no-store'
         });
-        if (!bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
+        if (cacheHealth) putEdgeCache(ctx, cacheKeyReq, res);
         return res;
       } catch (e) {
         return jsonResponse(request, env, 502, { error: errMessage(e) });

@@ -5,7 +5,7 @@ import { canReceiveRwisAlert, defaultAlertScope } from './rwis-browser-alerts.js
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
-import { fetchCctvDirectory } from './cctv-request.js';
+import { fetchCctvDirectory, watchCameraProgress } from './cctv-request.js';
 import { cameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
 import {
   readPageCache,
@@ -17,7 +17,7 @@ import {
   extractRoadObsTm,
   readSharedRoadObs,
   writeSharedRoadObs,
-  SHARED_ROAD_OBS_KEY,
+  currentRoadRows, SHARED_ROAD_OBS_KEY,
   DEFAULT_FRESH_MS,
   DEFAULT_DWELL_MS,
   OVERVIEW_REFRESH_MS
@@ -381,7 +381,8 @@ function getRoadObsAgeMs(nowMs = Date.now()) {
 function applyIncomingRoadObs(list, explicitTm = '', { isLive = true } = {}) {
   if (!Array.isArray(list) || !list.length) return false;
   const synced = writeSharedRoadObs({ line: '14', tm1: explicitTm, stations: list });
-  const bestStations = synced?.stations?.length ? synced.stations : list;
+  const bestStations = synced?.stations ?? currentRoadRows(list, explicitTm);
+  if (!bestStations.length && !synced?.tm1) return false;
   const bestTm = synced?.tm1 || extractRoadObsTm(bestStations, explicitTm);
   const curTm = state.roadObsTm || extractRoadObsTm(state.roadStations);
   if (curTm && bestTm && bestTm < curTm) return false;
@@ -1196,8 +1197,9 @@ function renderZoneCards(enriched) {
       : sharedReport ? !enriched.fsmDisplay && (sharedDelayed || sharedReport.zones[z.suffix]?.held)
       : bucket.hasLive && getRwisCore()?.sources?.FR?.status === 'held');
     const fmtDirLv = v => (v === null || v === undefined ? '정보 없음' : LEVEL_NAME[v]);
+    const pending = !bucket.mergedFrom && sharedReport?.sources?.[isVir ? 'vir' : 'fsm']?.awaitingPublication;
     const badgeText = isMissing
-      ? '판정불가'
+      ? pending ? '발표 대기 · 판정불가' : '판정불가'
       : state.dir === 'both'
         ? (bucket.rawE === bucket.rawS
             ? `양방향 ${LEVEL_NAME[lv]}`
@@ -1325,7 +1327,7 @@ function renderZoneCards(enriched) {
       <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}">
         <div class="rzc-top">
           <button type="button" class="rzc-name rzc-open-detail" aria-label="${esc(z.name)} 구간 상세">${esc(z.name.replace('–', ' ↔ '))}</button>
-          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${isVir && bucket.mergedFrom ? '012 FOG ' : ''}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
+          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${bucket.mergedFrom ? (isVir ? '012 FOG ' : '012 FRG ') : isVir ? 'VIR ' : 'FSM '}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
           <div class="rzc-county">${esc(z.county)}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
@@ -2069,7 +2071,11 @@ function renderCctvList() {
 }
 
 /* ───────────────────── HLS 실시간 CCTV 모달 (메인페이지 cctv-player.js 기준) ───────────────────── */
+let unwatchCamera;
+let autoRetried = false;
 function clearModalVideo() {
+  unwatchCamera?.();
+  unwatchCamera = null;
   if (state.hls) {
     try { state.hls.destroy(); } catch {}
     state.hls = null;
@@ -2118,6 +2124,18 @@ function playMainCameraEntry(entry) {
     return;
   }
 
+  const recover = () => {
+    if (state.activeCamera !== entry || $('rwisModalRetry').disabled) return;
+    if (autoRetried) {
+      setModalOverlay(true, '영상 재생 중단', '새로고침으로 다시 연결해 주세요.');
+      return;
+    }
+    autoRetried = true;
+    void refreshActiveModalCctv(true);
+  };
+  const unwatch = watchCameraProgress(video, recover);
+  video.onerror = () => { if (video.error) recover(); };
+  unwatchCamera = () => { unwatch(); video.onerror = null; };
   const isHls = /hls|m3u8/i.test(`${cam.format || ''} ${safeUrl}`) || /ktict\.co\.kr|hscdn\.com/i.test(safeUrl);
   if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
     const hls = new window.Hls();
@@ -2126,9 +2144,7 @@ function playMainCameraEntry(entry) {
       video.play().catch(() => {});
     });
     hls.on(window.Hls.Events.ERROR, (_, data) => {
-      if (data?.fatal) {
-        setModalOverlay(true, '영상 연결에 실패했습니다', '스트림 토큰 만료 또는 일시 지연 — 아래 [↻ 새로고침]을 눌러 주세요.');
-      }
+      if (data?.fatal && state.hls === hls) recover();
     });
     hls.loadSource(safeUrl);
     hls.attachMedia(video);
@@ -2148,14 +2164,15 @@ function renderModalNavigation() {
     getMainCctvEntries(), state.activeCamera, openMainCamera);
 }
 
-function openMainCamera(entry) {
+function openMainCamera(entry, recovering = false) {
+  autoRetried = recovering === true;
   state.activeCamera = entry;
   $('rwisCctvModal').hidden = false;
   playMainCameraEntry(entry);
   renderModalNavigation();
 }
 
-async function refreshActiveModalCctv() {
+async function refreshActiveModalCctv(recovering = false) {
   const active = state.activeCamera;
   if (!active) return;
   const retry = $('rwisModalRetry');
@@ -2171,7 +2188,7 @@ async function refreshActiveModalCctv() {
     if (state.activeCamera !== active) return;
     if (loaded) {
       persistCache();
-      openMainCamera(findActiveCamera(active) || { ...active, camera: { ...active.camera, url: '' } });
+      openMainCamera(findActiveCamera(active) || { ...active, camera: { ...active.camera, url: '' } }, recovering);
     } else {
       setModalOverlay(true, 'CCTV 새로고침 실패', state.cctvError || '영상 주소를 받지 못했습니다.');
     }
@@ -2322,7 +2339,7 @@ function updateStampUI(isError = false) {
   const collected = sharedReport?.sources;
   const display = currentFsmDisplay();
   const sources = [
-    [gapMessages.length ? `노면 실측(결측 ${gapMessages.length}곳)` : '노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations)],
+    [gapMessages.length ? `노면 실측(결측 ${gapMessages.length}곳)` : '노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations), getRoadObsAgeMs() >= 6 * 60000],
     ['살얼음 FSM', display?.slot ?? (collected ? collected.fsm?.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR),
       !display && (collected ? collected.fsm?.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held')],
     ['가시거리 VIR', collected?.vir?.lastReceivedSlot ?? tm?.VR,
@@ -2331,8 +2348,11 @@ function updateStampUI(isError = false) {
       collected?.frg?.stale || state.roadRisk?.stale]
   ];
   if ($('rwisSourceStatus').open) renderRwisSourceStatus(sources);
-  $('rwisFooterSources').textContent = sources.map(([name, time, held]) =>
-    `${name} ${formatKstHm(time) || '—'}${held && time ? ' (직전)' : ''}`).join(' · ');
+  $('rwisFooterSources').textContent = sources.map(([name, time, held], index) => {
+    const waiting = index === 1 ? !display && collected?.fsm?.awaitingPublication
+      : index === 2 && collected?.vir?.awaitingPublication;
+    return `${name} ${formatKstHm(time) || '—'}${waiting ? ' (발표 대기 · 직전)' : held && time ? ' (직전)' : ''}`;
+  }).join(' · ');
 
 
   const pill = $('rwisReloadBtn');
@@ -2389,6 +2409,7 @@ $('rwisSourceStatusBtn').addEventListener('click', () => {
 });
 
 function renderAll() {
+  state.roadStations = currentRoadRows(state.roadStations, state.roadObsTm);
   const enriched = getEnriched();
   renderCorridorMap(enriched);
   renderZoneCards(enriched);

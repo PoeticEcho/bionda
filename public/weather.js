@@ -256,6 +256,17 @@ async function getSingleOpenMeteoForecast(place) {
   throw Error('격자 날씨 자료 조회 지연');
 }
 
+export function dailyPrecipReading(obs, weather, now = Date.now()) {
+  const date = kst(now).slice(0, 10);
+  if (obs?.time?.slice(0, 10) === date && Number.isFinite(obs.dayPrecip)) {
+    return { value: obs.dayPrecip, source: obs._fromSnapshot ? '저장실측' : '실측' };
+  }
+  if (weather?.hasModel && weather.through?.slice(0, 10) === date && Number.isFinite(weather.today?.precip)) {
+    return { value: weather.today.precip, source: '모델' };
+  }
+  return { value: null, source: '수신 대기' };
+}
+
 export async function loadWeather(place, obs = null, { skipKmaNetwork = false } = {}) {
   const [omSettled, kmaSettled] = await Promise.allSettled([
     getSingleOpenMeteoForecast(place),
@@ -363,6 +374,7 @@ export async function loadWeather(place, obs = null, { skipKmaNetwork = false } 
   const ice = iceOutlook(current, history, rows, obs, kmaData?.hours || []);
   return {
     current,
+    hasModel: Boolean(omData),
     history,
     rows,
     through,

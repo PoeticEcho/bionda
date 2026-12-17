@@ -137,6 +137,10 @@ function alertDashboard(heads, now) {
     const grace = 60 * 1000;
     const due = slot + SCHEDULE[source].delay * MINUTE;
     const failed = head.lastAttemptedSlot === slot && head.status === 'failed';
+    const awaitingPublication = (source === 'fsm' || source === 'vir') &&
+      head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
+      head.lastCompleteSlot === slot - SCHEDULE[source].interval * MINUTE &&
+      now < due + SCHEDULE[source].regularAttempts * MINUTE;
     const stale = source === 'warnings' ? warningIsDelayed(head, slot, now)
       : failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
     return [source, {
@@ -144,6 +148,7 @@ function alertDashboard(heads, now) {
       lastCompleteAt: head.lastCompleteAt ?? null,
       lastReceivedSlot: head.lastReceivedSlot ?? null,
       expectedSlot: slot,
+      awaitingPublication,
       status: head.status || 'pending',
       stale
     }];
@@ -155,7 +160,10 @@ function alertDashboard(heads, now) {
     const { delay, interval } = SCHEDULE[source];
     const maxAge = Math.max(source === 'vir' ? 30 : 12, delay + interval) * MINUTE;
     const current = row.slot === head.lastReceivedSlot && now - row.slot <= maxAge;
-    return current || row.level >= 2 ? { ...row, current } : null;
+    // Explicitly distinguish one pending edition from a failed/partial feed.
+    // Retain the previous complete directions for display, never as a new alert.
+    const waiting = summaries[source].awaitingPublication && row.slot === head.lastCompleteSlot && row.complete;
+    return current || waiting || row.level >= 2 ? { ...row, current } : null;
   };
   const describeZone = (source, zone, east, south, fallback = null) => {
     const rows = [east, south, fallback].filter(Boolean);
@@ -165,7 +173,7 @@ function alertDashboard(heads, now) {
     const latest = Math.max(...controlling.map(row => row.slot));
     const episode = heads[source].episodes?.[zone];
     const since = episode?.level === level ? episode.since : null;
-    const held = !controlling.some(row => row.current) || summaries[source].stale
+    const held = !controlling.some(row => row.current) || summaries[source].stale || summaries[source].awaitingPublication
       || (source === 'vir' && heads.vir.lastReceivedWasLate === true);
     return {
       E: east?.level ?? fallback?.level ?? null,
@@ -184,8 +192,10 @@ function alertDashboard(heads, now) {
     const east = select('fsm', zone, 'E');
     const south = select('fsm', zone, 'S');
     const analysis = select('frg', zone);
-    const frg = east || south ? null : analysis;
-    const state = describeZone(frg ? 'frg' : 'fsm', zone, east, south, frg);
+    const useHigherAnalysis = summaries.fsm.awaitingPublication && analysis?.current && analysis.level >= 2 &&
+      analysis.level > Math.max(east?.level ?? -1, south?.level ?? -1);
+    const frg = useHigherAnalysis || (!east && !south) ? analysis : null;
+    const state = frg ? describeZone('frg', zone, null, null, frg) : describeZone('fsm', zone, east, south);
     if (state.level === null) return [zone, state];
     const controlling = [east, south, frg].filter(row => row?.level === state.level && row.slot === state.slot);
     const receivedAt = Math.max(...controlling.map(row => row.checkedAt));
@@ -626,19 +636,45 @@ export class AlertCollection {
       return { from: now - NOTICE_WINDOW_MS };
     });
     if (!claim) return;
-    let events;
-    let failure;
-    try {
-      events = await this.sources.officialWarnings(claim.from, now);
-    } catch (error) {
-      failure = error;
+    // Give the live warning list a head start on shared collection ticks.
+    const deadline = (minute + 1) * MINUTE;
+    const ownsMinute = () => this.head(WARNING_NOTICE_SOURCE).attemptMinute === minute;
+    if (this.sources.warnings && minute % 2 === 0 && Date.now() + 13000 < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!ownsMinute()) return;
+    }
+    let events, failure;
+    let quick = false, firstLogged = false;
+    const read = async () => {
+      try {
+        events = await this.sources.officialWarnings(claim.from, now);
+        failure = null;
+      } catch (error) {
+        failure = error;
+      }
+    };
+    await read();
+    const timing = failure?.warningTiming;
+    if ((timing?.timeout || timing?.status >= 500) && timing.status !== 429 &&
+        !failure.retryAt && Date.now() + 13000 < deadline && ownsMinute()) {
+      firstLogged = true;
+      this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
+        status: 'failed', backfill: false, quick: false, timing, from: claim.from, until: now
+      });
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!ownsMinute()) return;
+      // A delayed timer must not consume the next scheduled minute.
+      if (Date.now() + 10000 < deadline) {
+        quick = true;
+        await read();
+      }
     }
     const receivedAt = Date.now();
     this.storage.transactionSync(() => {
       const head = this.head(WARNING_NOTICE_SOURCE);
       if (head.attemptMinute !== minute) return;
-      this.history('notices', minute * MINUTE, receivedAt, 'attempt', {
-        status: failure ? 'failed' : 'complete', backfill: false,
+      if (quick || !firstLogged) this.history('notices', minute * MINUTE, receivedAt, 'attempt', {
+        status: failure ? 'failed' : 'complete', backfill: false, quick, from: claim.from, until: now,
         timing: events?.warningTiming ?? failure?.warningTiming ?? null
       });
       if (failure) {
@@ -701,7 +737,7 @@ export class AlertCollection {
       if (head.recoveryUntil !== claim.until || head.recoveryAfter !== now + 5 * MINUTE) return;
       head.backfillTiming = (events?.warningTiming ?? failure?.warningTiming) ?? null;
       this.history('notices', claim.from, receivedAt, 'attempt', {
-        status: failure ? 'failed' : 'complete', backfill: true, timing: head.backfillTiming
+        status: failure ? 'failed' : 'complete', backfill: true, from: claim.from, until: claim.until, timing: head.backfillTiming
       });
       if (failure) {
         if (failure.retryAt > receivedAt) head.retryAt = Math.max(head.retryAt || 0, failure.retryAt);
@@ -734,6 +770,7 @@ export class AlertCollection {
     const head = this.head(WARNING_NOTICE_SOURCE);
     return {
       status: head.status || 'pending', lastReceivedAt: head.lastReceivedAt ?? null,
+      coveredUntil: head.coveredUntil ?? null,
       lastAttemptAt: head.lastAttemptAt ?? null, retryAt: head.retryAt ?? null, error: head.error ?? null
     };
   }

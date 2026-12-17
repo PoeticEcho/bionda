@@ -601,6 +601,8 @@ test('13개 읍·면·동 1시간 단기예보(SHORT_TERM_12_REGIONS), 강수·�
   assert.equal(fLate.refreshUltra, true);
 
   assert.equal(isUltraUpdateDue(src0500, Date.parse('2026-11-19T06:34:00+09:00')), false);
+  assert.equal(isUltraUpdateDue({ ...src0500, vsrt10mBase: '2026-11-19T05:40:00+09:00' }, Date.parse('2026-11-19T06:05:00+09:00')), true);
+  assert.equal(isUltraUpdateDue({ ...src0500, vsrt10mBase: '2026-11-19T05:50:00+09:00' }, Date.parse('2026-11-19T06:05:00+09:00')), false);
   assert.equal(isUltraUpdateDue(src0500, Date.parse('2026-11-19T06:36:10+09:00')), true);
   assert.equal(msUntilNextUltraRelease(Date.parse('2026-11-19T06:30:00+09:00'), 36, 15), 375000);
 });
