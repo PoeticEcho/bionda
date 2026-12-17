@@ -1,3 +1,4 @@
+import { rememberForecast } from './forecast-journal.js';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js?v=warning-details';
@@ -2825,6 +2826,7 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
               return;
             }
             state.shortTerm13 = v;
+            void rememberForecast(v);
             // hourly.html과 5분 탭 캐시 양방향 공유 (13개소 완전본 + 단일 세대일 때만)
             if (countCompleteShort13Regions(v) >= 13 && v.regions.some(r => r.id === 'gaya') && !v?.sources?.mixedGeneration) {
               writePageCache(HOURLY_CACHE_KEY, { scope: rwisCacheScope(), data: v });
@@ -2868,6 +2870,7 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
           const retryV = await fetchJsonSafe('/api/short-term-12?roster=13&force=1&refreshUltra=1', 28000, 0);
           if (retryV?.ok && countCompleteShort13Regions(retryV) > countCompleteShort13Regions()) {
             state.shortTerm13 = retryV;
+            void rememberForecast(retryV);
             if (countCompleteShort13Regions(retryV) >= 13 && retryV.regions.some(r => r.id === 'gaya')) {
               writePageCache(HOURLY_CACHE_KEY, { scope: rwisCacheScope(), data: retryV });
             }
