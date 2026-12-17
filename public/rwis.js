@@ -1,3 +1,4 @@
+import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js?v=warning-details';
@@ -30,7 +31,7 @@ import {
 import { mountTvGuard } from './tv-guard.js';
 import { alertChimeRepeatCount, getActiveAlertChimeCount, mountIceAlertModal, startRepeatingAlertChime, stopAlertChime } from './ice-alert-modal.js';
 import {
-  forecastArea, formatAwsSource, freshAwsObservation, renderForecastAwsRain, renderForecastObservation, watchAwsObservations
+  forecastArea, formatAwsSource, freshAwsObservation, renderForecastAwsRain, watchAwsObservations
 } from './forecast-observations.js';
 import {
   RWIS_MASTER,
@@ -189,6 +190,7 @@ function saveRwisUiPrefs() {
 
 const initialUi = readRwisUiPrefs();
 
+let gayaReadings = null;
 const state = {
   metric: 'fsm',          // 'fsm' (살얼음) | 'vir' (가시거리)
   dir: 'both',            // 'both' | 'E' (대구↑) | 'S' (광주↓)
@@ -446,6 +448,12 @@ function getZoneLevel(zone) {
   return bucket.max;
 }
 
+function isHeldZone(zone, enriched) {
+  if (state.metric === 'vir') return holdsVisibility(zone);
+  return sharedReport ? !enriched.fsmDisplay && Boolean(sharedDelayed || sharedReport.zones[zone.suffix]?.held)
+    : zone.fsm.hasLive && getRwisCore()?.sources?.FR?.status === 'held';
+}
+
 function getZoneRawLevel(zone) {
   const bucket = state.metric === 'vir' ? zone.vir : zone.fsm;
   if (!bucket || bucket.missing) return null;
@@ -613,21 +621,16 @@ function renderCorridorMap(enriched) {
   const G = buildSceneTransform(height, calloutGutter);
   const sourceLinks = currentRwisLinks(enriched);
   state.mapRenderLayout = key;
-  const metricLabel = state.metric === 'vir' ? '가시거리(VIR)' : '도로살얼음(FSM)';
-  const dirLabel = state.dir === 'E' ? '대구방향(상행)' : state.dir === 'S' ? '광주방향(하행)' : '양방향';
-
+  const metricLabel = state.metric === 'vir' ? '가시거리' : '살얼음';
+  const dirLabel = state.dir === 'E' ? '대구 방향' : state.dir === 'S' ? '광주 방향' : '양방향 최고등급';
   const counts = [0, 0, 0, 0];
-  let missingZones = 0;
-  let maxLv = 0;
-  for (const z of enriched.zones) {
-    const rawLv = getZoneRawLevel(z);
-    if (rawLv === null) {
-      missingZones++;
-      continue;
-    }
-    counts[rawLv] = (counts[rawLv] || 0) + 1;
-    if (rawLv > maxLv) maxLv = rawLv;
-  }
+  const runs = sectionRuns(enriched.zones.map(zone => {
+    const level = getZoneRawLevel(zone);
+    if (level !== null) counts[level]++;
+    return { name: zone.name, level, held: level !== null && isHeldZone(zone, enriched),
+      fallback: level !== null && Boolean(zone[state.metric].mergedFrom) };
+  }));
+  const missingZones = enriched.zones.length - counts.reduce((sum, n) => sum + n, 0);
 
   const rwisCore = getRwisCore();
   const rwisTmObj = rwisCore?.tm;
@@ -661,13 +664,6 @@ function renderCorridorMap(enriched) {
   const stampHeadline = syncStamp
     ? `갱신 ${syncStamp}${baseBits.length ? ` (${baseBits.join(' · ')})` : ''}`
     : '수신 중';
-  const hasFrg = state.metric === 'fsm' && enriched.zones.some(z => z.fsm.mergedFrom);
-  const usingFog = enriched.zones.some(zone => zone.vir.mergedFrom);
-  const srcName = state.metric === 'vir' ? `기상청 RWIS VIR${usingFog ? ' · 결측 구간 012 FOG 참고' : ''}`
-    : enriched.fsmDisplay?.direct ? '기상청 RWIS FSM'
-    : sharedReport ? '서버 수집 살얼음 경보'
-    : hasFrg ? 'RWIS · 결측 구간 012 분석' : '기상청 RWIS FSM';
-
   const isLight = isRwisLightMode();
   const out = [];
   out.push('<div id="rwisSvgSizer" class="rwis-svg-sizer">');
@@ -704,20 +700,35 @@ function renderCorridorMap(enriched) {
   // Canvas paper
   out.push(`<rect x="0" y="0" width="${G.w}" height="${G.h}" fill="url(#rwPaper)"/>`);
 
-  // Header strip inside SVG (TV crisp + PNG report ready · 상단 실시간 스탬프와 분 단위 완전 일치)
-  const headerDotCol = missingZones === enriched.zones.length ? '#64748b' : LEVEL_COLORS[maxLv];
+  // Summary and count strip for TV and PNG reports.
   out.push(`<rect x="0" y="0" width="${G.w}" height="${G.head}" fill="${isLight ? '#eef5f4' : '#0a1626'}"/>`);
   out.push(`<line x1="0" y1="${G.head}" x2="${G.w}" y2="${G.head}" stroke="${isLight ? '#bfd3cf' : '#1d3552'}" stroke-width="1.5"/>`);
   const stampColor = isLight ? '#35585b' : '#8fb2d4';
-  const routeLabel = `함양IC 95.0 → 옥포JC 176.0km · 8개 구간 · ${dirLabel}`;
-  out.push(`<circle cx="30" cy="${showClock ? 17 : 24}" r="5.5" fill="${headerDotCol}"/>`);
-  out.push(`<text x="46" y="${showClock ? 23 : 30}" fill="${isLight ? '#0b2427' : '#e8f3ff'}" font-size="19.5" font-weight="800" letter-spacing="-0.3">${esc(srcName)} · ${esc(metricLabel)}</text>`);
-  if (showClock) {
-    out.push(`<text x="46" y="41" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(stampHeadline)}</text>`);
-    out.push(`<text x="46" y="58" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(routeLabel)}</text>`);
-  } else {
-    out.push(`<text x="46" y="53" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(stampHeadline)} · ${esc(routeLabel)}</text>`);
-  }
+  const compactSummary = [];
+  const chipWidth = 96;
+  const leftWidth = G.w - 2 * 28 - 4 * (chipWidth + 9) - (showClock ? 190 : 0);
+  const columns = runs.length > 4 ? Math.ceil(runs.length / 2) : runs.length;
+  const cell = Math.min(375, leftWidth / Math.max(1, columns));
+  const twoRows = runs.length > 4;
+  out.push(`<g id="rwisSectionSummary" aria-label="${metricLabel} · ${dirLabel}">`);
+  runs.forEach(({ start, end, level, held, fallback }, index) => {
+    const col = level == null ? '#8293a7' : isLight && level === 0 ? '#0284c7' : LEVEL_COLORS[level];
+    const label = LEVEL_NAME[level] || '미확인';
+    const span = `${start} ↔ ${end}${held ? ' · 직전' : fallback ? ' · 참고' : ''}`;
+    const x = 28 + index % columns * cell;
+    const y = twoRows ? (index < columns ? 18 : 48) : 33;
+    const h = twoRows ? 24 : 32;
+    const tag = level == null ? 64 : 52;
+    const ink = level === 3 || level == null || (isLight && level === 0) ? '#fff' : '#102033';
+    compactSummary.push(`<span><b style="background:${col};color:${ink}">${label}</b> ${esc(span)}</span>`);
+    const size = Math.min(twoRows ? 18 : 22, (cell - tag - 18) /
+      Array.from(span).reduce((n, c) => n + (c === ' ' ? .3 : /[A-Z]/.test(c) ? .66 : 1), 0));
+    out.push(`<g transform="translate(${x} ${y})"><title>${metricLabel} · ${dirLabel} · ${esc(span)} ${label}</title>
+      <rect x="0" y="${-h/2}" width="${tag}" height="${h}" rx="7" fill="${col}"/>
+      <text x="${tag/2}" y="6" font-size="17" font-weight="900" fill="${ink}" text-anchor="middle">${label}</text>
+      <text x="${tag+9}" y="${size*.34}" font-size="${size}" font-weight="800" fill="${isLight ? '#122f39' : '#ebf5ff'}">${esc(span)}</text></g>`);
+  });
+  out.push('</g>');
 
   // Right-side TV level count pills inside SVG header
   const allMissing = missingZones === enriched.zones.length;
@@ -730,16 +741,16 @@ function renderCorridorMap(enriched) {
   let cx = G.w - 28;
   for (let i = chipSpecs.length - 1; i >= 0; i--) {
     const cs = chipSpecs[i];
-    const cw = 124;
+    const cw = chipWidth;
     cx -= cw;
     const col = cs.muted ? '#64748b' : (isLight && cs.lv === 0 ? '#0284c7' : isLight && cs.lv === 1 ? '#ca8a04' : LEVEL_COLORS[cs.lv]);
     const active = cs.count > 0 && !cs.muted;
     const blinkCls = active && cs.lv >= 3 ? ' class="rwis-zone-blink-danger"' : active && cs.lv === 2 ? ' class="rwis-zone-blink-caution"' : '';
     out.push(`<g${blinkCls}>`);
     out.push(`<rect x="${cx}" y="12" width="${cw}" height="42" rx="10" fill="${active ? col : (isLight ? '#ffffff' : '#0f2035')}" fill-opacity="${active ? (isLight ? '0.16' : '0.2') : (isLight ? '0.96' : '0.85')}" stroke="${active ? col : (isLight ? '#c2d5d1' : '#263f5d')}" stroke-width="${active ? '2' : '1.2'}"/>`);
-    out.push(`<circle cx="${cx + 20}" cy="33" r="5" fill="${col}"/>`);
-    out.push(`<text x="${cx + 32}" y="39" fill="${isLight ? '#0f292c' : '#d9e8f8'}" font-size="16" font-weight="800">${cs.label}</text>`);
-    out.push(`<text x="${cx + cw - 14}" y="40" text-anchor="end" fill="${active ? col : (isLight ? '#5d7b7e' : '#7896b6')}" font-size="20" font-weight="900">${cs.count}</text>`);
+    out.push(`<circle cx="${cx + 14}" cy="33" r="5" fill="${col}"/>`);
+    out.push(`<text x="${cx + 25}" y="39" fill="${isLight ? '#0f292c' : '#d9e8f8'}" font-size="16" font-weight="800">${cs.label}</text>`);
+    out.push(`<text x="${cx + cw - 10}" y="40" text-anchor="end" fill="${active ? col : (isLight ? '#5d7b7e' : '#7896b6')}" font-size="20" font-weight="900">${cs.count}</text>`);
     out.push(`</g>`);
     cx -= 9;
   }
@@ -828,7 +839,7 @@ function renderCorridorMap(enriched) {
       const pillH = 38;
       const popVal = Number(curH.chance ?? curH.pop ?? 0);
 
-      short13RenderList.push({ loc, q, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal });
+      short13RenderList.push({ forecastAt: formatKstHm(curH.time), loc, q, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal });
     }
   }
 
@@ -1040,7 +1051,7 @@ function renderCorridorMap(enriched) {
     for (const s13 of short13RenderList) {
       const { loc, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal } = s13;
       out.push(`<g class="short13-hit" data-region="${esc(loc.id)}" style="cursor:pointer">`);
-      out.push(`<title>[${esc(loc.county)} ${esc(loc.name)} 현재 단기예보] ${esc(iconInfo.label)} · 기온 ${tVal}°C · 강수확률 ${popVal}% (클릭 시 우측 6H 단기예보 탭)</title>`);
+      out.push(`<title>[${esc(loc.county)} ${esc(loc.name)} ${esc(s13.forecastAt)} 예보] ${esc(iconInfo.label)} · 기온 ${tVal}°C · 강수확률 ${popVal}% (클릭 시 우측 6H 단기예보 탭)</title>`);
       out.push(`<rect x="${n1(px - pillW / 2)}" y="${n1(py - pillH / 2)}" width="${pillW}" height="${pillH}" rx="${pillH / 2}" fill="url(#rwWeatherPillBg)" stroke="${strokeCol}" stroke-width="1.5" filter="url(#rwShadow)"/>`);
       out.push(`<g transform="translate(${n1(px - pillW / 2 + 10)}, ${n1(py - 13)})">${renderKmaIconSvg(iconInfo, 26)}</g>`);
       out.push(`<text x="${n1(px + pillW / 2 - 12)}" y="${n1(py + 7)}" text-anchor="end" fill="${tempCol}" font-size="20" font-weight="900" letter-spacing="-0.4">${esc(tempTxt)}</text>`);
@@ -1129,13 +1140,13 @@ function renderCorridorMap(enriched) {
     out.push(`<text x="${lx + 38}" y="${footY + 23}" fill="${isLight ? '#0b2427' : '#e2eefb'}" font-size="16" font-weight="800">${li.text}</text>`);
     lx += 146;
   }
-  const scaleLabel = detailedMap && sourceLinks.size ? '기상청 링크 · 이정은 지도 환산' : 'IC–IC 구간 요약';
-  out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="14" font-weight="650">${scaleLabel} · 양방향(위: 대구 / 아래: 광주) · 함양IC 95.0–옥포JC 176.0km</text>`);
+  out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="16" font-weight="750">${esc(stampHeadline)} · ${dirLabel}</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(13개소) · CCTV 62지점</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 48}" text-anchor="end" fill="${isLight ? '#4f7477' : '#6f91b4'}" font-size="13.5" font-weight="600">구간 클릭: 상세 · IC/터널 클릭: 인근 실시간 CCTV 재생</text>`);
 
   out.push('</svg>');
   out.push('</div>');
+  $('rwisCompactSummary').innerHTML = compactSummary.join('');
   stage.innerHTML = out.join('');
   syncMobileBigMapLayout({ centerInitial: false, prevScrollLeft, prevScrollTop });
 
@@ -1193,9 +1204,7 @@ function renderZoneCards(enriched) {
     const rawLv = getZoneRawLevel(z);
     const lv = rawLv ?? 0;
     const isMissing = rawLv === null;
-    const held = !isMissing && (isVir ? holdsVisibility(z)
-      : sharedReport ? !enriched.fsmDisplay && (sharedDelayed || sharedReport.zones[z.suffix]?.held)
-      : bucket.hasLive && getRwisCore()?.sources?.FR?.status === 'held');
+    const held = !isMissing && isHeldZone(z, enriched);
     const fmtDirLv = v => (v === null || v === undefined ? '정보 없음' : LEVEL_NAME[v]);
     const pending = !bucket.mergedFrom && sharedReport?.sources?.[isVir ? 'vir' : 'fsm']?.awaitingPublication;
     const badgeText = isMissing
@@ -1327,7 +1336,7 @@ function renderZoneCards(enriched) {
       <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}">
         <div class="rzc-top">
           <button type="button" class="rzc-name rzc-open-detail" aria-label="${esc(z.name)} 구간 상세">${esc(z.name.replace('–', ' ↔ '))}</button>
-          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${bucket.mergedFrom ? (isVir ? '012 FOG ' : '012 FRG ') : isVir ? 'VIR ' : 'FSM '}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
+          <span class="rzc-badge lv-${lv}"${badgeStyle} title="${esc(zoneSourcesLabel(z))}">● ${esc(badgeText)}${bucket.mergedFrom ? ' · 참고' : ''}${held ? ' · 직전' : ''}</span>
           <div class="rzc-county">${esc(z.county)}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
@@ -1852,8 +1861,8 @@ function renderShort6Tab(enriched) {
   const fmtHm = iso => (iso ? String(iso).slice(11, 16) : '');
 
   let html = '<div class="rwis-s6-head">';
-  html += '<div class="rwis-s6-th rwis-s6-th-name"><span>대상 지역</span><small>서→동 순</small></div>';
-  html += '<div class="rwis-s6-th rwis-s6-th-aws" aria-hidden="true"></div>';
+  html += '<div class="rwis-s6-th rwis-s6-th-name"><span>대상 지역</span><small>출처 · 기온</small></div>';
+  html += '<div class="rwis-s6-th rwis-s6-th-aws"><span>관측시각</span><small>일강수량</small></div>';
   html += '<div class="rwis-s6-th rwis-s6-th-sum">요약 (24h)</div>';
   for (let i = 0; i < headerHours.length; i++) {
     const h = headerHours[i];
@@ -1867,7 +1876,13 @@ function renderShort6Tab(enriched) {
   for (const row of rows) {
     const { region: r, cells6, sum24 } = row;
     const obs = freshAwsObservation(state.awsByRegion.get(r.id), now);
-    const observation = renderForecastObservation(r, obs, { tempClass: 's6-current-temp', includeRain: false });
+    const pair = r.id === 'gaya' ? gayaMinimum(gayaReadings, now) : null;
+    const value = pair?.temp ?? obs?.obsTemp;
+    const label = pair ? '격자 최저' : obs?.obsStnName || 'AWS';
+    const source = pair?.title || formatAwsSource(obs) || '기상청 AWS 최신 기온 미수신';
+    const obsTime = formatKstHm(pair?.time ?? obs?.obsTimeKst).slice(6);
+    const reading = Number.isFinite(value) ? value.toFixed(1) + '°' : '—';
+    const observation = `<span title="${esc(source)}">${esc(label)}</span><span class="forecast-aws-temp s6-current-temp" title="${esc(source)}">현재 ${reading}</span>`;
     const awsRainHtml = renderForecastAwsRain(obs, { rainClass: 's6-current-rain' });
     const wetTxt = sum24.firstWetTime ? `강수 ${fmtHm(sum24.firstWetTime)}` : '무강수';
     const frzTxt = sum24.firstFreezingTime ? `영하 ${fmtHm(sum24.firstFreezingTime)}↓` : '영상';
@@ -1879,7 +1894,7 @@ function renderShort6Tab(enriched) {
 
     html += `<a class="rwis-s6-row" href="./hourly.html" title="${esc(r.county)} ${esc(r.name)} 1시간 상세 시간표 보기">`;
     html += `<div class="s6-name"><span class="s6-cbar" style="background:${forecastArea(r).color}"></span><div class="s6-geo"><div class="s6-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="s6-geo-sub">${observation}</div></div></div>`;
-    html += `<div class="s6-aws"><span class="s6-aws-spacer" aria-hidden="true">&nbsp;</span><span class="s6-aws-slot">${awsRainHtml}</span></div>`;
+    html += `<div class="s6-aws"><span class="s6-obs-time" title="${esc(source)}">${obsTime || "—"}</span><span class="s6-aws-slot">${awsRainHtml}</span></div>`;
     html += `<div class="s6-sum"><div class="s6-sum-line"><span class="${sum24.wetHours > 0 ? 's6-tag-wet' : 's6-tag-dry'}">${esc(wetTxt)}</span><span class="${sum24.freezingHours > 0 ? 's6-tag-frz' : 's6-tag-dry'}">${esc(frzTxt)}</span></div><div class="s6-sum-line"><span class="s6-range-temp">${esc(rangeTxt)}</span>${botRight}</div></div>`;
 
     for (let j = 0; j < headerHours.length; j++) {
@@ -3366,6 +3381,11 @@ $('rwisBurnInBtn')?.addEventListener('click', () => {
   tvGuard?.toggle();
 });
 
+mountIceHud($('rwisIceHud'));
+watchGayaGrids(apiUrl, rows => {
+  gayaReadings = rows;
+  if (state.shortTerm13) renderShort6Tab(getEnriched());
+});
 watchAwsObservations(rows => {
   state.awsByRegion = rows;
   if (state.shortTerm13) renderSidePanel(getEnriched());

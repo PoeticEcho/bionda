@@ -880,12 +880,12 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
   padding: 4px 6px 4px 2px;
   min-width: 0;
 }
-.s6-aws-spacer {
-  font-size: 12.6px;
+.s6-obs-time {
+  font-size: 11px;
   line-height: 1.2;
-  visibility: hidden;
-  pointer-events: none;
-  user-select: none;
+  opacity: .82;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 .s6-aws-slot {
   font-size: 10px;
@@ -1520,7 +1520,7 @@ body.rwis-map-only .rwis-svg-sizer > svg { height: 100%; }
     --s6-aws-w: 58px;
   }
   .s6-geo-main,
-  .s6-aws-spacer { font-size: 12px; }
+  .s6-obs-time { font-size: 12px; }
 }
 
 /* Fit the PC/TV dashboard (>=1321px x >=860px, including normal maximized browser, F11, and TV fullscreen) to a zero-scroll 1-screen viewport while keeping SVG aspect ratio intact and preserving mobile/small-window scroll. */
@@ -1668,7 +1668,7 @@ body.rwis-map-only .rwis-svg-sizer > svg { height: 100%; }
     --s6-aws-w: 60px;
   }
   .s6-geo-main,
-  .s6-aws-spacer { font-size: 13.6px; }
+  .s6-obs-time { font-size: 13.6px; }
   .s6-geo-sub,
   .s6-aws-slot { font-size: 10.8px; }
 }
@@ -2272,4 +2272,56 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
 @media (max-width: 980px) {
   .rwis-page .page-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; }
   .rwis-page .page-tab { padding-inline: 3px; white-space: nowrap; }
+}
+
+/* A clock-bound reminder, independent of immediate escalation alerts. */
+.rwis-ice-hud {
+  position: fixed;
+  z-index: 95;
+  inset: auto 0 max(20px, env(safe-area-inset-bottom));
+  margin-inline: auto;
+  width: fit-content;
+  max-width: min(94vw, 1200px);
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(calc(100% + 40px));
+  transition: transform .48s ease, opacity .32s ease, visibility 0s .48s;
+}
+.rwis-ice-hud.is-visible {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+.rwis-ice-hud #branchIceSummary {
+  padding: .8em 1.35em;
+  border-radius: 14px;
+  border: 1px solid #faaf52;
+  background: #38200bf5;
+  color: #ffe4b6;
+  font-size: clamp(14px, 1.1vw, 22px);
+  font-weight: 800;
+  line-height: 1.5;
+  text-align: center;
+  word-break: keep-all;
+  box-shadow: 0 5px 24px #0004;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rwis-ice-hud { transition: none; }
+}
+
+#rwisCompactSummary { display: none; }
+@media (max-width: 700px) {
+  body:not(.rwis-map-big):not(.rwis-map-only) #rwisSectionSummary { display: none; }
+  body:not(.rwis-map-big):not(.rwis-map-only) #rwisCompactSummary:not(:empty) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+    gap: 6px;
+    padding: 8px;
+    font-size: 12px;
+    font-weight: 750;
+    word-break: keep-all;
+  }
+  #rwisCompactSummary b { display: inline-block; padding: 1px 4px; border-radius: 4px; }
 }

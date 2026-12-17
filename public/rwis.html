@@ -12,7 +12,7 @@
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 13개소 예보) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=tr1-coverage">
+  <link rel="stylesheet" href="./rwis.css?v=road-summary">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -58,7 +58,9 @@
       </div>
     </div>
   </header>
-  <div id="branchIceSummary" hidden role="status" style="padding:8px 14px;background:#482603;color:#ffe1a3;font-weight:700;font-size:14px;line-height:1.45;text-align:center"></div>
+  <aside id="rwisIceHud" class="rwis-ice-hud" aria-label="정시 및 30분 도로살얼음 안내">
+    <div id="branchIceSummary" hidden role="status"></div>
+  </aside>
 
   <main class="rwis-wrap">
     <p id="rwisVisibilityNotice" class="rwis-visibility-notice" role="alert" hidden></p>
@@ -106,7 +108,7 @@
                 </svg><span id="rwisDirectionLabel">양방향</span>
               </button>
               <button type="button" id="toggleRoadTempOverlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 도로기상관측소 기온·노면온도 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌡️</span> <span id="rwisRoadOverlayLabel">노면온도</span></button>
-              <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 13개 단기예보 읍·면·동 현재 날씨·기온 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌤️</span> 13개지역</button>
+              <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 13개 단기예보 읍·면·동 예보 날씨·기온 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌤️</span> 13개지역</button>
               <div class="rwis-seg rwis-map-views" role="group" aria-label="지도 보기">
                 <button type="button" data-map-mode="big" aria-pressed="false">지도 크게</button>
                 <button type="button" data-map-mode="only" aria-pressed="false">지도만</button>
@@ -115,6 +117,7 @@
             </div>
           </div>
 
+          <div id="rwisCompactSummary" aria-label="구간별 등급"></div>
           <div id="rwisMapStage" class="rwis-map-stage" role="region" aria-label="전북·경남·경북·대구 및 함양·거창·합천·고령·달성 광주대구선 노선 지도"></div>
 
           <div id="rwisMapZoomBar" class="rwis-map-zoom-bar" role="toolbar" aria-label="모바일 지도 확대·회전 도구" hidden>
@@ -309,7 +312,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=tr1-coverage"></script>
+  <script type="module" src="./rwis.js?v=road-summary"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>
