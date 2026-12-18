@@ -826,7 +826,8 @@ function renderCorridorMap(enriched) {
       const curH = reg ? pickCurHour(reg.hours) : null;
       if (!curH || curH.temp === null || curH.temp === undefined || curH.temp === '' || !Number.isFinite(Number(curH.temp))) continue;
 
-      const tVal = Math.round(Number(curH.temp));
+      const forecastTemp = Number(curH.temp);
+      const tVal = Math.round(forecastTemp);
       const iconInfo = getKmaIconInfo(curH);
       const q = G.map(mapX(loc.lon), mapY(loc.lat));
       const px = Math.max(54, Math.min(G.w - 54, q.x + (loc.dx || 0)));
@@ -845,7 +846,7 @@ function renderCorridorMap(enriched) {
       const pillH = 38;
       const popVal = Number(curH.chance ?? curH.pop ?? 0);
 
-      short13RenderList.push({ forecastAt: formatKstHm(curH.time), loc, q, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal });
+      short13RenderList.push({ forecastAt: formatKstHm(curH.time), loc, q, px, py, forecastTemp, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal });
     }
   }
 
@@ -1055,9 +1056,10 @@ function renderCorridorMap(enriched) {
   if (short13RenderList.length) {
     out.push('<g class="short13-map-pins">');
     for (const s13 of short13RenderList) {
-      const { loc, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal } = s13;
-      out.push(`<g class="short13-hit" data-region="${esc(loc.id)}" style="cursor:pointer">`);
-      out.push(`<title>[${esc(loc.county)} ${esc(loc.name)} ${esc(s13.forecastAt)} 예보] ${esc(iconInfo.label)} · 기온 ${tVal}°C · 강수확률 ${popVal}% (클릭 시 우측 6H 단기예보 탭)</title>`);
+      const { loc, px, py, forecastTemp, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal } = s13;
+      const detail = esc(`[${loc.county} ${loc.name} ${s13.forecastAt} 예보] ${iconInfo.label} · 기온 ${forecastTemp.toFixed(1)}°C · 강수확률 ${popVal}%`);
+      out.push(`<g class="short13-hit" data-region="${esc(loc.id)}" data-detail="${detail}" style="cursor:pointer">`);
+      out.push(`<title>${detail} (클릭 시 우측 6H 단기예보 탭)</title>`);
       out.push(`<rect x="${n1(px - pillW / 2)}" y="${n1(py - pillH / 2)}" width="${pillW}" height="${pillH}" rx="${pillH / 2}" fill="url(#rwWeatherPillBg)" stroke="${strokeCol}" stroke-width="1.5" filter="url(#rwShadow)"/>`);
       out.push(`<g transform="translate(${n1(px - pillW / 2 + 10)}, ${n1(py - 13)})">${renderKmaIconSvg(iconInfo, 26)}</g>`);
       out.push(`<text x="${n1(px + pillW / 2 - 12)}" y="${n1(py + 7)}" text-anchor="end" fill="${tempCol}" font-size="20" font-weight="900" letter-spacing="-0.4">${esc(tempTxt)}</text>`);
@@ -1188,6 +1190,7 @@ function renderCorridorMap(enriched) {
   });
   stage.querySelectorAll('.short13-hit').forEach(el => {
     el.addEventListener('click', () => {
+      showMapForecast(el.dataset.detail);
       const scrollToForecast = state.mapMode !== 'default' && isCompactMapBigViewport();
       setMapMode('default');
       setSideTab('short6');
@@ -1196,6 +1199,14 @@ function renderCorridorMap(enriched) {
       }
     });
   });
+}
+
+let forecastDetailTimer;
+function showMapForecast(detail) {
+  const box = $('mapForecastDetail');
+  box.textContent = detail;
+  clearTimeout(forecastDetailTimer);
+  forecastDetailTimer = setTimeout(() => { box.textContent = ''; }, 5000);
 }
 
 /* ───────────────────── 8개 구간 통합 카드 렌더 ───────────────────── */

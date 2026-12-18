@@ -2364,3 +2364,23 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   .rwis-zone-card .rzc-spark-svg { height: 18px; }
   .rwis-zone-card .rzc-bottom { font-size: 10px; }
 }
+
+#mapForecastDetail:not(:empty) {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1200;
+  pointer-events: none;
+  width: max-content;
+  max-width: 92vw;
+  box-sizing: border-box;
+  padding: 10px 16px;
+  border: 1px solid #658ca8;
+  border-radius: 12px;
+  background: #102439;
+  color: #fff;
+  font: 600 15px/1.5 system-ui, sans-serif;
+  text-align: center;
+  word-break: keep-all;
+}
