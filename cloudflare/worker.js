@@ -111,8 +111,8 @@ function rewriteRwisRequest(request, url, prefix) {
 const SHARED_CACHE = new Map();
 const INFLIGHT = new Map();
 const REQUESTS = new Map();
-const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v3/last-good/r13';
-const AWS_LAST_GOOD_PATH = '/__worker_aws/last-good/r13';
+const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v3/last-good/r15';
+const AWS_LAST_GOOD_PATH = '/__worker_aws/last-good/r15';
 let workerHourlyRevalidateUntil = 0;
 
 function shortTerm12FreshCacheKey(nowMs = Date.now()) {
@@ -190,9 +190,9 @@ function edgeCacheRequest(urlObj, stripT = false) {
   const u = new URL('https://bionda-edge-cache.internal' + urlObj.pathname + urlObj.search);
   if (u.pathname === '/api/road-obs-history') u.pathname += '-coverage-v2';
   if (stripT) u.searchParams.delete('t');
-  if (u.pathname === '/api/short-term-12' && !u.search) {
-    // The default route and roster=13 serve the same set of regions.
-    u.searchParams.set('roster', '13');
+  if (u.pathname === '/api/short-term-12' && (!u.search || u.searchParams.get('roster') === '13')) {
+    // The default route and roster=15 serve the same set of regions.
+    u.searchParams.set('roster', '15');
   }
   if ((urlObj.pathname === '/api/overview-bundle' || urlObj.pathname === '/api/warnings') && u.searchParams.has('places')) {
     const rawPlaces = u.searchParams.get('places') || '';
@@ -412,7 +412,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
     // 기상청 날씨누리(short-term.do)와 동일한 10분 간격 초단기예보(nph-dfs_vsrt_grd)로 +1h~+6h 정합화
     // - typ02(:30 1회/시간) 대비 최신 10분 슬롯(:40/:50/:00/:10/:20)이 발표된 경우 일반/강제 조회 모두 자동 반영
-    if (!nuriPayload && completeRegions >= 13) {
+    if (!nuriPayload && completeRegions >= 15) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlay(env, payload, now, {
           forceOverlay: Boolean(opts.hard),
@@ -435,7 +435,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
     const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
-    const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
+    const ttlMs = (completeRegions < 15 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
   });
@@ -809,7 +809,7 @@ async function readEdgeCachedJson(pathWithQuery) {
 }
 
 /**
- * 도로관측, 012 위험정보, 13개소 단기예보와 특보의 실시간 요약
+ * 도로관측, 012 위험정보, 15개소 단기예보와 특보의 실시간 요약
  */
 async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
@@ -833,10 +833,10 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
       : Promise.resolve(null),
     getServiceKey(env)
       ? withDeadline(
-          (!force ? readEdgeCachedJson('/api/short-term-12?roster=13') : Promise.resolve(null))
+          (!force ? readEdgeCachedJson('/api/short-term-12?roster=15') : Promise.resolve(null))
             .then(hit => hit || fetchShortTerm12(env, { force, refreshShort: force, refreshUltra: force })),
           11500,
-          '13개소 단기예보 조회 지연'
+          '15개소 단기예보 조회 지연'
         )
       : Promise.resolve(null),
     getServiceKey(env)
@@ -905,7 +905,7 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
     || requestUrl.searchParams.get('refresh') === '1'
     || requestUrl.searchParams.get('hard') === '1';
-  const awsCachePath = '/api/short-term-12?view=aws';
+  const awsCachePath = '/api/short-term-12?view=aws&roster=15';
   const awsCacheReq = new Request(`https://bionda-edge-cache.internal${awsCachePath}${env.AWS_REFRESH ? '&shared=1' : ''}`);
   if (!bypassAwsEdge) {
     const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
@@ -1013,12 +1013,12 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     getServiceKey(env)
       ? withDeadline(
           (!force
-            ? readEdgeCachedJson('/api/short-term-12?roster=13')
+            ? readEdgeCachedJson('/api/short-term-12?roster=15')
             : Promise.resolve(null)
           ).then(hit => getForecastFreshness(hit, nowMs).status === 'fresh' ? hit
             : fetchShortTerm12(env, { force, refreshShort: false, refreshUltra: force })),
           11500,
-          '13개소 단기예보 조회 지연'
+          '15개소 단기예보 조회 지연'
         )
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey(env)
@@ -1086,7 +1086,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     ? summarizeRwisHealth(rwisRes.value, nowMs)
     : { status: 'degraded', error: errMessage(rwisRes.reason || 'RWIS 지연') };
 
-  // 4) 13개소 단기·초단기예보
+  // 4) 15개소 단기·초단기예보
   let short13Pipe;
   if (short12Res.status === 'fulfilled' && short12Res.value?.ok) {
     const s12 = short12Res.value;
@@ -1104,13 +1104,13 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       ultraAgeMinutes: ageMinOf(s12.sources?.ultraBase),
       freshness,
       completeRegions: complete,
-      expectedRegions: 13,
+      expectedRegions: 15,
       mixedGeneration: mixed,
       isFallback: isFb,
       snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
     };
   } else {
-    short13Pipe = { status: 'critical', error: errMessage(short12Res.reason || '13개소 단기예보 미수신') };
+    short13Pipe = { status: 'critical', error: errMessage(short12Res.reason || '15개소 단기예보 미수신') };
   }
 
   // 5) 기상특보
@@ -1992,7 +1992,7 @@ export default {
                 payload: finalValue
               });
               if (!isMixed) {
-                const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
+                const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=15'), false);
                 putEdgeCache(ctx, freshEdgeKey, jsonResponse(request, env, 200, finalValue, {
                   'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
                 }));
@@ -2056,11 +2056,11 @@ export default {
         if (aligned) {
           if (ctx && typeof ctx.waitUntil === 'function' && nowMs >= workerHourlyRevalidateUntil) {
             workerHourlyRevalidateUntil = nowMs + 25000;
-            const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
+            const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=15'), false);
             ctx.waitUntil((async () => {
               try {
                 const { value, maxAge, sMaxAge, completeRegions, isMixed } = await computeAndCacheFreshShort12({ force: false });
-                if (completeRegions >= 13 && !isMixed) {
+                if (completeRegions >= 15 && !isMixed) {
                   putEdgeCache(null, freshEdgeKey, jsonResponse(request, env, 200, value, {
                     'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
                   }));
@@ -2086,9 +2086,9 @@ export default {
           refreshUltra,
           hard: isHard
         });
-        const bypassAllCache = bypassNow || refreshShort || refreshUltra || completeRegions < 13;
+        const bypassAllCache = bypassNow || refreshShort || refreshUltra || completeRegions < 15;
         const freshCacheReq = isRevalidate
-          ? edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false)
+          ? edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=15'), false)
           : cacheKeyReq;
         const res = jsonResponse(request, env, 200, value, {
           'Cache-Control': bypassAllCache ? 'no-store' : `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`,

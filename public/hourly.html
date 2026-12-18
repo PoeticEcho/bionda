@@ -4,21 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0c2c30">
-  <meta name="description" content="고령·합천·거창·함양·달성 13개 읍면동 기상청 1시간 단기예보를 한눈에 비교하고 강수 시작·영하 진입·동시 겹침 시각을 자동 요약하는 상황실 통합 모니터">
+  <meta name="description" content="고령·합천·거창·함양·달성 15개 읍면동 기상청 1시간 단기예보를 한눈에 비교하고 강수 시작·영하 진입·동시 겹침 시각을 자동 요약하는 상황실 통합 모니터">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="1시간 단기예보 (13개 지역) | 날씨봇 × 비온다?">
-  <meta property="og:description" content="고령·합천·거창·함양·달성 13개 읍면동 기상청 단기·초단기예보 비교 및 강수·영하·동시겹침 통합 상황판">
+  <meta property="og:title" content="1시간 단기예보 (15개 지역) | 날씨봇 × 비온다?">
+  <meta property="og:description" content="고령·합천·거창·함양·달성 15개 읍면동 기상청 단기·초단기예보 비교 및 강수·영하·동시겹침 통합 상황판">
   <meta property="og:image" content="https://bionda.pages.dev/og-image.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="1시간 단기예보 (13개 지역) | 날씨봇 × 비온다?">
-  <meta name="twitter:description" content="고령지사 관내·연계 13개 읍면동 기상청 1시간 단기예보 비교 상황판">
+  <meta name="twitter:title" content="1시간 단기예보 (15개 지역) | 날씨봇 × 비온다?">
+  <meta name="twitter:description" content="고령지사 관내·연계 15개 읍면동 기상청 1시간 단기예보 비교 상황판">
   <meta name="twitter:image" content="https://bionda.pages.dev/og-image.jpg">
-  <title>1시간 단기예보 (13개 지역) | 날씨봇 × 비온다?</title>
+  <title>1시간 단기예보 (15개 지역) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./hourly.css?view=route">
+  <link rel="stylesheet" href="./hourly.css?view=route15">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -27,16 +27,16 @@
 <body class="hourly-page dark-mode">
   <header class="top-header">
     <div class="wrap bar">
-      <a class="brandhome" href="./index.html" aria-label="날씨봇 도로기상 상황판 홈" title="고령지사 관할 95~176k (함양IC~옥포JC) 및 인접 5개 시·군 13개 읍면동 1시간 단기예보">
+      <a class="brandhome" href="./index.html" aria-label="날씨봇 도로기상 상황판 홈" title="고령지사 관할 95~176k (함양IC~옥포JC) 및 인접 5개 시·군 15개 읍면동 1시간 단기예보">
         <b class="brand"><img src="./favicon.png" alt="날씨봇" class="brand-favicon"> 날씨봇</b>
-        <span class="tag"><img src="./route12.svg" alt="12" class="route12-badge-sm"> 고령지사 관내 · 연계 13개 읍면동 1시간 단기예보</span>
+        <span class="tag"><img src="./route12.svg" alt="12" class="route12-badge-sm"> 고령지사 관내 · 연계 15개 읍면동 1시간 단기예보</span>
       </a>
       <nav class="page-tabs" aria-label="대시보드 메뉴 전환">
         <a class="page-tab" href="./index.html">
           <span class="pt-ico">🛣️</span><span class="pt-txt">도로기상 상황판</span>
         </a>
         <a class="page-tab is-active" href="./hourly.html" aria-current="page">
-          <span class="pt-ico">🕒</span><span class="pt-txt">1시간 단기예보</span><span class="pt-badge">13개소</span>
+          <span class="pt-ico">🕒</span><span class="pt-txt">1시간 단기예보</span><span class="pt-badge">15개소</span>
         </a>
         <a class="page-tab" href="./rwis.html">
           <span class="pt-ico">❄️</span><span class="pt-txt">도로살얼음상황판</span>
@@ -76,7 +76,7 @@
       <article class="hr-metric">
         <div class="hr-metric-copy">
           <div class="hr-mk">예보 수신</div>
-          <div class="hr-mn"><span id="regionCount">—</span> <small>/ 13곳</small></div>
+          <div class="hr-mn"><span id="regionCount">—</span> <small>/ 15곳</small></div>
         </div>
         <span class="hr-mpill" id="regionCoverage">5개 시·군</span>
       </article>
@@ -138,10 +138,10 @@
     </div>
 
     <!-- Main Matrix Table -->
-    <section class="hr-sheet" aria-label="13개 지역 1시간 단기예보 매트릭스">
+    <section class="hr-sheet" aria-label="15개 지역 1시간 단기예보 매트릭스">
       <div class="hr-scroll">
         <div class="hr-scroller" id="sheet">
-          <div class="hr-loading">13개 지역의 시간별예보를 불러오는 중…</div>
+          <div class="hr-loading">15개 지역의 시간별예보를 불러오는 중…</div>
         </div>
       </div>
     </section>
@@ -214,7 +214,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="./hourly.js?view=route"></script>
+  <script type="module" src="./hourly.js?view=route15"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>

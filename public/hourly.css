@@ -955,7 +955,7 @@ body.dark-mode .hr-link-btn.is-primary {
   .hr-toolbar { margin-bottom: 7px; padding: 5px 11px; }
   .hr-headrow { min-height: 38px; }
   .hr-datarow {
-    height: clamp(41px, calc((100dvh - 344px) / var(--hr-rows, 13)), 62px);
+    height: clamp(41px, calc((100dvh - 344px) / var(--hr-rows, 15)), 62px);
     min-height: 41px;
   }
   .hr-c1 {
@@ -1027,4 +1027,18 @@ body.dark-mode .hr-link-btn.is-primary {
 @media (prefers-reduced-motion: reduce) {
   .hr-metric.is-empty-pulse, .hr-cell[class*="flash-"], .hr-cell[class*="flash-"]::after { animation: none; }
   .hr-cell[class*="flash-"] { box-shadow: inset 0 0 0 2px var(--action-text); }
+}
+
+@media (min-width: 1100px) and (min-height: 768px) and (max-height: 980px) {
+  .hourly-wrap { padding-bottom: 10px; }
+  .hr-datarow {
+    min-height: 32px;
+    height: clamp(32px, calc((100dvh - 298px) / var(--hr-rows, 15)), 44px);
+  }
+  .hr-datarow :is(.hr-cell, .hr-sumcol, .hr-namecol, .hr-awscol) { padding-block: 0; gap: 0; }
+  .hr-c1 .kma-sym { width: 16px; height: 16px; }
+  .hr-datarow :is(.hr-geo-main,.hr-geo-sub,.hr-aws-spacer,.hr-aws-slot) { line-height: 1.05; }
+  .hr-subhead, .hr-metrics, .hr-toolbar { margin-bottom: 4px; }
+  .hr-metric { padding-block: 3px; min-height: 44px; }
+  .hr-bottom { margin-top: 4px; }
 }

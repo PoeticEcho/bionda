@@ -53,3 +53,58 @@ test('하단 안내는 정시와 30분부터 정확히 1분 동안만 표시한�
     assert.deepEqual(hudWindow(start + 60000), { visible: false, delay: 1740000 });
   }
 });
+
+test('실제 연속 위험 5구간과 분리된 주의 구간을 등급순으로 요약하고 결측을 넘지 않는다', async () => {
+  const { iceSummaryLines } = await display;
+  const { RWIS_SECTIONS } = await import('../public/rwis-scope.js');
+  const items = RWIS_SECTIONS.map(({ name, suffix }, i) => ({
+    id: 'zone:' + suffix, label: name.replace('–', ' ↔ '), iceLevel: [0, 2, 0, 3, 3, 3, 3, 3][i]
+  }));
+  const active = items.filter(i => i.iceLevel >= 2).map(i => ({ id: i.id, toLevel: i.iceLevel })).reverse();
+  assert.deepEqual(iceSummaryLines(items, active), ['가조IC↔옥포JC 위험', '함양JC↔거창IC 주의']);
+  items[5].iceLevel = null;
+  const others = active.filter(i => i.id !== items[5].id);
+  assert.deepEqual(iceSummaryLines(items, others), [
+    '가조IC↔고령IC 위험', '동고령IC↔옥포JC 위험', '함양JC↔거창IC 주의', '고령IC↔동고령IC 판정불가'
+  ]);
+  items[5].heldLevel = 3;
+  assert.equal(iceSummaryLines(items, others)[1], '고령IC↔동고령IC 위험 (직전 확인)');
+});
+
+test('홈은 날짜가 없거나 미래, 15분 이상 지난 고정 자료를 실황으로 사용하지 않는다', async () => {
+  const { usableHomeSnapshot } = await import('../public/observations.js');
+  const saved = { generatedAt: time };
+  const at = Date.parse(time);
+  assert.equal(usableHomeSnapshot(saved, at + 899999), saved);
+  assert.equal(usableHomeSnapshot(saved, at + 900000), null);
+  assert.equal(usableHomeSnapshot(saved, at - 1), null);
+  assert.equal(usableHomeSnapshot({}, now), null);
+  assert.equal(usableHomeSnapshot({ generatedAt: '2026-11-19T05:25:00+09:00' }, now), null);
+});
+
+test('FSM 발표 대기 중 상향 FRG는 참고값으로만 표시하고 팝업과 푸시에 사용하지 않는다', async () => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { roadPushObservation } = await import('../cloudflare/road-push-policy.js');
+  const { sharedIceAlertItems } = await import('../public/shared-alerts.js');
+  const { enrichZonesWithBionda } = await import('../public/rwis-data.js');
+  const at = Date.parse(time) + 14 * 60000;
+  const fsm = Date.parse(time);
+  const frg = fsm + 10 * 60000;
+  const row = (slot, level) => ({ slot, level, complete: true, checkedAt: at });
+  const heads = {
+    warnings: { active: {} },
+    fsm: { lastAttemptedSlot: fsm + 300000, lastCompleteSlot: fsm, lastReceivedSlot: fsm,
+      errorCode: 'RWIS_NOT_PUBLISHED', active: { '160:E': row(fsm, 0), '160:S': row(fsm, 0) } },
+    frg: { lastCompleteSlot: frg, lastReceivedSlot: frg, active: { '160': row(frg, 2) } }
+  };
+  const report = AlertCollection.prototype.dashboardHeads.call({ sources: {}, head: name => heads[name] }, at);
+  const zone = report.zones['160'];
+  assert.equal(zone.source, 'FRG');
+  assert.equal(zone.level, 2);
+  assert.equal(zone.notifiable, false);
+  assert.equal(roadPushObservation(zone, '160', at), null);
+  const items = sharedIceAlertItems(enrichZonesWithBionda({ collectedZones: report.zones }).zones, report);
+  assert.equal(items[0].iceLevel, null);
+  assert.equal(items[0].referenceLevel, 2);
+  assert.match((await display).iceSummaryLines(items, [])[0], /자체예측 참고/);
+});

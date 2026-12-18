@@ -56,7 +56,7 @@ test('빈 캐시의 1·2·10·20·100개 Pages/Worker 일반·강제 요청은 A
     const ctx = coordinatorStorage(t);
     let aws = new AwsRefresh(ctx, keyEnv);
     const env = { ...keyEnv, AWS_REFRESH: { getByName(name) {
-      assert.equal(name, 'kma-aws-r13');
+      assert.equal(name, 'kma-aws-r15');
       return { fetch: url => aws.fetch(new Request(url)) };
     } } };
     const request = index => new Request(endpoint + (index % 3 === 0 ? '&hard=1' : index % 3 === 1 ? '' : '&force=1'));
@@ -70,7 +70,7 @@ test('빈 캐시의 1·2·10·20·100개 Pages/Worker 일반·강제 요청은 A
       assert.equal(response.status, 200);
       assert.equal(response.headers.get('Cache-Control'), 'public, max-age=0, s-maxage=90');
       const payload = await response.json();
-      assert.equal(payload.regions.length, 13);
+      assert.equal(payload.regions.length, 15);
       assert.equal(payload.regions.find(row => row.id === 'hamyang').obsTemp, 8.3);
       assert.equal(payload.refreshedAt, new Date(start).toISOString());
     }
@@ -206,7 +206,7 @@ test('HEAD 요청은 AWS GET 캐시를 빈 본문으로 채우지 않고 자정 
   assert.equal(head.headers.get('Cache-Control'), 'public, max-age=0, s-maxage=15');
   assert.equal([...cached.keys()].some(url => url.includes('view=aws')), false);
   const get = await worker.fetch(new Request(endpoint), env);
-  assert.equal((await get.json()).regions.length, 13);
+  assert.equal((await get.json()).regions.length, 15);
   assert.equal(calls, 1);
 });
 

@@ -65,6 +65,21 @@ export function sectionRuns(entries) {
   return runs.sort((a, b) => (b.level ?? -1) - (a.level ?? -1));
 }
 
+// Summarize in route order. Do not collapse across a safe, pending or missing span.
+export function iceSummaryLines(items, activeItems) {
+  const levels = new Map(activeItems.map(item => [item.id, item.toLevel]));
+  const entries = items.map(item => ({
+    name: (item.label || item.id).replace(/\s*↔\s*/, '–'),
+    level: item.referenceLevel ?? item.heldLevel ?? levels.get(item.id) ?? (item.iceLevel == null ? null : 0),
+    held: Boolean(item.heldLevel),
+    fallback: item.alertSource === 'FRG' || item.referenceLevel != null
+  }));
+  return sectionRuns(entries).filter(r => r.level >= 2 || r.level == null).map(r => {
+    const grade = r.level == null ? '판정불가' : r.level === 3 ? '위험' : '주의';
+    return `${r.end ? r.start + '↔' + r.end : r.start} ${grade}${r.held ? ' (직전 확인)' : r.fallback && r.level != null ? ' (자체예측 참고)' : ''}`;
+  });
+}
+
 export function hudWindow(now) {
   const phase = now % 1800000;
   return { visible: phase < 60000, delay: phase < 60000 ? 60000 - phase : 1800000 - phase };

@@ -1,7 +1,7 @@
 import { API_BASE_STORAGE_KEY, apiUrl, getApiBase } from './config.js';
 import { readPageCache, writePageCache } from './page-cache.js';
 
-const AWS_CACHE_KEY = 'weather-watch:cache:rwis-aws:v1';
+const AWS_CACHE_KEY = 'weather-watch:cache:rwis-aws:v2';
 const REFRESH_MS = 5 * 60000;
 const RETRY_MS = 60000;
 const MAX_AGE_MS = 15 * 60000;
@@ -13,9 +13,9 @@ const areas = [
   ['거창', '#d98a36', ['namsang', 'geochang', 'namha']],
   ['가조', '#24b6be', ['gajo']],
   ['해인사', '#9c6ade', ['gaya', 'yaro']],
-  ['고령', '#4c84e8', ['ssangnim', 'daegaya']],
+  ['고령', '#4c84e8', ['ssangnim', 'daegaya', 'gaejin']],
   ['동고령', '#e777a6', ['seongsan']],
-  ['대구', '#c47b50', ['okpo']]
+  ['대구', '#c47b50', ['nongong', 'okpo']]
 ];
 export const SHORT13_ROUTE_ORDER = areas.flatMap(([, , ids]) => ids);
 const areaByRegion = new Map(areas.flatMap(([label, color, ids]) => ids.map(id => [id, { label, color }])));
@@ -96,7 +96,13 @@ async function fetchIfDue(scope) {
     if (response.ok) {
       const payload = await response.json();
       if (payload?.ok && payload.kind === 'aws-observations' && Array.isArray(payload.regions)) {
-        incoming = payload.regions;
+        incoming = [...payload.regions];
+        // The older AWS endpoint already includes these exact station observations.
+        for (const [id, station] of [['gaejin', '812'], ['nongong', '991']]) {
+          if (incoming.some(row => row.id === id)) continue;
+          const obs = incoming.find(row => String(row.obsStnId) === station);
+          if (obs) incoming.push({ ...obs, id });
+        }
         if (!payload.servedFromLastGood && incoming.some(row => freshAwsObservation(row))) nextCheckMs = REFRESH_MS;
       }
     }

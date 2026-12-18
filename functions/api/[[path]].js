@@ -74,7 +74,7 @@ export async function onRequest(context) {
       }
       if (!upstream?.ok) upstream = await service.fetch(context.request);
       return alignBoundForecast(upstream, bundle, () => {
-        const target = new URL('/api/short-term-12?roster=13', url);
+        const target = new URL('/api/short-term-12?roster=15', url);
         const request = new Request(target, { headers: context.request.headers });
         const load = servePagesShortTerm12({ ...context, request, waitUntil: context.waitUntil?.bind(context) }, loadComparison);
         // Do not hold up warnings or observations while the comparison cache is cold.

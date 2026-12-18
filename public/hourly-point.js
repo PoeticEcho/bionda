@@ -1,5 +1,5 @@
 // Older comparison endpoints can still serve any single KMA grid by coordinate.
-export async function loadPointForecast(region, endpoint, fetchPoint, force) {
+async function loadPointForecast(region, endpoint, fetchPoint, force) {
   const url = new URL(endpoint);
   url.searchParams.set('lat', region.lat);
   url.searchParams.set('lon', region.lon);
@@ -13,8 +13,8 @@ export async function loadPointForecast(region, endpoint, fetchPoint, force) {
   return null;
 }
 
-export function insertGayaRow(batch, roster, point, summarize) {
-  const { id, admin, county, name, group, color, routeOrder, lat, lon, grid } = roster.find(r => r.id === 'gaya');
+function pointRow(batch, region, point, summarize) {
+  const { id, admin, county, name, group, color, routeOrder, lat, lon, grid } = region;
   const row = { id, admin, county, name, group, color, routeOrder, lat, lon, grid,
     hours: [], sources: { short: null, ultra: null }, sharedGridRegions: [] };
   if (point?.ok && point.grid?.nx === grid.nx && point.grid?.ny === grid.ny) {
@@ -37,9 +37,20 @@ export function insertGayaRow(batch, roster, point, summarize) {
   row.summaries = { tomorrow: summarize(row.hours) };
   for (const n of [6, 12, 24]) row.summaries['h' + n] = summarize(row.hours.slice(0, n));
 
+  return row;
+}
+
+// During rolling deployments the comparison Worker may still serve the 12- or 13-area roster.
+// Only fill known additions. A failed point stays empty instead of inheriting a neighbour's forecast.
+export function missingForecastIds(batch) {
+  return ['gaya', 'gaejin', 'nongong'].filter(id => !batch.regions.some(r => r.id === id));
+}
+
+export async function completeForecastRows(batch, roster, endpoint, fetchPoint, force, summarize) {
+  const missing = new Set(missingForecastIds(batch));
+  const additions = await Promise.all(roster.filter(r => missing.has(r.id)).map(async region =>
+    pointRow(batch, region, await loadPointForecast(region, endpoint, fetchPoint, force), summarize)));
   const order = new Map(roster.map(r => [r.id, r.routeOrder]));
-  const regions = batch.regions.map(r => ({ ...r, routeOrder: order.get(r.id) ?? r.routeOrder }));
-  const yaro = regions.findIndex(r => r.id === 'yaro');
-  regions.splice(yaro < 0 ? regions.length : yaro, 0, row);
-  return regions;
+  return [...batch.regions, ...additions].map(r => ({ ...r, routeOrder: order.get(r.id) ?? r.routeOrder }))
+    .sort((a, b) => a.routeOrder - b.routeOrder);
 }

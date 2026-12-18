@@ -361,7 +361,7 @@ async function fetchShortTerm12(optionsOrForce = false) {
     const lastVerified = getCached('short12-global-last-good') || getCached(verifiedKey);
 
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
-    if (!nuriPayload && completeRegions >= 13) {
+    if (!nuriPayload && completeRegions >= 15) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlayNode(payload, now, { forceOverlay: Boolean(opts.hard) });
         if (overlaid?.payload) payload = overlaid.payload;
@@ -379,7 +379,7 @@ async function fetchShortTerm12(optionsOrForce = false) {
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
     const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
-    const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
+    const ttlMs = (completeRegions < 15 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
   });
@@ -609,7 +609,7 @@ async function buildDataHealthPayload({ force = false } = {}) {
   const [roadObsRes, roadRiskRes, short12Res, wrnRes, awsRes] = await Promise.allSettled([
     getRoadKey() ? withDeadline(fetchRoadStations(ROAD_LINE_CODE, force), 11000, '도로관측 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
     getRoadKey() ? withDeadline(fetchRoadRisk('012', force), 7500, '012선 위험정보 조회 지연') : Promise.reject(new Error('ROAD_KEY_MISSING')),
-    getServiceKey() ? withDeadline(fetchShortTerm12({ force, refreshShort: false, refreshUltra: force }), 11500, '13개소 단기예보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
+    getServiceKey() ? withDeadline(fetchShortTerm12({ force, refreshShort: false, refreshUltra: force }), 11500, '15개소 단기예보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey() ? withDeadline(fetchWrnNowList(force), 11000, '특보 조회 지연') : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey() ? withInFlight(`aws-observations|${force}`, () => fetchAwsRegions(getServiceKey(), { getCached, setCached, force })) : Promise.reject(new Error('SERVICE_KEY_MISSING'))
   ]);
@@ -653,12 +653,12 @@ async function buildDataHealthPayload({ force = false } = {}) {
         shortBase: s12.sources?.shortBase || null,
         ultraBase: s12.sources?.ultraBase || null,
         completeRegions: complete,
-        expectedRegions: 13,
+        expectedRegions: 15,
         mixedGeneration: Boolean(s12.sources?.mixedGeneration),
         isFallback: Boolean(s12.sources?.isFallback),
         snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
       }
-    : { status: 'critical', error: errMessage(short12Res.reason || '13개소 단기예보 미수신') };
+    : { status: 'critical', error: errMessage(short12Res.reason || '15개소 단기예보 미수신') };
 
   const warningsPipe = (wrnRes.status === 'fulfilled' && Array.isArray(wrnRes.value))
     ? { status: wrnRes.value._stale ? 'degraded' : 'healthy', confirmed: !wrnRes.value._stale, nationalActiveCount: wrnRes.value.length }
@@ -1262,7 +1262,7 @@ const server = http.createServer(async (req, res) => {
         const capSec = (pendingShortRelease || pendingUltraRelease) ? 45 : 300;
         const maxAge = Math.min(180, secsToHour, minsPast35, capSec);
         const sMaxAge = Math.min(300, secsToHour, minsPast35, capSec);
-        const bypassAllCache = isForced || isHard || refreshShort || refreshUltra || completeRegions < 13 || isMixed;
+        const bypassAllCache = isForced || isHard || refreshShort || refreshUltra || completeRegions < 15 || isMixed;
         return sendJson(res, 200, value, {
           'Cache-Control': bypassAllCache ? 'no-store' : `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
         });

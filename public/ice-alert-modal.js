@@ -1,3 +1,4 @@
+import { iceSummaryLines } from './rwis-display.js';
 /**
  * 한국도로공사 「기상청 도로살얼음 위험정보 대응방법 변경알림」 ('26.11.21 / 팝업 '26.11.26 반영) 공식 대응 모듈
  * - 감시 대상: 고령지사 관할 구간 (함양IC 95.0k ~ 옥포JC 176.0k · 8개 콘존 / 7개 도로기상관측소)
@@ -2514,12 +2515,9 @@ export function mountIceAlertModal({
       });
       const summary = document.getElementById('branchIceSummary');
       if (summary) {
-        const held = items.filter(item => item.heldLevel >= 2);
-        const unknown = items.filter(item => normalizeIceGrade(item.iceLevel) === null && !item.heldLevel);
-        const labels = ev.activeItems.map(item => item.shortLabel + (item.toLevel === 3 ? ' 위험' : ' 주의'));
-        for (const item of held) labels.push(item.label + (item.heldLevel === 3 ? ' 위험' : ' 주의') + ' (직전 확인)');
-        summary.hidden = !labels.length && !unknown.length;
-        summary.textContent = ['도로살얼음', ...labels, unknown.length ? '판정불가 ' + unknown.length + '구간' : ''].filter(Boolean).join(' · ');
+        const lines = iceSummaryLines(items, ev.activeItems);
+        summary.hidden = !lines.length;
+        summary.textContent = lines.length ? ['도로살얼음 위험구간', ...lines].join('\n') : '';
       }
       prevLevels = ev.nextLevels;
       prevEscalations = ev.nextEscalations;

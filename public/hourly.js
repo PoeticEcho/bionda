@@ -2,7 +2,7 @@ import * as forecastFreshnessModule from './forecast-freshness.js';
 import { renderForecastBriefing } from './share.js';
 import { openPngShare } from './share-dialog.js';
 import { apiUrl, getApiBase, setApiBase, DEFAULT_API_BASE } from './config.js';
-import { loadPointForecast, insertGayaRow } from './hourly-point.js';
+import { completeForecastRows, missingForecastIds } from './hourly-point.js';
 import { getKmaIconInfo, renderKmaIconSvg, renderWindArrowSvg } from './kma-icons.js';
 import {
   readPageCache,
@@ -25,7 +25,7 @@ const { getForecastFreshness, isOlderForecastEdition, canPromoteForecastSnapshot
   forecastFreshnessModule.default || globalThis.biondaForecastFreshness;
 
 const SETTINGS_KEY = 'weather-watch:settings:v2';
-const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
+const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v4';
 export const HOURLY_LAST_GOOD_MAX_MS = 12 * 3600 * 1000; // 12시간: 직전 성공 스냅샷 0ms 즉시 표출 후 백그라운드 최신화
 const hourlyCacheScope = () => getApiBase() || '__same_origin__';
 const forecastRouteRank = new Map(SHORT13_ROUTE_ORDER.map((id, index) => [id, index + 1]));
@@ -228,7 +228,9 @@ export const KMA_DONG_META_BY_ID = {
   yaro:     { dongCode: '4889034000', fullAdmin: '경상남도', county: '합천군', name: '야로면', lat: 35.702183, lon: 128.1699 },
   ssangnim: { dongCode: '4783037000', fullAdmin: '경상북도', county: '고령군', name: '쌍림면', lat: 35.676796, lon: 128.24406 },
   daegaya:  { dongCode: '4783025300', fullAdmin: '경상북도', county: '고령군', name: '대가야읍', lat: 35.73054, lon: 128.2679 },
+  gaejin:   { dongCode: '4783035000', fullAdmin: '경상북도', county: '고령군', name: '개진면', lat: 35.705193, lon: 128.3524 },
   seongsan: { dongCode: '4783033000', fullAdmin: '경상북도', county: '고령군', name: '성산면', lat: 35.746918, lon: 128.36208 },
+  nongong:  { dongCode: '2771025300', fullAdmin: '대구광역시', county: '달성군', name: '논공읍', lat: 35.7711, lon: 128.42256 },
   okpo:     { dongCode: '2771026200', fullAdmin: '대구광역시', county: '달성군', name: '옥포읍', lat: 35.78664, lon: 128.46597 }
 };
 
@@ -947,7 +949,7 @@ export function alignClientHourlyPayload(payload, nowMs = Date.now()) {
   });
   const hasGaya = alignedRegions.some(r => r.id === 'gaya' && r.hours.length >= 6);
   const validCount = alignedRegions.filter(r => r.hours.length >= 6).length;
-  if (!hasGaya || validCount < 12) return null;
+  if (!hasGaya || validCount < SHORT13_ROUTE_ORDER.length) return null;
   return { ...payload, regions: alignedRegions };
 }
 
@@ -955,7 +957,7 @@ function buildBackgroundHourlyOpts(sources, nowMs = Date.now()) {
   const shortDue = sources ? isShortUpdateDue(sources, nowMs) : false;
   const ultraDue = sources ? isUltraUpdateDue(sources, nowMs) : false;
   if (!shortDue && ultraDue && getForecastFreshness({ sources }, nowMs).products.ultra.state === 'current') {
-    // A delayed 10-minute overlay should revalidate the shared batch, not force 13 grid requests.
+    // A delayed 10-minute overlay should revalidate the shared batch, not force 14 grid requests.
     return { revalidate: true, silent: !!state.payload };
   }
   if (shortDue || ultraDue) {
@@ -1023,20 +1025,18 @@ export function isUltraUpdateDue(sources = {}, nowMs = Date.now()) {
 }
 
 async function loadHourlySnapshot() {
-  const response = await fetch('./api/short-term-12.json?roster=13', { signal: AbortSignal.timeout(8000) });
+  const response = await fetch('./api/short-term-12.json?roster=15', { signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error('단기예보 스냅샷 조회 실패');
   return response.json();
 }
 
 // A user-configured API can bypass the Pages gateway and still return the older roster.
 async function completeHourlyView(data, force) {
-  if (data.regions.some(r => r.id === 'gaya')) return data;
+  if (!missingForecastIds(data).length) return data;
   const roster = (await loadHourlySnapshot()).regions;
-  const point = await loadPointForecast(roster.find(r => r.id === 'gaya'),
-    new URL(apiUrl('/api/forecast'), location.href),
-    url => fetch(url, { signal: AbortSignal.timeout(10000) }), force);
-  const regions = insertGayaRow(data, roster, point, summarizeRegionSlice);
-  return { ok: true, updatedAt: data.updatedAt, sources: data.sources, regions };
+  const regions = await completeForecastRows(data, roster, new URL(apiUrl('/api/forecast'), location.href),
+    url => fetch(url, { signal: AbortSignal.timeout(10000) }), force, summarizeRegionSlice);
+  return { ...data, regions };
 }
 
 async function fetchShortTerm12Data(optsOrForce = false) {
@@ -1068,7 +1068,7 @@ async function fetchShortTerm12Data(optsOrForce = false) {
   const run = (async () => {
     let liveErr = '';
     try {
-      const params = new URLSearchParams({ roster: '13' });
+      const params = new URLSearchParams({ roster: '15' });
       if (force) params.set('force', '1');
       if (hard) params.set('hard', '1');
       if (revalidate) params.set('revalidate', '1');
@@ -1093,7 +1093,7 @@ async function fetchShortTerm12Data(optsOrForce = false) {
           clearTimeout(lastGoodRevalidateTimer);
           lastGoodRevalidateTimer = null;
           const nowMs = Date.now();
-          const prevComplete = !state.fromSnapshot && (state.payload?.regions || []).filter(reg => reg.hours?.length).length >= 13;
+          const prevComplete = !state.fromSnapshot && (state.payload?.regions || []).filter(reg => reg.hours?.length).length >= 15;
           if (prevComplete && (isOlderForecastEdition(data, state.payload) || data.sources?.mixedGeneration)) {
             hourlyHardRefreshActive = false;
             state.isRevalidating = false;

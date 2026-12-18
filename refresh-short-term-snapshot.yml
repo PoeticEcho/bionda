@@ -1,4 +1,4 @@
-name: Refresh 13-region short-term forecast snapshot
+name: Refresh 15-region short-term forecast snapshot
 on:
   schedule:
     # KMA 단기예보 8회 발표(02, 05, 08, 11, 14, 17, 20, 23시 KST) 직후 +20분 실행
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Fetch latest 13-region short-term forecast snapshot (?roster=13)
+      - name: Fetch latest 15-region short-term forecast snapshot (?roster=15)
         run: node scripts/build-static-snapshot.js --short-term-only --origin=https://bionda.pages.dev
       - name: Commit and push updated static snapshot
         run: |
@@ -29,7 +29,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- public/api/short-term-12.json
           if ! git diff --cached --quiet; then
-            git commit -m 'chore(snapshot): refresh 13-region short-term-12.json'
+            git commit -m 'chore(snapshot): refresh 15-region short-term-12.json'
             git pull --rebase origin main
             git push origin HEAD:main
           fi

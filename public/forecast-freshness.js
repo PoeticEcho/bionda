@@ -29,7 +29,7 @@
     };
     const stale = [products.short, products.ultra].some(({ state }) => state !== 'current') ||
       !['current', 'unavailable'].includes(products.vsrt10m.state);
-    const partial = Array.isArray(payload?.regions) && payload.regions.filter(region => region?.hours?.length).length < 13;
+    const partial = Array.isArray(payload?.regions) && payload.regions.filter(region => region?.hours?.length).length < 15;
     const status = sources.mixedGeneration ? 'mixed' : stale ? 'stale' : partial ? 'partial' : sources.isFallback ? 'fallback' : 'fresh';
     const generated = Date.parse(payload?.updatedAt || '');
     const servedFromLastGood = Boolean(sources.servedFromLastGood || sources.status === 'stale-preserved');
@@ -61,7 +61,7 @@
     return Boolean(next?.ok && Number.isFinite(Date.parse(next.sources?.shortBase)) &&
       Number.isFinite(Date.parse(next.sources?.ultraBase)) &&
       !next.sources.mixedGeneration && !next.sources.isFallback && !next.sources.servedFromLastGood &&
-      (next.regions || []).filter(region => region.hours?.length).length >= 13 &&
+      (next.regions || []).filter(region => region.hours?.length).length >= 15 &&
       !isOlderForecastEdition(next, previous));
   }
 

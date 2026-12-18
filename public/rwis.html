@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0c2c30">
-  <meta name="description" content="광주대구선(함양IC~옥포JC) 기상청 도로살얼음(RWIS) · 실측 노면온도(TR1) · 13개 읍면동 1시간 단기예보 · 62지점 CCTV 통합 50인치 TV 상황판">
+  <meta name="description" content="광주대구선(함양IC~옥포JC) 기상청 도로살얼음(RWIS) · 실측 노면온도(TR1) · 15개 읍면동 1시간 단기예보 · 62지점 CCTV 통합 50인치 TV 상황판">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="도로살얼음상황판 (RWIS · 노면온도 · 13개소 예보) | 날씨봇 × 비온다?">
-  <meta property="og:description" content="광주대구선 8개 구간 도로살얼음·가시거리, 실측 노면온도(TR1), 13개 읍면동 단기예보 및 62지점 CCTV 통합 관제">
+  <meta property="og:title" content="도로살얼음상황판 (RWIS · 노면온도 · 15개소 예보) | 날씨봇 × 비온다?">
+  <meta property="og:description" content="광주대구선 8개 구간 도로살얼음·가시거리, 실측 노면온도(TR1), 15개 읍면동 단기예보 및 62지점 CCTV 통합 관제">
   <meta property="og:image" content="https://bionda.pages.dev/og-image.jpg">
-  <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 13개소 예보) | 날씨봇 × 비온다?</title>
+  <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 15개소 예보) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=road-summary">
+  <link rel="stylesheet" href="./rwis.css?v=route15">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -29,7 +29,7 @@
           <span class="pt-ico">🛣️</span><span class="pt-txt">도로기상</span>
         </a>
         <a class="page-tab" href="./hourly.html">
-          <span class="pt-ico">🕒</span><span class="pt-txt">1시간 예보</span><span class="pt-badge">13개소</span>
+          <span class="pt-ico">🕒</span><span class="pt-txt">1시간 예보</span><span class="pt-badge">15개소</span>
         </a>
         <a class="page-tab is-active" href="./rwis.html" aria-current="page">
           <span class="pt-ico">❄️</span><span class="pt-txt">살얼음</span>
@@ -76,7 +76,7 @@
         <span id="kpiMinRoadSub" class="rk-sub">기상청 도로관측</span>
       </article>
       <article id="kpiShort13" class="rwis-kpi">
-        <span class="rk-label">13개소 단기예보(12h)</span>
+        <span class="rk-label">15개소 단기예보(12h)</span>
         <strong id="kpiShort13Val" class="rk-val">—</strong>
         <span id="kpiShort13Sub" class="rk-sub">강수·영하·겹침 집계</span>
       </article>
@@ -108,7 +108,7 @@
                 </svg><span id="rwisDirectionLabel">양방향</span>
               </button>
               <button type="button" id="toggleRoadTempOverlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 도로기상관측소 기온·노면온도 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌡️</span> <span id="rwisRoadOverlayLabel">노면온도</span></button>
-              <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 13개 단기예보 읍·면·동 예보 날씨·기온 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌤️</span> 13개지역</button>
+              <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 15개 단기예보 읍·면·동 예보 날씨·기온 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌤️</span> 15개지역</button>
               <div class="rwis-seg rwis-map-views" role="group" aria-label="지도 보기">
                 <button type="button" data-map-mode="big" aria-pressed="false">지도 크게</button>
                 <button type="button" data-map-mode="only" aria-pressed="false">지도만</button>
@@ -133,7 +133,7 @@
       </div>
 
       <!-- Right Side Column: Bulletins, Forecast, Observations, and CCTV -->
-      <aside class="rwis-side-col" aria-label="도로기상 실측·13개소 단기예보·CCTV 패널">
+      <aside class="rwis-side-col" aria-label="도로기상 실측·15개소 단기예보·CCTV 패널">
         <section class="rwis-bulletin-box" aria-label="24시간 이내 특이사항 속보">
           <div class="rwis-bulletin-head">
             <h2>📢 특이사항 속보</h2>
@@ -151,13 +151,13 @@
             <button type="button" class="rwis-side-tab" data-side-tab="cctv" role="tab" aria-selected="false">📹 지점·CCTV <span id="cctvTabCount"></span></button>
           </div>
 
-          <!-- Tab 1 (Default TV Main): 특이사항 속보 (24h · 5개 지역 특보) + 6H 13개소 단기예보 표 -->
+          <!-- Tab 1 (Default TV Main): 특이사항 속보 (24h · 5개 지역 특보) + 6H 15개소 단기예보 표 -->
           <div id="sidePanelShort6" class="rwis-side-body rwis-short6-body">
 
 
-            <section class="rwis-short6-wrap" aria-label="13개 읍면동 6시간 단기예보">
+            <section class="rwis-short6-wrap" aria-label="15개 읍면동 6시간 단기예보">
               <div class="rwis-sec-head" style="margin-bottom:4px;">
-                <h2>🕒 13개 읍·면·동 6시간 단기예보</h2>
+                <h2>🕒 15개 읍·면·동 6시간 단기예보</h2>
                 <label class="rwis-forecast-view">보기
                   <select id="short6View">
                     <option value="combined">통합</option><option value="pop">강수확률</option><option value="temperature">기온</option>
@@ -166,12 +166,12 @@
                 <a class="rwis-sec-link" href="./hourly.html">전체 시간표 ↗</a>
               </div>
               <div id="short6Matrix" class="rwis-s6-matrix" tabindex="0" role="region" aria-label="6시간 예보 가로 시간표">
-                <div class="rwis-s6-loading">13개소 6시간 단기예보 수신 중…</div>
+                <div class="rwis-s6-loading">15개소 6시간 단기예보 수신 중…</div>
               </div>
             </section>
           </div>
 
-          <!-- Tab 2: Live KMA Road Obs (TR1) + 13-Region 12h Summary -->
+          <!-- Tab 2: Live KMA Road Obs (TR1) + 15-Region 12h Summary -->
           <div id="sidePanelTelemetry" class="rwis-side-body rwis-telemetry-body" hidden>
             <div>
               <div class="rwis-sec-head">
@@ -201,7 +201,7 @@
 
             <div>
               <div class="rwis-sec-head">
-                <h2>🕒 13개 읍·면·동 1시간 단기예보 (향후 12h)</h2>
+                <h2>🕒 15개 읍·면·동 1시간 단기예보 (향후 12h)</h2>
                 <a class="rwis-sec-link" href="./hourly.html">전체 시간표 ↗</a>
               </div>
               <div id="short13Grid" class="rwis-short13-grid"></div>
@@ -312,7 +312,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=road-summary"></script>
+  <script type="module" src="./rwis.js?v=route15"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>

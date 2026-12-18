@@ -1,4 +1,4 @@
-// 광주대구선(12호선) 함양IC~옥포JC 도로살얼음상황판(RWIS) 마스터 · 지리 경계 · 기상청 도로정보/13개소 단기예보 연계 모듈
+// 광주대구선(12호선) 함양IC~옥포JC 도로살얼음상황판(RWIS) 마스터 · 지리 경계 · 기상청 도로정보/15개소 단기예보 연계 모듈
 // - 4개 광역 지명(전북·경남·경북·대구) 및 5개 핵심 시·군 지명(함양군·거창군·합천군·고령군·달성군)은 실제 통계청 경계 폴리곤 내부(Point-in-Polygon) 검증 좌표 사용
 import { SHORT13_ROUTE_ORDER } from './forecast-observations.js';
 import { RWIS_SECTIONS, WATCH_WARNING_REGIONS, ZONE_INTEGRATION_MAP } from './rwis-scope.js';
@@ -101,7 +101,7 @@ export const CORRIDOR_MAP_STATIONS = [
   { stnId: '14410', label: '논공교', shortName: '논공교', km: 171.3, lat: 35.7681, lon: 128.4230, type: '결빙', dock: { cx: 1446, cy: 638, row: 'bottom' } }
 ];
 
-// 13개 단기예보 읍·면·동 실제 지리 좌표 및 TV 대형 '아이콘+온도' 캡슐 무충돌 오프셋 (48개 전 요소 12px 여유 검증 완료)
+// 15개 단기예보 읍·면·동 실제 지리 좌표 및 TV 대형 '아이콘+온도' 캡슐 무충돌 오프셋 (48개 전 요소 12px 여유 검증 완료)
 export const SHORT13_MAP_LOCATIONS = [
   { id: 'hamyang',  name: '함양읍', county: '함양군', lat: 35.5166,   lon: 127.7288,   dx: -124, dy: -20 },
   { id: 'jigok',    name: '지곡면', county: '함양군', lat: 35.5632,   lon: 127.7764,   dx: -145, dy: -145 },
@@ -114,7 +114,9 @@ export const SHORT13_MAP_LOCATIONS = [
   { id: 'yaro',     name: '야로면', county: '합천군', lat: 35.7022,   lon: 128.1699,   dx: -84,  dy: 124 },
   { id: 'ssangnim', name: '쌍림면', county: '고령군', lat: 35.6768,   lon: 128.2441,   dx: 36,   dy: 84 },
   { id: 'daegaya',  name: '대가야읍', county: '고령군', lat: 35.7305, lon: 128.2679,   dx: -132, dy: -36 },
+  { id: 'gaejin',   name: '개진면', county: '고령군', lat: 35.705193, lon: 128.3524, dx: -65, dy: 136 },
   { id: 'seongsan', name: '성산면', county: '고령군', lat: 35.7469,   lon: 128.3621,   dx: 46,   dy: 94 },
+  { id: 'nongong',  name: '논공읍', county: '달성군', lat: 35.7711, lon: 128.42256, dx: 70, dy: 145 },
   { id: 'okpo',     name: '옥포읍', county: '달성군', lat: 35.7866,   lon: 128.4660,   dx: 96,   dy: 124 }
 ];
 
@@ -302,7 +304,7 @@ export function buildFallbackZonesFromRoadRisk(roadRisk) {
 }
 
 /**
- * 13개 단기예보 지역 1곳의 향후 12시간 핵심 지표 요약
+ * 15개 단기예보 지역 1곳의 향후 12시간 핵심 지표 요약
  */
 export function summarizeShortRegion12h(region) {
   const hours = Array.isArray(region?.hours) ? region.hours.slice(0, 12).filter(h => h && (h.offset == null || h.offset < 12)) : [];
@@ -387,7 +389,7 @@ export function summarizeShortRegion12h(region) {
 }
 
 /**
- * 8개 RWIS 구간에 기존 기상청 도로기상관측(/api/road-obs), 012 도로위험(/api/road-risk), 13개 단기예보(/api/short-term-12)를 통합 매핑
+ * 8개 RWIS 구간에 기존 기상청 도로기상관측(/api/road-obs), 012 도로위험(/api/road-risk), 15개 단기예보(/api/short-term-12)를 통합 매핑
  */
 export function branchAlertItems(zones, { fsmTime, frgTime } = {}) {
   return zones.map((zone, sortOrder) => {
@@ -608,7 +610,7 @@ export function enrichZonesWithBionda({ rwisZones = [], roadStations = [], roadO
       return !selected || sfsSeverity(station.surfaceCode) > sfsSeverity(selected.surfaceCode) ? station : selected;
     }, null);
 
-    // 13개 단기예보 연계 요약
+    // 15개 단기예보 연계 요약
     const matchedRegions = mapInfo.regionIds.map(id => regionById.get(id)).filter(Boolean);
     let fcstMinTemp = null;
     let fcstFirstWet = null;
@@ -976,7 +978,7 @@ function summarizeRegionNames(names, maxShow = 4) {
 }
 
 /**
- * 13개소 6시간 단기예보 표 + 24시간 요약 데이터 정렬
+ * 15개소 6시간 단기예보 표 + 24시간 요약 데이터 정렬
  */
 export function alignShortTerm6hMatrix(shortTerm13, { startAt, fillMissingHours = false } = {}) {
   const rawRegions = Array.isArray(shortTerm13?.regions) ? shortTerm13.regions : [];
@@ -1100,7 +1102,7 @@ export function buildCompactBulletin({ warnings, iceZones, shortTerm13, nowMs = 
   }
 
   for (const level of [3, 2]) {
-    const zones = iceZones.filter(zone => zone.level === level);
+    const zones = iceZones.filter(zone => !zone.referenceOnly && zone.level === level);
     if (!zones.length) continue;
     const confirmedAt = Math.max(...zones.map(zone => zone.escalatedAt).filter(Number.isFinite));
     const reference = Math.max(...zones.map(zone => zone.reference).filter(Number.isFinite));
@@ -1165,9 +1167,9 @@ const STN_TO_REGION_IDS = {
   '14409': ['sudong'],
   '14207': ['namsang'],
   '14208': ['gajo', 'geochang'],
-  '14209': ['daegaya', 'seongsan'],
-  '14103': ['okpo', 'seongsan'],
-  '14410': ['okpo'],
+  '14209': ['daegaya', 'gaejin', 'seongsan'],
+  '14103': ['nongong', 'okpo', 'seongsan'],
+  '14410': ['nongong', 'okpo'],
   '14205': ['hamyang'],
   '14407': ['hamyang'],
   '14102': ['hamyang'],
@@ -1207,7 +1209,7 @@ export function evaluateMeasuredPresaltAlerts({ roadStations = [], roadRisk = nu
     const iceLv = normalizeZoneGrade(sr?.iceLevel) ?? 0;
     const fogLv = normalizeZoneGrade(sr?.fogLevel) ?? 0;
 
-    // 인접 13개소 예보에서 향후 2시간 내 강수 시작 / 새벽 영하→0℃ 어는비 여부 확인
+    // 인접 15개소 예보에서 향후 2시간 내 강수 시작 / 새벽 영하→0℃ 어는비 여부 확인
     const nearRegions = (STN_TO_REGION_IDS[id] || []).map(rid => regionMap.get(rid)).filter(Boolean);
     let rainSoon = false;
     let dawnFreezingRain = false;
@@ -1515,7 +1517,7 @@ export function buildSpecialBulletinCards({
     cards.push(...expanded);
   }
 
-  // 3. 13개소 단기예보 (6시간 이내 우선 + 24시간 이내 예고, 같은 유형끼리 묶음)
+  // 3. 15개소 단기예보 (6시간 이내 우선 + 24시간 이내 예고, 같은 유형끼리 묶음)
   const matrix = alignShortTerm6hMatrix(shortTerm13);
   const rows = matrix.rows;
   if (rows.length) {

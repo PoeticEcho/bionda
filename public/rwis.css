@@ -732,7 +732,7 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
   white-space: nowrap;
 }
 
-/* ─── 13개소 6시간 단기예보 표 (50인치 TV 1스크린 고대비) ─── */
+/* ─── 15개소 6시간 단기예보 표 (50인치 TV 1스크린 고대비) ─── */
 .rwis-short6-wrap {
   display: flex;
   flex-direction: column;
@@ -1062,7 +1062,7 @@ body.rwis-page:not(.dark-mode) .rwis-bulletin-meta.is-delayed { color: #92400e; 
   color: #5eead4;
 }
 
-/* 13-region short-term forecast compact TV grid */
+/* 15-region short-term forecast compact TV grid */
 .rwis-short13-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
@@ -1523,8 +1523,8 @@ body.rwis-map-only .rwis-svg-sizer > svg { height: 100%; }
   .s6-obs-time { font-size: 12px; }
 }
 
-/* Fit the PC/TV dashboard (>=1321px x >=860px, including normal maximized browser, F11, and TV fullscreen) to a zero-scroll 1-screen viewport while keeping SVG aspect ratio intact and preserving mobile/small-window scroll. */
-@media (min-width: 1321px) and (min-height: 860px) {
+/* Fit the PC/TV dashboard (>=1321px x >=768px, including normal maximized browser, F11, and TV fullscreen) to a zero-scroll 1-screen viewport while keeping SVG aspect ratio intact and preserving mobile/small-window scroll. */
+@media (min-width: 1321px) and (min-height: 768px) {
   html:has(body.rwis-page),
   body.rwis-page {
     height: 100vh;
@@ -1592,7 +1592,7 @@ body.rwis-map-only .rwis-svg-sizer > svg { height: 100%; }
   }
   .rwis-side-body > * { flex: none; }
 
-  /* 우측 기본 탭(6H 단기예보): 특이사항 속보 높이에 반응하여 13개 읍·면·동 셀이 패널 하단까지 1/13 균등 비례로 가득 차도록 동적 신축 */
+  /* 우측 기본 탭(6H 단기예보): 특이사항 속보 높이에 반응하여 15개 읍·면·동 셀이 패널 하단까지 1/15 균등 비례로 가득 차도록 동적 신축 */
   .rwis-short6-body {
     overflow-y: hidden;
   }
@@ -1637,8 +1637,8 @@ body.rwis-map-only .rwis-svg-sizer > svg { height: 100%; }
   }
 }
 
-/* 주소창·북마크바가 있는 일반 최대화 창(높이 860~990px)에서도 노선도 공간과 우측 13개 행이 여유롭게 한 화면에 들어오도록 미세 조율 */
-@media (min-width: 1321px) and (min-height: 860px) and (max-height: 995px) {
+/* 주소창·북마크바가 있는 일반 최대화 창(높이 860~990px)에서도 노선도 공간과 우측 15개 행이 여유롭게 한 화면에 들어오도록 미세 조율 */
+@media (min-width: 1321px) and (min-height: 768px) and (max-height: 995px) {
   .rwis-zone-card {
     padding: 5.5px 9px;
     gap: 3px;
@@ -2260,7 +2260,7 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
 .rwis-link-hit { cursor: pointer; }
 #rwisSectionLinkRows .is-selected-link { color: var(--action-text); font-weight: 800; }
 
-@media (min-width: 1321px) and (min-height: 860px) and (max-height: 995px) {
+@media (min-width: 1321px) and (min-height: 768px) and (max-height: 995px) {
   .rwis-tv-fullscreen .rwis-bulletin-grid { gap: 4px; }
   .rwis-tv-fullscreen .rwis-bcard { padding-block: 4px; gap: 1px; }
   .rwis-tv-fullscreen .rwis-bcard-detail { line-height: 1.15; }
@@ -2295,6 +2295,7 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   transition-delay: 0s;
 }
 .rwis-ice-hud #branchIceSummary {
+  white-space: pre-line;
   padding: .8em 1.35em;
   border-radius: 14px;
   border: 1px solid #faaf52;
@@ -2316,7 +2317,7 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   body:not(.rwis-map-big):not(.rwis-map-only) #rwisSectionSummary { display: none; }
   body:not(.rwis-map-big):not(.rwis-map-only) #rwisCompactSummary:not(:empty) {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+    grid-template-columns: 1fr;
     gap: 6px;
     padding: 8px;
     font-size: 12px;
@@ -2324,4 +2325,42 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
     word-break: keep-all;
   }
   #rwisCompactSummary b { display: inline-block; padding: 1px 4px; border-radius: 4px; }
+}
+
+/* Reserve space for all 15 locations on compact control-room screens. */
+@media (min-width: 1321px) and (min-height: 768px) and (max-height: 995px) {
+  .rwis-s6-matrix > .rwis-s6-row { min-height: 26px; }
+  .rwis-s6-matrix .rwis-s6-row > * { padding-block: 0; }
+  .rwis-s6-matrix .s6-c1 svg { width: 14px; height: 14px; }
+  .rwis-s6-matrix .s6-c2 { font-size: 10px; }
+  .rwis-s6-matrix :is(.s6-cell,.s6-sum) { gap: 0; }
+  .rwis-short6-body, .rwis-side-tabs { padding-block: 4px; }
+  .rwis-s6-th { padding-block: 3px; }
+  .rwis-side-col .rwis-bulletin-box { padding-block: 5px; }
+  .rwis-side-col .rwis-bcard { padding-block: 3px; gap: 1px; }
+  .rwis-s6-matrix { --s6-name-w: 105px; }
+}
+@media (min-width: 1321px) and (min-height: 768px) and (max-height: 859px) {
+  .rwis-kpi { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 1px 8px; padding-block: 3px; }
+  .rwis-kpi .rk-sub { grid-column: 1 / -1; }
+  .rwis-side-col .rwis-bulletin-box { gap: 2px; padding-block: 3px; }
+  .rwis-s6-matrix .s6-geo-main { font-size: 11px; }
+  .rwis-s6-matrix .s6-temp { font-size: 12px; }
+  .rwis-s6-matrix .s6-geo-sub { gap: 3px; }
+  .rwis-s6-matrix .s6-c1 { line-height: 1; }
+  .rwis-s6-matrix .s6-sum-line { line-height: 1.05; }
+  .rwis-side-col .rwis-forecast-view select { padding-block: 2px; }
+  .rwis-short6-body { padding-block: 0; }
+  .rwis-side-col .rwis-s6-th { padding-block: 1px; }
+  .rwis-kpi .rk-val { font-size: 19px; }
+  .rwis-side-col, .rwis-main-col { gap: 4px; }
+  .rwis-side-col .rwis-bcard-detail { line-height: 1.05; }
+  .rwis-side-tabs button { padding-block: 4px; }
+  .rwis-side-col .rwis-sec-head h2 { font-size: 13px; }
+  .rwis-zone-card { gap: 2px; padding: 4px 6px; }
+  .rwis-zone-card .rzc-name { font-size: 12px; }
+  .rwis-zone-card .rzc-badge { font-size: 10px; padding: 2px 4px; }
+  .rwis-zone-card .rzc-telemetry { padding-block: 2px; }
+  .rwis-zone-card .rzc-spark-svg { height: 18px; }
+  .rwis-zone-card .rzc-bottom { font-size: 10px; }
 }

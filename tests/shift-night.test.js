@@ -17,8 +17,8 @@ test('night archive uses KST start date, original sample times and one request p
     return {analysis:{now:{time:new Date(end).toISOString(),temp:'0',type:'비',wet:true}}};
   });
   assert.equal(queries,new Set(SHORT_TERM_12_REGIONS.map(r=>JSON.stringify(r.grid))).size);
-  assert.equal(out.observations.length,14);assert.equal(out.observations.some(r=>r.id==='late'),false);
-  assert.equal(merge(merge(null,out),out).observations.length,14);
+  assert.equal(out.observations.length,16);assert.equal(out.observations.some(r=>r.id==='late'),false);
+  assert.equal(merge(merge(null,out),out).observations.length,16);
 });
 test('match distinguishes departure, fresh observations and forecasts actually available to the duty officer',async()=>{
   const {compare}=await import('../scripts/shift-night.mjs');
@@ -42,6 +42,6 @@ test('delayed grid readings stay in their measured hour and do not count as late
     return {analysis:{now:{time,temp:3,type:'비',wet:true}}};
   });
   assert.equal(data.received.areas,0);assert.equal(data.received.stations,1);
-  assert.equal(data.delayed.flatMap(x=>x.areas).length,13);
+  assert.equal(data.delayed.flatMap(x=>x.areas).length,15);
   assert.ok(data.observations.filter(r=>r.kind==='area').every(r=>r.time===time));
 });

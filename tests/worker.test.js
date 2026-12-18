@@ -230,9 +230,9 @@ test('Cloudflare Worker는 CORS·OPTIONS·health·도로관측(중복 Ncst 생�
     assert.equal(s12Res.status, 200);
     const s12 = await s12Res.json();
     assert.equal(s12.ok, true);
-    assert.equal(s12.regions.length, 13);
-    assert.equal(s12.uniqueGridCount, 12);
-    assert.equal(s12.windowKPIs.h12.wetRegions, 13);
+    assert.equal(s12.regions.length, 15);
+    assert.equal(s12.uniqueGridCount, 14);
+    assert.equal(s12.windowKPIs.h12.wetRegions, 15);
     assert.ok(s12.windowKPIs.h12.freezingRegions >= 1);
     assert.ok(s12.windowKPIs.h12.overlapRegions >= 1);
     assert.ok(!JSON.stringify(s12).includes('worker-secret-test-key'));
@@ -527,6 +527,7 @@ test('프런트엔드 fetchBatchWarnings는 1회 일괄 호출 및 실패 시 CA
         ok: true,
         status: 200,
         json: async () => ({
+          generatedAt: new Date().toISOString(),
           warnings: {
             '35.644,127.910': { warnings: [{ kind: '한파', level: '주의보', title: '한파주의보', regId: 'SNAP', regKo: '거창군남부', tmFc: '202611190500', effectiveText: '11-19 05:00' }] }
           }
@@ -572,11 +573,11 @@ test('프런트엔드 fetchBatchWarnings는 1회 일괄 호출 및 실패 시 CA
   }
 });
 
-test('Pages compares Gaya and Yaro when the bound Worker still returns 11 grids', async () => {
+test('Pages compares Gaya and Yaro when the bound Worker still returns 13 grids', async () => {
   const { onRequest } = await import('../functions/api/[[path]].js');
   const snapshot = require('../public/api/short-term-12.json');
   const yaro = snapshot.regions.find(r => r.id === 'yaro');
-  const legacy = { ...snapshot, uniqueGridCount: 11, regions: snapshot.regions.filter(r => r.id !== 'gaya') };
+  const legacy = { ...snapshot, uniqueGridCount: 13, regions: snapshot.regions.filter(r => r.id !== 'gaya') };
   const calls = [];
   let batch = legacy;
   let point = {
@@ -597,8 +598,8 @@ test('Pages compares Gaya and Yaro when the bound Worker still returns 11 grids'
   assert.equal(calls[1].searchParams.get('lat'), '35.762683');
   assert.equal(calls[1].searchParams.get('lon'), '128.139463');
   assert.equal(calls[1].searchParams.get('force'), '1');
-  assert.equal(merged.regions.length, 13);
-  assert.equal(merged.uniqueGridCount, 12);
+  assert.equal(merged.regions.length, 15);
+  assert.equal(merged.uniqueGridCount, 14);
   const gaya = merged.regions.find(r => r.id === 'gaya');
   assert.equal(gaya.hours[0].temp, -11);
   assert.equal(gaya.hours[0].pop, 80);
@@ -675,10 +676,10 @@ test('fetchShortTerm12: 첫 격자 초단기예보(probePromise) 일시 실패 �
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.ok, true);
-    assert.equal(body.regions.length, 13);
+    assert.equal(body.regions.length, 15);
     assert.ok(body.sources.ultraBase, '첫 격자 probe 실패 후에도 다음 격자에서 ultraBase 정상 복구');
     const completeRegions = body.regions.filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
-    assert.equal(completeRegions, 13, '13개 전 지역 시간별 기온·아이콘 배열 완비');
+    assert.equal(completeRegions, 15, '15개 전 지역 시간별 기온·아이콘 배열 완비');
   } finally {
     global.fetch = beforeFetch;
   }
@@ -952,8 +953,8 @@ test('실시간 요약, 정기 발행과 독립된 건전성 진단, 도로관�
     assert.equal(dh.ok, true);
     assert.equal(dh.pipelines.roadRisk012.invariantOk, true);
     assert.equal(dh.pipelines.roadRisk012.fogLagMinutes, 5);
-    assert.equal(dh.pipelines.shortTerm13.completeRegions, 13);
-    assert.match(dh.pipelines.shortTerm13.snapshotId, /^kma-short13-/);
+    assert.equal(dh.pipelines.shortTerm13.completeRegions, 15);
+    assert.match(dh.pipelines.shortTerm13.snapshotId, /^kma-short15-/);
     assert.equal(Object.hasOwn(dh.pipelines, 'briefing'), false);
     assert.equal(calledUrls.some(url => new URL(url).pathname === '/share/status.json'), false);
   } finally {

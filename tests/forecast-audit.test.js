@@ -92,7 +92,7 @@ test('현재 발표 회차의 저장본은 신선도와 전달 상태를 각각 
   assert.equal(diagnostics.freshness.stale, false);
 });
 
-test('기본 예보 경로와 roster=13은 같은 Worker 캐시 회차를 읽는다', async t => {
+test('기본 예보 경로와 roster=15은 같은 Worker 캐시 회차를 읽는다', async t => {
   const { default: worker } = await import('../cloudflare/worker.js');
   const now = Date.parse('2026-12-03T22:33:22+09:00');
   t.mock.timers.enable({ apis: ['Date'], now });
@@ -110,7 +110,7 @@ test('기본 예보 경로와 roster=13은 같은 Worker 캐시 회차를 읽는
   };
   const values = new Map([
     ['/api/short-term-12', fallback],
-    ['/api/short-term-12?roster=13', fresh]
+    ['/api/short-term-12?roster=15', fresh]
   ]);
   const seen = [];
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches');
@@ -133,7 +133,7 @@ test('기본 예보 경로와 roster=13은 같은 Worker 캐시 회차를 읽는
     assert.equal(payload.sources.ultraBase, fresh.sources.ultraBase);
     assert.equal(payload.sources.status, 'fresh');
   }
-  assert.deepEqual(seen, ['/api/short-term-12?roster=13', '/api/short-term-12?roster=13']);
+  assert.deepEqual(seen, ['/api/short-term-12?roster=15', '/api/short-term-12?roster=15']);
 });
 
 test('진단은 과거 특보 미복구와 현재 수신 또는 예약 실행 지연을 구별한다', async () => {
@@ -181,7 +181,7 @@ test('Pages 정적 예보의 GET·HEAD는 발표시각을 유지하고 조회 �
   const { onRequest } = await import('../functions/api/[[path]].js');
   t.mock.method(Date, 'now', () => Date.parse(snapshot.updatedAt) + 9 * 3600000);
   const invoke = method => onRequest({
-    request: new Request('https://bionda.pages.dev/api/short-term-12.json?roster=13',
+    request: new Request('https://bionda.pages.dev/api/short-term-12.json?roster=15',
       { method, headers: { 'If-None-Match': '"legacy"' } }),
     env: {},
     next: request => {

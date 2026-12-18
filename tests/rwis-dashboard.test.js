@@ -128,7 +128,7 @@ test('rwis-data: 4개 광역 지명(전북·경남·경북·대구)과 5개 핵�
   }
 });
 
-test('rwis-data: 기존 기상청 도로기상관측·012도로위험·13개소 단기예보를 8개 RWIS 구간에 통합 매핑하고 폴백을 지원한다', async () => {
+test('rwis-data: 기존 기상청 도로기상관측·012도로위험·15개소 단기예보를 8개 RWIS 구간에 통합 매핑하고 폴백을 지원한다', async () => {
   const { enrichZonesWithBionda, SHORT13_ROUTE_ORDER } = await import('../public/rwis-data.js');
 
   const roadStations = [
@@ -171,7 +171,7 @@ test('rwis-data: 기존 기상청 도로기상관측·012도로위험·13개소 
   assert.equal(z170.roadObs.surfaceState, '습윤');
   assert.equal(z170.shortForecast.hasOverlap, true);
 
-  assert.equal(res.short13Summary.total, 13);
+  assert.equal(res.short13Summary.total, 15);
   assert.equal(res.short13Summary.wetCount, 1);
   // P0-2 통일: 엄격 영하(< 0°C)는 sudong(-1°C) 1곳, okpo(0°C)는 firstZeroOrBelow 결빙경계로 구분
   assert.equal(res.short13Summary.freezeCount, 1);
@@ -197,7 +197,7 @@ test('3개 메인 대시보드(index·hourly·rwis)가 공통 3탭 네비게이�
   assert.ok(rwisHtml.includes('data-side-tab="telemetry"'), '도로관측 탭이 존재해야 함');
   assert.ok(rwisHtml.includes('data-side-tab="cctv"'), '지점·CCTV 탭이 존재해야 함');
   assert.ok(rwisHtml.includes('id="bulletinCards"'), '특이사항 속보 영역이 존재해야 함');
-  assert.ok(rwisHtml.includes('id="short6Matrix"'), '6H 13개소 단기예보 표가 존재해야 함');
+  assert.ok(rwisHtml.includes('id="short6Matrix"'), '6H 15개소 단기예보 표가 존재해야 함');
   assert.ok(rwisHtml.includes('id="rwisReloadBtn"') && rwisHtml.includes('stamp-refresh-ico'), '실시간 상태 배지에 ↻ 새로고침 버튼이 통합되어야 함');
   assert.ok(rwisHtml.includes('id="rwisBurnInBtn"'), '잔상방지 토글 버튼이 존재해야 함');
 
@@ -348,7 +348,7 @@ test('특이사항 속보: 6시간 이내 영하/강수/겹침 및 24시간 이�
   };
   const mat = alignShortTerm6hMatrix(nightFreezePayload);
   assert.equal(mat.headerHours.length, 6);
-  assert.equal(mat.rows.length, 13);
+  assert.equal(mat.rows.length, 15);
 
   const cardsNight = buildSpecialBulletinCards({ shortTerm13: nightFreezePayload });
   assert.equal(cardsNight.length, 1);
@@ -622,8 +622,8 @@ test('도로살얼음상황판 최종 고도화: 7개 RWIS 콜아웃(습도 조�
   assert.equal(formatStationBasisLabel('죽산천교(도)'), '죽산천교 기준');
   assert.equal(formatStationBasisLabel('양전교(도)'), '양전교 기준');
 
-  // 4) 13개 단기예보 지도 위치가 SHORT13_ROUTE_ORDER 13개소와 1:1 일치
-  assert.equal(SHORT13_MAP_LOCATIONS.length, 13);
+  // 4) 13개 단기예보 지도 위치가 SHORT13_ROUTE_ORDER 15개소와 1:1 일치
+  assert.equal(SHORT13_MAP_LOCATIONS.length, 15);
   assert.deepEqual(
     SHORT13_MAP_LOCATIONS.map(x => x.id).sort(),
     [...SHORT13_ROUTE_ORDER].sort()
@@ -1321,7 +1321,7 @@ test('살얼음상황판 야간(기본)·주간 모드 전 탭 연동 및 API �
     assert.equal(upstreamAwsCalls, callsBeforeHit, 'Edge 캐시 적중 시 다른 인스턴스에서도 원천 AWS 재호출이 발생하지 않아야 함');
 
     returnUnavailable = true;
-    edgeStore.delete('https://bionda-edge-cache.internal/api/short-term-12?view=aws');
+    edgeStore.delete('https://bionda-edge-cache.internal/api/short-term-12?view=aws&roster=15');
     workerMod.__resetWorkerCaches();
     const request = (force = '') => new Request(`https://example.com/api/short-term-12?view=aws${force}`);
     const fallback = await worker.fetch(request(), env, {});
