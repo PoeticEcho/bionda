@@ -19,7 +19,7 @@ export function gayaMinimum(readings, now) {
   const selected = readings[0].temp <= readings[1].temp ? 0 : 1;
   const details = readings.map((r, i) =>
     `${GAYA_GRIDS[i].name} (${GAYA_GRIDS[i].grid}) ${r.temp.toFixed(1)}℃`).join(' · ');
-  return { temp: readings[selected].temp, time,
+  return { temp: readings[selected].temp, time, label: GAYA_GRIDS[selected].name.replace('터널', ''),
     title: `기상청 초단기실황 ${readings[0].time.slice(11, 16)} KST · ${details} · 두 격자 중 최저 기온` };
 }
 

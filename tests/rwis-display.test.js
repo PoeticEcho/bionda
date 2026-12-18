@@ -15,6 +15,9 @@ test('가야면은 두 터널 좌표에 맞는 초단기실황 중 낮은 기온
   assert.deepEqual(GAYA_GRIDS.map(g => latlonToGrid(g.lat, g.lon)), [{ nx: 80, ny: 87 }, { nx: 81, ny: 87 }]);
   const result = gayaMinimum(pair, now);
   assert.equal(result.temp, 4.3);
+  assert.equal(result.label, '가야1');
+  assert.equal(gayaMinimum([pair[0], { ...pair[1], temp: 3.1 }], now).label, '가야3');
+  assert.equal(gayaMinimum([pair[0], { ...pair[1], temp: 4.3 }], now).label, '가야1');
   assert.match(result.title, /10:00 KST.*가야1터널.*4.3℃.*가야3터널.*7.3℃/);
   for (const temp of [-3.4, 0, 4.3]) assert.equal(gayaMinimum([pair[0], { ...pair[1], temp }], now).temp, temp);
 });

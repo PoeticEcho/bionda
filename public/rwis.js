@@ -1,4 +1,4 @@
-import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js';
+import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js?v=gaya1';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js?v=warning-details';
@@ -1196,7 +1196,7 @@ function renderCorridorMap(enriched) {
       const pair = region === 'gaya' ? gayaMinimum(gayaReadings, now) : null;
       const obs = freshAwsObservation(state.awsByRegion.get(region), now);
       const value = pair?.temp ?? obs?.obsTemp;
-      const source = pair ? '가야터널 두 격자 중 최저' : `${obs?.obsStnName} AWS`;
+      const source = pair ? pair.label + '터널 격자' : `${obs?.obsStnName} AWS`;
       const time = formatKstHm(pair?.time ?? obs?.obsTimeKst).slice(6);
       const current = Number.isFinite(value)
         ? `현재 ${value.toFixed(1)}°C (${source} · ${time})` : '현재 기온 미수신';
@@ -1913,7 +1913,7 @@ function renderShort6Tab(enriched) {
     const obs = freshAwsObservation(state.awsByRegion.get(r.id), now);
     const pair = r.id === 'gaya' ? gayaMinimum(gayaReadings, now) : null;
     const value = pair?.temp ?? obs?.obsTemp;
-    const label = pair ? '격자 최저' : obs?.obsStnName || 'AWS';
+    const label = pair ? pair.label : obs?.obsStnName || 'AWS';
     const source = pair?.title || formatAwsSource(obs) || '기상청 AWS 최신 기온 미수신';
     const obsTime = formatKstHm(pair?.time ?? obs?.obsTimeKst).slice(6);
     const reading = Number.isFinite(value) ? value.toFixed(1) + '°' : '—';
