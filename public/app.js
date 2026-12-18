@@ -1,8 +1,10 @@
+import { renderRoadSummary, bothDirectionLevel } from './road-summary.js';
+import { sectionRuns } from './rwis-display.js?v=compact4';
 import './road-push-ui.js?v=warning-details';
 import { canReceiveRwisAlert, defaultAlertScope, hasRwisAlertPreference } from './rwis-browser-alerts.js';
 import { sharedAlertTimes, sharedIceAlertItems, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=warning-details';
-import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries } from './rwis-data.js';
+import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries, selectFsmDisplay } from './rwis-data.js';
 import { matchWatchedWarningZone } from './rwis-scope.js';
 import { mountCctv } from './cctv-player.js';
 import { dailyPrecipReading, loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
@@ -487,6 +489,27 @@ let pendingBranchAlert = null;
 let sharedWarningContext = null;
 let footerAlertTimes = [];
 const legacyWarningContext = new Map();
+let legacyRoadSummary = [];
+let homeWarningDelayed = false;
+$('rwisCompactSummary').addEventListener('click', () => $('rwisSummaryDetails').showModal());
+
+function renderHomeSummary() {
+  const { report, delayed: warningStale, roadStale } = sharedWarningContext || {};
+  let allRuns = legacyRoadSummary;
+  if (report) {
+    const display = selectFsmDisplay(null, report.fsmDisplay);
+    const { zones } = enrichZonesWithBionda({ collectedZones: display?.zones || report.zones });
+    allRuns = sectionRuns(zones.map(({ name, suffix, fsm }) => {
+      const stale = roadStale || report.zones[suffix]?.held;
+      const level = bothDirectionLevel(fsm, stale);
+      return { name, level, held: level != null && !display && Boolean(stale),
+        fallback: level != null && Boolean(fsm.mergedFrom) };
+    }));
+  }
+  const checking = report ? !report.sources.warnings.lastReceivedAt : !legacyWarningContext.size;
+  renderRoadSummary({ allRuns, entries: mainSectorWarnings(), checking,
+    delayed: checking || homeWarningDelayed || warningStale });
+}
 
 function cacheMainSectorWarnings(place, warnings, fresh) {
   const key = coord(place);
@@ -538,6 +561,12 @@ function syncMainIceAlerts(gen, rwis, risk = null) {
   const enriched = enrichZonesWithBionda({ rwisZones: zones, roadRisk: risk, roadStations });
   const fsmTime = rwis?.tm?.FR || (typeof rwis?.tm === 'string' ? rwis.tm : '');
   const frgTime = risk?.sources?.frgTmKst || risk?.tmKst;
+  legacyRoadSummary = sectionRuns(enriched.zones.map(({ name, fsm }) => {
+    const held = fsm.hasLive && rwis?.sources?.FR?.status === 'held';
+    const level = bothDirectionLevel(fsm, held);
+    return { name, level, held: level != null && held, fallback: level != null && Boolean(fsm.mergedFrom) };
+  }));
+  renderHomeSummary();
   iceAlertModal.update({
     items: branchAlertItems(enriched.zones, { fsmTime, frgTime }), roadStations,
     tmKst: fsmTime || frgTime
@@ -2028,6 +2057,7 @@ async function pollWarnings(force = false, hard = false) {
       r.checked = doneAt;
     }
     checkRiskDiffs();
+    renderHomeSummary();
     iceAlertModal.refreshWarningContext();
     render();
   })().finally(() => {
@@ -2267,6 +2297,7 @@ export async function refresh(forceOrOpts = false) {
           bundledKeys.add(coord(p));
         }
       }
+      renderHomeSummary();
       iceAlertModal.refreshWarningContext();
       render();
       return true;
@@ -2953,7 +2984,9 @@ hydrateOverviewFromCache();
 startSharedAlertFeed(({ report, mode, delayed }) => {
   const wasShared = branchAlertMode === 'shared';
   branchAlertMode = mode;
-  sharedWarningContext = report ? { report, delayed: delayed || report.sources.warnings.stale } : null;
+  if (wasShared && !report) legacyRoadSummary = [];
+  sharedWarningContext = report ? { report, roadStale: delayed, delayed: delayed || report.sources.warnings.stale } : null;
+  renderHomeSummary();
   iceAlertModal.refreshWarningContext();
   footerAlertTimes = sharedAlertTimes(report, delayed, { showWarningDelay: false });
   updateUnifiedGlobalStamp();
@@ -2974,6 +3007,10 @@ route();
 startOfficialWarningNotices(null, {
   deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning'),
   onStatus: ready => { officialWarningFeedReady = ready; },
+  onHealth: (health, unavailable) => {
+    homeWarningDelayed = unavailable || health?.delayed === true;
+    renderHomeSummary();
+  },
   onNotice: events => {
     const now = Date.now();
     const cleared = events.every(event => ['해제', '변경해제'].includes(event.action) && event.effectiveAt <= now);

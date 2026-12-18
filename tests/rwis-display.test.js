@@ -134,3 +134,29 @@ test('두 줄 요약의 위험·주의 순위와 떨어진 미확인 구간 및 
     { level: null, names: ['0↔2', '5↔6', '7↔8'] }
   ]);
 });
+
+test('홈과 지도 두 줄 요약은 발효 경보, 주의보, 도로 위험, 주의 순으로 선택한다', async () => {
+  const { summaryRows } = await import('../public/road-summary.js');
+  const runs = [3, 2, null].map((level, i) => ({ level, start: String(i), end: String(i+1) }));
+  const entries = ['주의보', '경보'].map(level => ({ level, title: '대설' + level, region: { name: '함양중부' } }));
+  assert.deepEqual(summaryRows(runs, entries, false).groups.map(g => g.label), ['대설경보','대설주의보']);
+  assert.deepEqual(summaryRows(runs, entries, true).groups.slice(0, 2).map(g => g.level), [3,2]);
+  assert.deepEqual(summaryRows(runs, [], false).groups.map(g => g.level), [3,2,null]);
+});
+
+test('홈과 지도 양방향 등급에서 미수신·직전 안전은 미확인으로 유지한다', async () => {
+  const { bothDirectionLevel } = await import('../public/road-summary.js');
+  const safe = { rawMax: 0, rawE: 0, rawS: 0 };
+  assert.equal(bothDirectionLevel(safe, false), 0);
+  assert.equal(bothDirectionLevel(safe, true), null);
+  assert.equal(bothDirectionLevel({ ...safe, rawE: null }), null);
+  assert.equal(bothDirectionLevel({ ...safe, complete: false }), null);
+  assert.equal(bothDirectionLevel({ ...safe, rawMax: 3 }, true), 3);
+});
+
+test('수신이 끊긴 구간이 있을 때 관심을 유지하고 안전은 마지막에만 요약한다', async () => {
+  const { summaryRows } = await import('../public/road-summary.js');
+  const runs = [1, 0, null].map((level, i) => ({ level, start: String(i), end: String(i+1) }));
+  assert.deepEqual(summaryRows(runs, [], false).groups.map(g => g.level), [1, null]);
+  assert.deepEqual(summaryRows([runs[1]], [], false).groups.map(g => g.level), [0]);
+});

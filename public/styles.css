@@ -3051,3 +3051,76 @@ body.dark-mode .src-micro-tag.is-model {
   #roadPushForm .alert-tools { grid-column: 2; }
   #roadPushForm :is(#pushResult, #pushTestHint) { grid-column: 1 / -1; }
 }
+
+
+/* Same two-line status strip on the weather overview and the compact RWIS map. */
+#rwisCompactSummary:not(:empty) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  flex: none;
+  width: 100%;
+  padding: 6px 9px;
+  min-height: 40px;
+  gap: 3px 6px;
+  align-content: center;
+  border: none;
+  border-radius: 0;
+  color: #edfbff;
+  background: linear-gradient(100deg, #10353b, #112537);
+  box-shadow: inset 0 -1px #78c6cb36;
+  font-size: clamp(12px, 3.15vw, 14px);
+  font-weight: 750;
+  letter-spacing: -.035em;
+  text-align: start;
+}
+#rwisCompactSummary::after {
+  content: '›';
+  grid-column: 2;
+  grid-row: 1 / -1;
+  align-self: center;
+  font-size: 18px;
+  line-height: 1;
+  opacity: .75;
+}
+#rwisCompactSummary:has(.summary-line + .summary-line) { grid-template-rows: auto auto; }
+.summary-line {
+  min-width: 0;
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  line-height: 1.55;
+}
+.summary-line > span { overflow: hidden; text-overflow: ellipsis; }
+.summary-line b {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #53667e;
+  color: white;
+}
+.summary-line .grade-3 { background: #c62647; }
+.summary-line .grade-2 { background: #ffbd65; color: #321d03; }
+.summary-line .grade-1 { background: #fde047; color: #302610; }
+.summary-line .grade-0 { background: #087773; }
+.summary-line strong, .summary-line b, .summary-line small { flex: none; }
+.summary-line strong { color: #cce9ec; }
+.summary-line small { color: #b9dce2; }
+#rwisCompactSummary.home-road-summary:empty { display: none; }
+#rwisCompactSummary.home-road-summary:not(:empty) {
+  display: grid;
+  padding: 8px max(12px, (100vw - 1280px) / 2);
+  min-height: 44px;
+}
+.home-road-summary .summary-line { justify-content: center; gap: 8px; }
+.home-summary-details header { display: flex; align-items: center; justify-content: space-between; }
+.home-summary-details h2 { font-size: 1rem; }
+.home-summary-details ul { padding: 0; list-style: none; }
+.home-summary-details li { padding: 7px 0; border-bottom: 1px solid var(--border); }
+.home-summary-details p { font-weight: 800; }
+.home-summary-details button { min-height: 44px; }
+@media (max-width: 480px) {
+  .home-road-summary .summary-line { gap: 5px; justify-content: flex-start; }
+}
+@media (max-width: 360px) {
+  #rwisCompactSummary .summary-line { gap: 3px; }
+}

@@ -1,4 +1,5 @@
-import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns, mapSummaryGroups } from './rwis-display.js?v=compact4';
+import { renderRoadSummary, bothDirectionLevel } from './road-summary.js';
+import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js?v=compact4';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js?v=warning-details';
@@ -460,8 +461,7 @@ function getZoneRawLevel(zone) {
   const delayed = state.metric === 'vir' ? holdsVisibility(zone) : sharedDelayed || sharedReport?.zones?.[zone.suffix]?.held;
   if (state.dir === 'E') return delayed && bucket.rawE === 0 ? null : bucket.rawE;
   if (state.dir === 'S') return delayed && bucket.rawS === 0 ? null : bucket.rawS;
-  if (bucket.rawMax === 0 && (bucket.rawE == null || bucket.rawS == null || bucket.complete === false || delayed)) return null;
-  return bucket.rawMax;
+  return bothDirectionLevel(bucket, delayed);
 }
 
 function holdsVisibility(zone) {
@@ -602,32 +602,6 @@ function drawRwisLinkPaths({ links, slot }, direction, G, casing, selectedCasing
   return [`<path${highlight} d="${casingPath}" fill="none" stroke="${casing}" stroke-width="${lane + 4}" stroke-linejoin="round" pointer-events="none"/>`, ...shapes, ...details];
 }
 
-function renderCompactSummary(heading, dirLabel, runs, allRuns) {
-  const { entries, complete, payload } = currentWarningsForBulletin();
-  const delayed = !complete || warningHealthSummary(bulletinHealth, bulletinHealthUnavailable).delayed;
-  const { warnings, roads } = mapSummaryGroups(runs, delayed ? [] : entries);
-  const groups = warnings.length ? warnings : roads;
-  const summary = $('rwisCompactSummary');
-  const icon = state.metric === 'vir' ? '👁️' : '❄️';
-  const lines = groups.slice(0, 2).map(({ level, label, icon: symbol, names }, i) => {
-    const title = !i && !warnings.length ? `<strong>${icon} ${heading}</strong>` : '';
-    const badge = label ? `${symbol} ${esc(label)}` : LEVEL_NAME[level] || '미확인';
-    const more = i === 1 && groups.length > 2 ? `<small>+${groups.length - 2}</small>` : '';
-    return `<span class="summary-line">${title}<b class="grade-${level}">${badge}</b><span>${esc(names.join(', '))}</span>${more}</span>`;
-  });
-  summary.innerHTML = lines.join('');
-  summary.setAttribute('aria-label', groups.map(g =>
-    (g.label || LEVEL_NAME[g.level] || '미확인') + ' ' + g.names.join(', ')).join(' · ') + ' · 특보와 구간 전체 보기');
-  const warningLines = entries.map(e => (delayed || e.held ? '직전 · ' : '') + e.line);
-  if (delayed) warningLines.unshift(payload ? '특보 확인 지연' : '특보 확인 중');
-  $('rwisSummaryWarnings').innerHTML = (warningLines.length ? warningLines : ['관할 발효 특보 없음'])
-    .map(line => `<li>${esc(line)}</li>`).join('');
-  $('rwisSummaryDirection').textContent = `${state.metric === 'vir' ? '가시거리' : '도로살얼음'} · ${dirLabel}`;
-  $('rwisSummaryRoads').innerHTML = allRuns.map(({ start, end, level, held, fallback }) =>
-    `<li>${LEVEL_NAME[level] || '미확인'} · ${esc(start)}↔${esc(end)}${held ? ' (직전)' : fallback ? ' (참고)' : ''}</li>`).join('');
-  return warnings;
-}
-
 /* ───────────────────── 50인치 TV SVG 노선도 렌더 ───────────────────── */
 function renderCorridorMap(enriched) {
   const stage = $('rwisMapStage');
@@ -734,7 +708,11 @@ function renderCorridorMap(enriched) {
   const stampColor = isLight ? '#35585b' : '#8fb2d4';
   const heading = (state.metric === 'vir' ? '가시거리' : '도로살얼음') +
     (alerts.some(r => r.level >= 2) ? ' 위험구간' : ' 구간 현황');
-  const activeWarnings = renderCompactSummary(heading, dirLabel, runs, allRuns);
+  const { entries, complete, payload } = currentWarningsForBulletin();
+  const activeWarnings = renderRoadSummary({
+    metric: state.metric, dirLabel, allRuns, entries, checking: !payload,
+    delayed: !complete || warningHealthSummary(bulletinHealth, bulletinHealthUnavailable).delayed
+  });
   const chipWidth = 96;
   const columns = Math.ceil(runs.length / 2);
   const leftWidth = G.w - 2 * 28 - 4 * (chipWidth + 9) - (showClock ? 190 : 0);
@@ -1468,6 +1446,7 @@ function renderZoneCards(enriched) {
         selectZone(suffix);
         setSideTab('cctv');
         renderAll();
+        if (isCompactMapBigViewport()) focusCctvTab();
         return;
       }
       openSectionDetail(suffix, '.rzc-open-detail');
@@ -1560,13 +1539,27 @@ $('rwisSectionDetail').addEventListener('close', () => {
   target?.focus({ preventScroll: true });
 });
 
+function focusCctvTab() {
+  const tab = document.querySelector('[data-side-tab="cctv"]');
+  $('sidePanelCctv').scrollTop = 0;
+  $('cctvPointList').scrollTop = 0;
+  tab.focus({ preventScroll: true });
+  if (!isCompactMapBigViewport()) return;
+  const tabs = tab.parentElement;
+  tabs.style.scrollMarginTop = ($('rwisToolbar').getBoundingClientRect().height + 6) + 'px';
+  tabs.scrollIntoView({
+    block: 'start',
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+  });
+}
+
 $('rwisSectionCctv').addEventListener('click', () => {
   if (sectionDetail) sectionDetail.trigger = null;
   $('rwisSectionDetail').close();
   setMapMode('default');
   setSideTab('cctv');
-  $('sidePanelCctv').scrollIntoView({ block: 'nearest' });
-  document.querySelector('[data-side-tab="cctv"]')?.focus({ preventScroll: true });
+  if (!isCompactMapBigViewport()) $('sidePanelCctv').scrollIntoView({ block: 'nearest' });
+  focusCctvTab();
 });
 
 const SECTION_LINK = new URLSearchParams(location.search);
@@ -1809,6 +1802,12 @@ function currentWarningsForBulletin() {
   const payload = sharedReport ? sharedWarnings(sharedReport, sharedDelayed) : state.warningsPayload;
   const complete = hasCompleteWarningCoverage(payload);
   const incoming = extractRegionWarningsMap(payload);
+  // The collector retains a missed warning until a second snapshot confirms removal.
+  for (const [region, rows] of incoming) {
+    if (rows.some(w => w.missingSince != null)) {
+      incoming.set(region, rows.map(w => w.missingSince == null ? w : { ...w, held: true }));
+    }
+  }
   if (complete) lastWarningRegions = incoming;
   const previous = lastWarningRegions || new Map(Object.entries(state.warningHistory?.activeByRegion || {}));
   const byRegion = complete ? incoming : new Map([...incoming].map(([region, rows]) =>
