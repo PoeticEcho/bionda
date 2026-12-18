@@ -1,19 +1,19 @@
 {
   "ok": true,
   "mode": "short-term-12",
-  "snapshotId": "kma-short15-202612181100-202612181040",
-  "updatedAt": "2026-12-18T02:02:18.622Z",
+  "snapshotId": "kma-short15-202612181100-202612181100",
+  "updatedAt": "2026-12-18T02:25:32.692Z",
   "uniqueGridCount": 14,
   "sources": {
     "shortBase": "2026-12-18T11:00:00+09:00",
     "latestShortBase": "2026-12-18T11:00:00+09:00",
-    "ultraBase": "2026-12-18T10:40:00+09:00",
-    "latestUltraBase": "2026-12-18T10:40:00+09:00",
+    "ultraBase": "2026-12-18T11:00:00+09:00",
+    "latestUltraBase": "2026-12-18T11:00:00+09:00",
     "shortBases": [
       "2026-12-18T11:00:00+09:00"
     ],
     "ultraBases": [
-      "2026-12-18T10:40:00+09:00"
+      "2026-12-18T11:00:00+09:00"
     ],
     "mixedGeneration": false,
     "isFallback": false,
@@ -78,7 +78,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -90,7 +90,7 @@
           "isTomorrow": false,
           "hourKst": 12,
           "isNight": false,
-          "temp": 4,
+          "temp": 3,
           "humidity": 75,
           "pop": 30,
           "pty": "0",
@@ -103,12 +103,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 1,
+          "wind": 0,
           "vec": 0,
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -118,8 +118,8 @@
           "isTomorrow": false,
           "hourKst": 13,
           "isNight": false,
-          "temp": 6,
-          "humidity": 65,
+          "temp": 5,
+          "humidity": 70,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -136,7 +136,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -146,8 +146,8 @@
           "isTomorrow": false,
           "hourKst": 14,
           "isNight": false,
-          "temp": 9,
-          "humidity": 55,
+          "temp": 8,
+          "humidity": 60,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -160,11 +160,11 @@
           "amount": null,
           "snow": null,
           "wind": 2,
-          "vec": 315,
-          "windDir": "북서",
+          "vec": 0,
+          "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -174,7 +174,7 @@
           "isTomorrow": false,
           "hourKst": 15,
           "isNight": false,
-          "temp": 9,
+          "temp": 8,
           "humidity": 50,
           "pop": 30,
           "pty": "0",
@@ -192,7 +192,7 @@
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -220,7 +220,7 @@
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -232,11 +232,11 @@
           "isNight": false,
           "temp": 6,
           "humidity": 55,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -246,8 +246,8 @@
           "wind": 2,
           "vec": 0,
           "windDir": "북",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -1100,8 +1100,8 @@
           "firstFreezingTime": null,
           "overlapHours": 0,
           "firstOverlapTime": null,
-          "minTemp": 4,
-          "maxTemp": 9,
+          "minTemp": 3,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -1116,7 +1116,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": 2,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -1131,7 +1131,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -2,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -1146,7 +1146,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -2,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -1174,7 +1174,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -1200,11 +1200,11 @@
           "amount": null,
           "snow": null,
           "wind": 1,
-          "vec": 315,
-          "windDir": "북서",
+          "vec": 0,
+          "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -1214,7 +1214,35 @@
           "isTomorrow": false,
           "hourKst": 13,
           "isNight": false,
-          "temp": 7,
+          "temp": 6,
+          "humidity": 70,
+          "pop": 30,
+          "pty": "0",
+          "lightning": false,
+          "sky": "4",
+          "skyLabel": "흐림",
+          "type": "없음",
+          "wet": false,
+          "rainMm": 0,
+          "snowCm": 0,
+          "amount": null,
+          "snow": null,
+          "wind": 1,
+          "vec": 315,
+          "windDir": "북서",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
+          "release": "2026-12-18T11:00:00+09:00"
+        },
+        {
+          "offset": 2,
+          "time": "2026-12-18T14:00:00+09:00",
+          "dateLabel": "12-18",
+          "dayNum": 18,
+          "isTomorrow": false,
+          "hourKst": 14,
+          "isNight": false,
+          "temp": 8,
           "humidity": 65,
           "pop": 30,
           "pty": "0",
@@ -1228,22 +1256,22 @@
           "amount": null,
           "snow": null,
           "wind": 2,
-          "vec": 315,
-          "windDir": "북서",
+          "vec": 0,
+          "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
-          "offset": 2,
-          "time": "2026-12-18T14:00:00+09:00",
+          "offset": 3,
+          "time": "2026-12-18T15:00:00+09:00",
           "dateLabel": "12-18",
           "dayNum": 18,
           "isTomorrow": false,
-          "hourKst": 14,
+          "hourKst": 15,
           "isNight": false,
-          "temp": 9,
-          "humidity": 60,
+          "temp": 8,
+          "humidity": 50,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -1260,35 +1288,7 @@
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
-        },
-        {
-          "offset": 3,
-          "time": "2026-12-18T15:00:00+09:00",
-          "dateLabel": "12-18",
-          "dayNum": 18,
-          "isTomorrow": false,
-          "hourKst": 15,
-          "isNight": false,
-          "temp": 9,
-          "humidity": 50,
-          "pop": 30,
-          "pty": "0",
-          "lightning": false,
-          "sky": "4",
-          "skyLabel": "흐림",
-          "type": "없음",
-          "wet": false,
-          "rainMm": 0,
-          "snowCm": 0,
-          "amount": null,
-          "snow": null,
-          "wind": 4,
-          "vec": 0,
-          "windDir": "북",
-          "source": "초단기예보",
-          "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -1316,7 +1316,7 @@
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -1328,11 +1328,11 @@
           "isNight": false,
           "temp": 6,
           "humidity": 50,
-          "pop": 0,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "1",
-          "skyLabel": "맑음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -1342,8 +1342,8 @@
           "wind": 3,
           "vec": 0,
           "windDir": "북",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -2197,11 +2197,11 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": 5,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h12": {
           "hoursCount": 12,
@@ -2212,11 +2212,11 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": 2,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h24": {
           "hoursCount": 24,
@@ -2227,7 +2227,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -1,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -2242,7 +2242,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -1,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -2270,7 +2270,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -2282,7 +2282,7 @@
           "isTomorrow": false,
           "hourKst": 12,
           "isNight": false,
-          "temp": 4,
+          "temp": 5,
           "humidity": 75,
           "pop": 30,
           "pty": "0",
@@ -2300,7 +2300,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -2311,7 +2311,35 @@
           "hourKst": 13,
           "isNight": false,
           "temp": 6,
-          "humidity": 65,
+          "humidity": 70,
+          "pop": 30,
+          "pty": "0",
+          "lightning": false,
+          "sky": "4",
+          "skyLabel": "흐림",
+          "type": "없음",
+          "wet": false,
+          "rainMm": 0,
+          "snowCm": 0,
+          "amount": null,
+          "snow": null,
+          "wind": 1,
+          "vec": 315,
+          "windDir": "북서",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
+          "release": "2026-12-18T11:00:00+09:00"
+        },
+        {
+          "offset": 2,
+          "time": "2026-12-18T14:00:00+09:00",
+          "dateLabel": "12-18",
+          "dayNum": 18,
+          "isTomorrow": false,
+          "hourKst": 14,
+          "isNight": false,
+          "temp": 7,
+          "humidity": 60,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -2328,35 +2356,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
-        },
-        {
-          "offset": 2,
-          "time": "2026-12-18T14:00:00+09:00",
-          "dateLabel": "12-18",
-          "dayNum": 18,
-          "isTomorrow": false,
-          "hourKst": 14,
-          "isNight": false,
-          "temp": 8,
-          "humidity": 55,
-          "pop": 30,
-          "pty": "0",
-          "lightning": false,
-          "sky": "4",
-          "skyLabel": "흐림",
-          "type": "없음",
-          "wet": false,
-          "rainMm": 0,
-          "snowCm": 0,
-          "amount": null,
-          "snow": null,
-          "wind": 3,
-          "vec": 315,
-          "windDir": "북서",
-          "source": "초단기예보",
-          "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -2366,7 +2366,7 @@
           "isTomorrow": false,
           "hourKst": 15,
           "isNight": false,
-          "temp": 9,
+          "temp": 8,
           "humidity": 50,
           "pop": 30,
           "pty": "0",
@@ -2379,12 +2379,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 4,
+          "wind": 3,
           "vec": 0,
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -2412,7 +2412,7 @@
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -2424,11 +2424,11 @@
           "isNight": false,
           "temp": 6,
           "humidity": 50,
-          "pop": 0,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "1",
-          "skyLabel": "맑음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -2438,8 +2438,8 @@
           "wind": 3,
           "vec": 0,
           "windDir": "북",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -3292,12 +3292,12 @@
           "firstFreezingTime": null,
           "overlapHours": 0,
           "firstOverlapTime": null,
-          "minTemp": 4,
-          "maxTemp": 9,
+          "minTemp": 5,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h12": {
           "hoursCount": 12,
@@ -3308,11 +3308,11 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": 2,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h24": {
           "hoursCount": 24,
@@ -3323,7 +3323,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -1,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -3338,7 +3338,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -1,
-          "maxTemp": 9,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -3366,7 +3366,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -3378,7 +3378,7 @@
           "isTomorrow": false,
           "hourKst": 12,
           "isNight": false,
-          "temp": 4,
+          "temp": 3,
           "humidity": 75,
           "pop": 30,
           "pty": "0",
@@ -3391,12 +3391,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 1,
+          "wind": 0,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -3406,8 +3406,8 @@
           "isTomorrow": false,
           "hourKst": 13,
           "isNight": false,
-          "temp": 6,
-          "humidity": 65,
+          "temp": 5,
+          "humidity": 70,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -3424,7 +3424,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -3434,8 +3434,8 @@
           "isTomorrow": false,
           "hourKst": 14,
           "isNight": false,
-          "temp": 9,
-          "humidity": 55,
+          "temp": 7,
+          "humidity": 60,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -3447,12 +3447,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -3462,7 +3462,7 @@
           "isTomorrow": false,
           "hourKst": 15,
           "isNight": false,
-          "temp": 10,
+          "temp": 8,
           "humidity": 50,
           "pop": 30,
           "pty": "0",
@@ -3475,12 +3475,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 0,
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -3503,12 +3503,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 0,
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -3520,11 +3520,11 @@
           "isNight": false,
           "temp": 6,
           "humidity": 55,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -3534,8 +3534,8 @@
           "wind": 2,
           "vec": 0,
           "windDir": "북",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -4388,12 +4388,12 @@
           "firstFreezingTime": null,
           "overlapHours": 0,
           "firstOverlapTime": null,
-          "minTemp": 4,
-          "maxTemp": 10,
+          "minTemp": 3,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 3
+          "maxWind": 2
         },
         "h12": {
           "hoursCount": 12,
@@ -4404,7 +4404,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": 2,
-          "maxTemp": 10,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -4419,7 +4419,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -2,
-          "maxTemp": 10,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -4434,7 +4434,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -2,
-          "maxTemp": 10,
+          "maxTemp": 8,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -4462,7 +4462,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -4475,7 +4475,7 @@
           "hourKst": 12,
           "isNight": false,
           "temp": 4,
-          "humidity": 65,
+          "humidity": 70,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -4487,12 +4487,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 0,
-          "vec": 270,
-          "windDir": "서",
+          "wind": 1,
+          "vec": 45,
+          "windDir": "북동",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -4515,12 +4515,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 1,
-          "vec": 270,
-          "windDir": "서",
+          "wind": 0,
+          "vec": 0,
+          "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -4530,7 +4530,7 @@
           "isTomorrow": false,
           "hourKst": 14,
           "isNight": false,
-          "temp": 5,
+          "temp": 4,
           "humidity": 55,
           "pop": 30,
           "pty": "0",
@@ -4543,12 +4543,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -4576,7 +4576,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -4599,12 +4599,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -4616,11 +4616,11 @@
           "isNight": false,
           "temp": 2,
           "humidity": 60,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -4630,8 +4630,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -5558,7 +5558,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -5584,11 +5584,11 @@
           "amount": null,
           "snow": null,
           "wind": 0,
-          "vec": 225,
-          "windDir": "남서",
+          "vec": 45,
+          "windDir": "북동",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -5598,8 +5598,8 @@
           "isTomorrow": false,
           "hourKst": 13,
           "isNight": false,
-          "temp": 6,
-          "humidity": 55,
+          "temp": 5,
+          "humidity": 60,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -5611,12 +5611,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 1,
-          "vec": 270,
-          "windDir": "서",
+          "wind": 0,
+          "vec": 315,
+          "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -5644,7 +5644,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -5667,12 +5667,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -5700,7 +5700,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -5712,11 +5712,11 @@
           "isNight": false,
           "temp": 4,
           "humidity": 60,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -5726,8 +5726,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -6585,7 +6585,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 3
+          "maxWind": 2
         },
         "h12": {
           "hoursCount": 12,
@@ -6654,7 +6654,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -6679,12 +6679,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 1,
-          "vec": 0,
-          "windDir": "북",
+          "wind": 0,
+          "vec": 135,
+          "windDir": "남동",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -6695,7 +6695,7 @@
           "hourKst": 13,
           "isNight": false,
           "temp": 6,
-          "humidity": 60,
+          "humidity": 65,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -6707,12 +6707,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 2,
-          "vec": 315,
-          "windDir": "북서",
+          "wind": 0,
+          "vec": 270,
+          "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -6723,7 +6723,7 @@
           "hourKst": 14,
           "isNight": false,
           "temp": 7,
-          "humidity": 50,
+          "humidity": 55,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -6735,12 +6735,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 1,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -6763,12 +6763,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -6791,12 +6791,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -6808,11 +6808,11 @@
           "isNight": false,
           "temp": 5,
           "humidity": 60,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -6822,8 +6822,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -7681,7 +7681,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 3
+          "maxWind": 2
         },
         "h12": {
           "hoursCount": 12,
@@ -7752,7 +7752,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -7777,12 +7777,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 1,
-          "vec": 0,
-          "windDir": "북",
+          "wind": 0,
+          "vec": 135,
+          "windDir": "남동",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -7793,7 +7793,7 @@
           "hourKst": 13,
           "isNight": false,
           "temp": 6,
-          "humidity": 60,
+          "humidity": 65,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -7805,12 +7805,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 2,
-          "vec": 315,
-          "windDir": "북서",
+          "wind": 0,
+          "vec": 270,
+          "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -7821,7 +7821,7 @@
           "hourKst": 14,
           "isNight": false,
           "temp": 7,
-          "humidity": 50,
+          "humidity": 55,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -7833,12 +7833,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 1,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -7861,12 +7861,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -7889,12 +7889,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -7906,11 +7906,11 @@
           "isNight": false,
           "temp": 5,
           "humidity": 60,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -7920,8 +7920,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -8779,7 +8779,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 3
+          "maxWind": 2
         },
         "h12": {
           "hoursCount": 12,
@@ -8850,7 +8850,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -8862,8 +8862,8 @@
           "isTomorrow": false,
           "hourKst": 12,
           "isNight": false,
-          "temp": 5,
-          "humidity": 70,
+          "temp": 6,
+          "humidity": 65,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -8876,11 +8876,11 @@
           "amount": null,
           "snow": null,
           "wind": 1,
-          "vec": 315,
-          "windDir": "북서",
+          "vec": 270,
+          "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -8890,7 +8890,7 @@
           "isTomorrow": false,
           "hourKst": 13,
           "isNight": false,
-          "temp": 6,
+          "temp": 7,
           "humidity": 55,
           "pop": 30,
           "pty": "0",
@@ -8903,12 +8903,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 2,
-          "vec": 315,
-          "windDir": "북서",
+          "wind": 1,
+          "vec": 270,
+          "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -8931,12 +8931,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -8959,12 +8959,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -8992,7 +8992,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -9004,11 +9004,11 @@
           "isNight": false,
           "temp": 4,
           "humidity": 60,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -9018,8 +9018,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -9877,7 +9877,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 3
+          "maxWind": 2
         },
         "h12": {
           "hoursCount": 12,
@@ -9946,7 +9946,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -9972,11 +9972,11 @@
           "amount": null,
           "snow": null,
           "wind": 1,
-          "vec": 0,
-          "windDir": "북",
+          "vec": 45,
+          "windDir": "북동",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -9986,7 +9986,7 @@
           "isTomorrow": false,
           "hourKst": 13,
           "isNight": false,
-          "temp": 5,
+          "temp": 6,
           "humidity": 50,
           "pop": 30,
           "pty": "0",
@@ -10000,11 +10000,11 @@
           "amount": null,
           "snow": null,
           "wind": 1,
-          "vec": 270,
-          "windDir": "서",
+          "vec": 315,
+          "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -10027,12 +10027,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -10060,7 +10060,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -10083,12 +10083,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 3,
+          "wind": 2,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -10114,8 +10114,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -10969,7 +10969,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": 2,
-          "maxTemp": 5,
+          "maxTemp": 6,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -10984,7 +10984,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -1,
-          "maxTemp": 5,
+          "maxTemp": 6,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -10999,7 +10999,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -5,
-          "maxTemp": 5,
+          "maxTemp": 6,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -11014,7 +11014,7 @@
           "overlapHours": 0,
           "firstOverlapTime": null,
           "minTemp": -5,
-          "maxTemp": 5,
+          "maxTemp": 6,
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
@@ -11042,7 +11042,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -11072,7 +11072,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -11082,7 +11082,7 @@
           "isTomorrow": false,
           "hourKst": 13,
           "isNight": false,
-          "temp": 8,
+          "temp": 7,
           "humidity": 50,
           "pop": 30,
           "pty": "0",
@@ -11095,12 +11095,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 4,
+          "wind": 3,
           "vec": 270,
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -11128,7 +11128,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -11156,7 +11156,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -11184,7 +11184,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -11196,11 +11196,11 @@
           "isNight": false,
           "temp": 6,
           "humidity": 55,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -11210,8 +11210,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -12138,7 +12138,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -12151,7 +12151,7 @@
           "hourKst": 12,
           "isNight": false,
           "temp": 7,
-          "humidity": 55,
+          "humidity": 60,
           "pop": 30,
           "pty": "0",
           "lightning": false,
@@ -12163,12 +12163,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 4,
+          "wind": 3,
           "vec": 270,
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -12179,6 +12179,34 @@
           "hourKst": 13,
           "isNight": false,
           "temp": 7,
+          "humidity": 60,
+          "pop": 30,
+          "pty": "0",
+          "lightning": false,
+          "sky": "4",
+          "skyLabel": "흐림",
+          "type": "없음",
+          "wet": false,
+          "rainMm": 0,
+          "snowCm": 0,
+          "amount": null,
+          "snow": null,
+          "wind": 4,
+          "vec": 270,
+          "windDir": "서",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
+          "release": "2026-12-18T11:00:00+09:00"
+        },
+        {
+          "offset": 2,
+          "time": "2026-12-18T14:00:00+09:00",
+          "dateLabel": "12-18",
+          "dayNum": 18,
+          "isTomorrow": false,
+          "hourKst": 14,
+          "isNight": false,
+          "temp": 7,
           "humidity": 55,
           "pop": 30,
           "pty": "0",
@@ -12196,35 +12224,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
-        },
-        {
-          "offset": 2,
-          "time": "2026-12-18T14:00:00+09:00",
-          "dateLabel": "12-18",
-          "dayNum": 18,
-          "isTomorrow": false,
-          "hourKst": 14,
-          "isNight": false,
-          "temp": 7,
-          "humidity": 50,
-          "pop": 30,
-          "pty": "0",
-          "lightning": false,
-          "sky": "4",
-          "skyLabel": "흐림",
-          "type": "없음",
-          "wet": false,
-          "rainMm": 0,
-          "snowCm": 0,
-          "amount": null,
-          "snow": null,
-          "wind": 4,
-          "vec": 270,
-          "windDir": "서",
-          "source": "초단기예보",
-          "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -12252,7 +12252,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -12280,7 +12280,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -12292,11 +12292,11 @@
           "isNight": false,
           "temp": 5,
           "humidity": 60,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -12306,8 +12306,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -13234,7 +13234,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -13247,6 +13247,34 @@
           "hourKst": 12,
           "isNight": false,
           "temp": 6,
+          "humidity": 60,
+          "pop": 30,
+          "pty": "0",
+          "lightning": false,
+          "sky": "4",
+          "skyLabel": "흐림",
+          "type": "없음",
+          "wet": false,
+          "rainMm": 0,
+          "snowCm": 0,
+          "amount": null,
+          "snow": null,
+          "wind": 3,
+          "vec": 270,
+          "windDir": "서",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
+          "release": "2026-12-18T11:00:00+09:00"
+        },
+        {
+          "offset": 1,
+          "time": "2026-12-18T13:00:00+09:00",
+          "dateLabel": "12-18",
+          "dayNum": 18,
+          "isTomorrow": false,
+          "hourKst": 13,
+          "isNight": false,
+          "temp": 7,
           "humidity": 55,
           "pop": 30,
           "pty": "0",
@@ -13264,35 +13292,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
-        },
-        {
-          "offset": 1,
-          "time": "2026-12-18T13:00:00+09:00",
-          "dateLabel": "12-18",
-          "dayNum": 18,
-          "isTomorrow": false,
-          "hourKst": 13,
-          "isNight": false,
-          "temp": 8,
-          "humidity": 50,
-          "pop": 30,
-          "pty": "0",
-          "lightning": false,
-          "sky": "4",
-          "skyLabel": "흐림",
-          "type": "없음",
-          "wet": false,
-          "rainMm": 0,
-          "snowCm": 0,
-          "amount": null,
-          "snow": null,
-          "wind": 4,
-          "vec": 270,
-          "windDir": "서",
-          "source": "초단기예보",
-          "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 2,
@@ -13315,12 +13315,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 5,
+          "wind": 4,
           "vec": 270,
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -13348,7 +13348,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -13376,7 +13376,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -13388,11 +13388,11 @@
           "isNight": false,
           "temp": 5,
           "humidity": 60,
-          "pop": 20,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "3",
-          "skyLabel": "구름 많음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -13402,8 +13402,8 @@
           "wind": 2,
           "vec": 315,
           "windDir": "북서",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -14261,7 +14261,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 5
+          "maxWind": 4
         },
         "h12": {
           "hoursCount": 12,
@@ -14276,7 +14276,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 5
+          "maxWind": 4
         },
         "h24": {
           "hoursCount": 24,
@@ -14291,7 +14291,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 5
+          "maxWind": 4
         },
         "tomorrow": {
           "hoursCount": 36,
@@ -14306,7 +14306,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 5
+          "maxWind": 4
         }
       },
       "sharedGridRegions": []
@@ -14330,7 +14330,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -14360,7 +14360,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -14369,6 +14369,34 @@
           "dayNum": 18,
           "isTomorrow": false,
           "hourKst": 13,
+          "isNight": false,
+          "temp": 7,
+          "humidity": 70,
+          "pop": 30,
+          "pty": "0",
+          "lightning": false,
+          "sky": "4",
+          "skyLabel": "흐림",
+          "type": "없음",
+          "wet": false,
+          "rainMm": 0,
+          "snowCm": 0,
+          "amount": null,
+          "snow": null,
+          "wind": 1,
+          "vec": 315,
+          "windDir": "북서",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
+          "release": "2026-12-18T11:00:00+09:00"
+        },
+        {
+          "offset": 2,
+          "time": "2026-12-18T14:00:00+09:00",
+          "dateLabel": "12-18",
+          "dayNum": 18,
+          "isTomorrow": false,
+          "hourKst": 14,
           "isNight": false,
           "temp": 7,
           "humidity": 65,
@@ -14388,35 +14416,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
-        },
-        {
-          "offset": 2,
-          "time": "2026-12-18T14:00:00+09:00",
-          "dateLabel": "12-18",
-          "dayNum": 18,
-          "isTomorrow": false,
-          "hourKst": 14,
-          "isNight": false,
-          "temp": 7,
-          "humidity": 60,
-          "pop": 30,
-          "pty": "0",
-          "lightning": false,
-          "sky": "4",
-          "skyLabel": "흐림",
-          "type": "없음",
-          "wet": false,
-          "rainMm": 0,
-          "snowCm": 0,
-          "amount": null,
-          "snow": null,
-          "wind": 3,
-          "vec": 315,
-          "windDir": "북서",
-          "source": "초단기예보",
-          "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -14439,12 +14439,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 4,
+          "wind": 3,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -14472,7 +14472,7 @@
           "windDir": "북",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -14484,11 +14484,11 @@
           "isNight": false,
           "temp": 5,
           "humidity": 50,
-          "pop": 0,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "1",
-          "skyLabel": "맑음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -14498,8 +14498,8 @@
           "wind": 3,
           "vec": 0,
           "windDir": "북",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -15357,7 +15357,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h12": {
           "hoursCount": 12,
@@ -15372,7 +15372,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h24": {
           "hoursCount": 24,
@@ -15426,7 +15426,7 @@
       "windowStart": "2026-12-18T12:00:00+09:00",
       "sources": {
         "short": "2026-12-18T11:00:00+09:00",
-        "ultra": "2026-12-18T10:40:00+09:00",
+        "ultra": "2026-12-18T11:00:00+09:00",
         "provider": "weather.go.kr"
       },
       "hours": [
@@ -15456,7 +15456,7 @@
           "windDir": "서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 1,
@@ -15467,6 +15467,34 @@
           "hourKst": 13,
           "isNight": false,
           "temp": 6,
+          "humidity": 65,
+          "pop": 30,
+          "pty": "0",
+          "lightning": false,
+          "sky": "4",
+          "skyLabel": "흐림",
+          "type": "없음",
+          "wet": false,
+          "rainMm": 0,
+          "snowCm": 0,
+          "amount": null,
+          "snow": null,
+          "wind": 2,
+          "vec": 270,
+          "windDir": "서",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
+          "release": "2026-12-18T11:00:00+09:00"
+        },
+        {
+          "offset": 2,
+          "time": "2026-12-18T14:00:00+09:00",
+          "dateLabel": "12-18",
+          "dayNum": 18,
+          "isTomorrow": false,
+          "hourKst": 14,
+          "isNight": false,
+          "temp": 7,
           "humidity": 60,
           "pop": 30,
           "pty": "0",
@@ -15484,35 +15512,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
-        },
-        {
-          "offset": 2,
-          "time": "2026-12-18T14:00:00+09:00",
-          "dateLabel": "12-18",
-          "dayNum": 18,
-          "isTomorrow": false,
-          "hourKst": 14,
-          "isNight": false,
-          "temp": 7,
-          "humidity": 55,
-          "pop": 30,
-          "pty": "0",
-          "lightning": false,
-          "sky": "4",
-          "skyLabel": "흐림",
-          "type": "없음",
-          "wet": false,
-          "rainMm": 0,
-          "snowCm": 0,
-          "amount": null,
-          "snow": null,
-          "wind": 3,
-          "vec": 315,
-          "windDir": "북서",
-          "source": "초단기예보",
-          "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 3,
@@ -15535,12 +15535,12 @@
           "snowCm": 0,
           "amount": null,
           "snow": null,
-          "wind": 4,
+          "wind": 3,
           "vec": 315,
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 4,
@@ -15568,7 +15568,7 @@
           "windDir": "북서",
           "source": "초단기예보",
           "popSource": "초단기예보",
-          "release": "2026-12-18T10:40:00+09:00"
+          "release": "2026-12-18T11:00:00+09:00"
         },
         {
           "offset": 5,
@@ -15580,11 +15580,11 @@
           "isNight": false,
           "temp": 5,
           "humidity": 50,
-          "pop": 0,
+          "pop": 30,
           "pty": "0",
           "lightning": false,
-          "sky": "1",
-          "skyLabel": "맑음",
+          "sky": "4",
+          "skyLabel": "흐림",
           "type": "없음",
           "wet": false,
           "rainMm": 0,
@@ -15594,8 +15594,8 @@
           "wind": 2,
           "vec": 0,
           "windDir": "북",
-          "source": "단기예보",
-          "popSource": "단기예보",
+          "source": "초단기예보",
+          "popSource": "초단기예보",
           "release": "2026-12-18T11:00:00+09:00"
         },
         {
@@ -16453,7 +16453,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h12": {
           "hoursCount": 12,
@@ -16468,7 +16468,7 @@
           "maxPop": 30,
           "totalRainMm": 0,
           "maxSnowCm": 0,
-          "maxWind": 4
+          "maxWind": 3
         },
         "h24": {
           "hoursCount": 24,
