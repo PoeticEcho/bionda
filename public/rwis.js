@@ -1057,9 +1057,10 @@ function renderCorridorMap(enriched) {
     out.push('<g class="short13-map-pins">');
     for (const s13 of short13RenderList) {
       const { loc, px, py, forecastTemp, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal } = s13;
-      const detail = esc(`[${loc.county} ${loc.name} ${s13.forecastAt} 예보] ${iconInfo.label} · 기온 ${forecastTemp.toFixed(1)}°C · 강수확률 ${popVal}%`);
-      out.push(`<g class="short13-hit" data-region="${esc(loc.id)}" data-detail="${detail}" style="cursor:pointer">`);
-      out.push(`<title>${detail} (클릭 시 우측 6H 단기예보 탭)</title>`);
+      const forecast = `${s13.forecastAt} 예보 · ${iconInfo.label} ${forecastTemp}°C · 강수확률 ${popVal}%`;
+      const place = `${loc.county} ${loc.name}`;
+      out.push(`<g class="short13-hit" data-region="${esc(loc.id)}" data-place="${esc(place)}" data-forecast="${esc(forecast)}" style="cursor:pointer">`);
+      out.push('<title></title>');
       out.push(`<rect x="${n1(px - pillW / 2)}" y="${n1(py - pillH / 2)}" width="${pillW}" height="${pillH}" rx="${pillH / 2}" fill="url(#rwWeatherPillBg)" stroke="${strokeCol}" stroke-width="1.5" filter="url(#rwShadow)"/>`);
       out.push(`<g transform="translate(${n1(px - pillW / 2 + 10)}, ${n1(py - 13)})">${renderKmaIconSvg(iconInfo, 26)}</g>`);
       out.push(`<text x="${n1(px + pillW / 2 - 12)}" y="${n1(py + 7)}" text-anchor="end" fill="${tempCol}" font-size="20" font-weight="900" letter-spacing="-0.4">${esc(tempTxt)}</text>`);
@@ -1189,8 +1190,25 @@ function renderCorridorMap(enriched) {
     });
   });
   stage.querySelectorAll('.short13-hit').forEach(el => {
+    const updateDetail = () => {
+      const { region, place, forecast } = el.dataset;
+      const now = Date.now();
+      const pair = region === 'gaya' ? gayaMinimum(gayaReadings, now) : null;
+      const obs = freshAwsObservation(state.awsByRegion.get(region), now);
+      const value = pair?.temp ?? obs?.obsTemp;
+      const source = pair ? '가야터널 두 격자 중 최저' : `${obs?.obsStnName} AWS`;
+      const time = formatKstHm(pair?.time ?? obs?.obsTimeKst).slice(6);
+      const current = Number.isFinite(value)
+        ? `현재 ${value.toFixed(1)}°C (${source} · ${time})` : '현재 기온 미수신';
+      const detail = `${place} · ${current}\n${forecast}`;
+      el.querySelector('title').textContent = detail;
+      return detail;
+    };
+    updateDetail();
+    el.addEventListener('pointerenter', updateDetail);
+    el.addEventListener('observationupdate', updateDetail);
     el.addEventListener('click', () => {
-      showMapForecast(el.dataset.detail);
+      showMapForecast(updateDetail());
       const scrollToForecast = state.mapMode !== 'default' && isCompactMapBigViewport();
       setMapMode('default');
       setSideTab('short6');
@@ -1375,7 +1393,7 @@ function renderZoneCards(enriched) {
           </div>
         </div>
         <div class="rzc-fcst ${fcstCls}" ${isVir ? 'hidden style="display:none"' : ''}>
-          <span>${esc(fcstText)}</span>
+          <span>${esc(fcstText).replace(/(☀️|🌧️|⚠️|❄️|🧊) /gu, '<span class="fcst-icon">$&</span>')}</span>
           <span style="opacity:.78;font-size:11px;">${esc(sf.regionNames.slice(0, 2).join('·'))}</span>
         </div>
         <div class="rzc-foot">
@@ -3401,10 +3419,12 @@ $('rwisBurnInBtn')?.addEventListener('click', () => {
 mountIceHud($('rwisIceHud'));
 watchGayaGrids(apiUrl, rows => {
   gayaReadings = rows;
+  document.querySelector('.short13-hit[data-region="gaya"]')?.dispatchEvent(new Event('observationupdate'));
   if (state.shortTerm13) renderShort6Tab(getEnriched());
 });
 watchAwsObservations(rows => {
   state.awsByRegion = rows;
+  document.querySelectorAll('.short13-hit').forEach(el => el.dispatchEvent(new Event('observationupdate')));
   if (state.shortTerm13) renderSidePanel(getEnriched());
 });
 $('short6Matrix')?.addEventListener('scroll', event => {

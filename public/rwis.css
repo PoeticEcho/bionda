@@ -431,9 +431,14 @@ body.rwis-page .top-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 3px;
+  letter-spacing: -.045em;
+  word-spacing: -.08em;
+  white-space: nowrap;
+  container-type: inline-size;
 }
+.rzc-fcst > span:first-child { font-size: clamp(10px, 4.5cqi, 13px); }
+.rzc-fcst > span:last-child { letter-spacing: -.055em; }
 .rzc-fcst.is-warn { color: #fde047; }
 .rzc-fcst.is-overlap { color: #fda4af; font-weight: 850; }
 
@@ -2366,6 +2371,7 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
 }
 
 #mapForecastDetail:not(:empty) {
+  white-space: pre-line;
   position: fixed;
   top: calc(env(safe-area-inset-top, 0px) + 12px);
   left: 50%;
@@ -2383,4 +2389,8 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   font: 600 15px/1.5 system-ui, sans-serif;
   text-align: center;
   word-break: keep-all;
+}
+@container (max-width: 224px) {
+  .rzc-fcst .fcst-icon { display: none; }
+  .rzc-fcst > span:last-child { font-size: 10px !important; }
 }
