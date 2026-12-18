@@ -1,4 +1,4 @@
-import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js?v=gaya1';
+import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns, mapSummaryGroups } from './rwis-display.js?v=compact4';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js?v=warning-details';
@@ -602,6 +602,32 @@ function drawRwisLinkPaths({ links, slot }, direction, G, casing, selectedCasing
   return [`<path${highlight} d="${casingPath}" fill="none" stroke="${casing}" stroke-width="${lane + 4}" stroke-linejoin="round" pointer-events="none"/>`, ...shapes, ...details];
 }
 
+function renderCompactSummary(heading, dirLabel, runs, allRuns) {
+  const { entries, complete, payload } = currentWarningsForBulletin();
+  const delayed = !complete || warningHealthSummary(bulletinHealth, bulletinHealthUnavailable).delayed;
+  const { warnings, roads } = mapSummaryGroups(runs, delayed ? [] : entries);
+  const groups = warnings.length ? warnings : roads;
+  const summary = $('rwisCompactSummary');
+  const icon = state.metric === 'vir' ? '👁️' : '❄️';
+  const lines = groups.slice(0, 2).map(({ level, label, icon: symbol, names }, i) => {
+    const title = !i && !warnings.length ? `<strong>${icon} ${heading}</strong>` : '';
+    const badge = label ? `${symbol} ${esc(label)}` : LEVEL_NAME[level] || '미확인';
+    const more = i === 1 && groups.length > 2 ? `<small>+${groups.length - 2}</small>` : '';
+    return `<span class="summary-line">${title}<b class="grade-${level}">${badge}</b><span>${esc(names.join(', '))}</span>${more}</span>`;
+  });
+  summary.innerHTML = lines.join('');
+  summary.setAttribute('aria-label', groups.map(g =>
+    (g.label || LEVEL_NAME[g.level] || '미확인') + ' ' + g.names.join(', ')).join(' · ') + ' · 특보와 구간 전체 보기');
+  const warningLines = entries.map(e => (delayed || e.held ? '직전 · ' : '') + e.line);
+  if (delayed) warningLines.unshift(payload ? '특보 확인 지연' : '특보 확인 중');
+  $('rwisSummaryWarnings').innerHTML = (warningLines.length ? warningLines : ['관할 발효 특보 없음'])
+    .map(line => `<li>${esc(line)}</li>`).join('');
+  $('rwisSummaryDirection').textContent = `${state.metric === 'vir' ? '가시거리' : '도로살얼음'} · ${dirLabel}`;
+  $('rwisSummaryRoads').innerHTML = allRuns.map(({ start, end, level, held, fallback }) =>
+    `<li>${LEVEL_NAME[level] || '미확인'} · ${esc(start)}↔${esc(end)}${held ? ' (직전)' : fallback ? ' (참고)' : ''}</li>`).join('');
+  return warnings;
+}
+
 /* ───────────────────── 50인치 TV SVG 노선도 렌더 ───────────────────── */
 function renderCorridorMap(enriched) {
   const stage = $('rwisMapStage');
@@ -708,16 +734,26 @@ function renderCorridorMap(enriched) {
   const stampColor = isLight ? '#35585b' : '#8fb2d4';
   const heading = (state.metric === 'vir' ? '가시거리' : '도로살얼음') +
     (alerts.some(r => r.level >= 2) ? ' 위험구간' : ' 구간 현황');
-  const compactSummary = [`<strong>${heading}</strong>`];
+  const activeWarnings = renderCompactSummary(heading, dirLabel, runs, allRuns);
   const chipWidth = 96;
   const columns = Math.ceil(runs.length / 2);
   const leftWidth = G.w - 2 * 28 - 4 * (chipWidth + 9) - (showClock ? 190 : 0);
   const titleWidth = columns > 3 ? 0 : 218;
   const cell = Math.min(390, (leftWidth - titleWidth) / Math.max(1, columns));
   const textColor = isLight ? '#122f39' : '#ebf5ff';
-  out.push(`<g id="rwisSectionSummary" aria-label="${heading} · ${dirLabel}">`);
-  if (titleWidth) out.push(`<text x="28" y="41" font-size="22" font-weight="900" fill="${textColor}">${heading}</text>`);
-  runs.forEach(({ start, end, level, held, fallback }, index) => {
+  const summaryLabel = activeWarnings.length ? '관할 기상특보' : `${heading} · ${dirLabel}`;
+  out.push(`<g id="rwisSectionSummary" aria-label="${summaryLabel}">`);
+  if (activeWarnings.length) {
+    activeWarnings.slice(0, 2).forEach(({ label, level, names }, i) => {
+      const more = i === 1 && activeWarnings.length > 2 ? ` 외 ${activeWarnings.length - 2}건` : '';
+      const text = `${label} · ${names.join(', ')}${more}`;
+      const size = Math.min(23, leftWidth / text.length);
+      const y = activeWarnings.length === 1 ? 41 : 25 + i * 29;
+      const color = isLight ? (level === 3 ? '#be123c' : '#92400e') : (level === 3 ? '#fda4af' : '#fde047');
+      out.push(`<text x="28" y="${y}" font-size="${size}" font-weight="900" fill="${color}">${esc(text)}</text>`);
+    });
+  } else if (titleWidth) out.push(`<text x="28" y="41" font-size="22" font-weight="900" fill="${textColor}">${heading}</text>`);
+  if (!activeWarnings.length) runs.forEach(({ start, end, level, held, fallback }, index) => {
     const col = level == null ? '#64748b' : isLight && level === 0 ? '#0369a1' : LEVEL_COLORS[level];
     const label = LEVEL_NAME[level] || '미확인';
     const note = held ? '직전' : fallback ? (state.metric === 'vir' ? '참고' : '자체예측 참고') : '';
@@ -726,7 +762,6 @@ function renderCorridorMap(enriched) {
     const y = runs.length === 1 ? 33 : index % 2 === 0 ? 18 : 48;
     const tag = level == null ? 64 : 50;
     const ink = level === 3 || level == null || (isLight && level === 0) ? '#fff' : '#102033';
-    compactSummary.push(`<span>${esc(span)} <b style="background:${col};color:${ink}">${label}</b></span>`);
     const size = Math.min(21, (cell - tag - 18) /
       Array.from(span).reduce((n, c) => n + (c === ' ' ? .3 : /[A-Z]/.test(c) ? .66 : 1), 0));
     out.push(`<g transform="translate(${x} ${y})"><title>${metricLabel} · ${dirLabel} · ${esc(span)} ${label}</title>
@@ -1155,7 +1190,6 @@ function renderCorridorMap(enriched) {
 
   out.push('</svg>');
   out.push('</div>');
-  $('rwisCompactSummary').innerHTML = compactSummary.join('');
   stage.innerHTML = out.join('');
   syncMobileBigMapLayout({ centerInitial: false, prevScrollLeft, prevScrollTop });
 
@@ -3110,9 +3144,23 @@ function syncMobileBigMapLayout({ centerInitial = false, prevScrollLeft = null, 
 
 const mapViewButtons = document.querySelectorAll('.rwis-map-views button');
 
+const cycleView = $('rwisCycleView');
+function syncCycleView() {
+  const current = [...mapViewButtons].findIndex(btn => btn.dataset.mapMode === state.mapMode);
+  const next = mapViewButtons[(current + 1) % mapViewButtons.length];
+  cycleView.dataset.next = next.dataset.mapMode;
+  cycleView.textContent = next.textContent;
+  cycleView.title = `현재 ${mapViewButtons[current].textContent} · 다음 ${next.textContent}`;
+  cycleView.setAttribute('aria-label', cycleView.title);
+}
+syncCycleView();
+cycleView.addEventListener('click', () => setMapMode(cycleView.dataset.next));
+$('rwisCompactSummary').addEventListener('click', () => $('rwisSummaryDetails').showModal());
+
 function setMapMode(mode, { fromPopState = false } = {}) {
   if (state.mapMode === mode) return;
   state.mapMode = mode;
+  syncCycleView();
   if (mode === 'big') {
     state.mapZoom = null;
     state.mapRotZoom = 1.0;
@@ -3495,11 +3543,14 @@ scheduleAlignedFiveMinRefresh();
 startOfficialWarningNotices($('officialWarningNotices'), {
   deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning'),
   onHealth: (health, unavailable) => {
+    const wasDelayed = warningHealthSummary(bulletinHealth, bulletinHealthUnavailable).delayed;
     // Keep the last confirmed timestamp visible during a failed read, with the delay flag intact.
     bulletinHealth = Number.isFinite(health?.lastCompleteAt) ? health :
       { ...health, lastCompleteAt: bulletinHealth?.lastCompleteAt ?? sharedReport?.sources?.warnings?.lastCompleteAt };
     bulletinHealthUnavailable = unavailable;
-    renderBulletin(getEnriched());
+    const enriched = getEnriched();
+    if (wasDelayed !== warningHealthSummary(bulletinHealth, unavailable).delayed) renderCorridorMap(enriched);
+    renderBulletin(enriched);
   },
   onNotice: events => {
     iceAlertModal?.showWarningNotices(events, {

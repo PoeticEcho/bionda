@@ -111,3 +111,26 @@ test('FSM 발표 대기 중 상향 FRG는 참고값으로만 표시하고 팝업
   assert.equal(items[0].referenceLevel, 2);
   assert.match((await display).iceSummaryLines(items, [])[0], /자체예측 참고/);
 });
+
+test('지도 요약은 발효된 관할 경보부터 지역을 묶고 예정 및 직전 특보는 제외한다', async () => {
+  const { mapSummaryGroups } = await display;
+  const snow = (name, level, flags = {}) => ({ region: { name }, level, title: '대설 ' + level, ...flags });
+  const { warnings } = mapSummaryGroups([], [
+    snow('거창군남부', '주의보'), snow('함양중부', '경보'), snow('합천군서북부', '경보'),
+    snow('고령군', '경보', { pending: true }), snow('달성군남부', '경보', { held: true }),
+    snow('함양중부', '경보'), snow('고령군', '예비특보')
+  ]);
+  assert.deepEqual(warnings.map(w => [w.label, w.names]), [
+    ['대설경보', ['함양중부', '합천군서북부']], ['대설주의보', ['거창군남부']]
+  ]);
+});
+
+test('두 줄 요약의 위험·주의 순위와 떨어진 미확인 구간 및 직전 자료 보존', async () => {
+  const { mapSummaryGroups, sectionRuns } = await display;
+  const runs = sectionRuns([null, null, 3, 2, 3, null, 2, null].map((level, i) =>
+    ({name: i + '–' + (i + 1), level, held: i === 4})));
+  assert.deepEqual(mapSummaryGroups(runs, []).roads, [
+    { level: 3, names: ['2↔3', '직전 4↔5'] }, { level: 2, names: ['3↔4', '6↔7'] },
+    { level: null, names: ['0↔2', '5↔6', '7↔8'] }
+  ]);
+});

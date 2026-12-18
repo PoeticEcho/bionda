@@ -12,7 +12,7 @@
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 15개소 예보) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css?v=shared-web-alerts">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=route15-detail2">
+  <link rel="stylesheet" href="./rwis.css?v=compact4">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -110,6 +110,7 @@
               </button>
               <button type="button" id="toggleRoadTempOverlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 도로기상관측소 기온·노면온도 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌡️</span> <span id="rwisRoadOverlayLabel">노면온도</span></button>
               <button type="button" id="toggleShort13Overlay" class="rwis-tool-btn" aria-pressed="true" title="지도 위 15개 단기예보 읍·면·동 예보 날씨·기온 표시"><span class="rwis-tool-emoji" aria-hidden="true">🌤️</span> 15개지역</button>
+              <button type="button" id="rwisCycleView" class="rwis-tool-btn"></button>
               <div class="rwis-seg rwis-map-views" role="group" aria-label="지도 보기">
                 <button type="button" data-map-mode="big" aria-pressed="false">지도 크게</button>
                 <button type="button" data-map-mode="only" aria-pressed="false">지도만</button>
@@ -118,7 +119,7 @@
             </div>
           </div>
 
-          <div id="rwisCompactSummary" aria-label="구간별 등급"></div>
+          <button type="button" id="rwisCompactSummary" aria-haspopup="dialog" aria-controls="rwisSummaryDetails"></button>
           <div id="rwisMapStage" class="rwis-map-stage" role="region" aria-label="전북·경남·경북·대구 및 함양·거창·합천·고령·달성 광주대구선 노선 지도"></div>
 
           <div id="rwisMapZoomBar" class="rwis-map-zoom-bar" role="toolbar" aria-label="모바일 지도 확대·회전 도구" hidden>
@@ -237,6 +238,15 @@
     </footer>
   </main>
 
+  <dialog id="rwisSummaryDetails" class="rwis-bulletin-dialog" aria-labelledby="rwisSummaryTitle">
+    <header>
+      <h2 id="rwisSummaryTitle">관할 특보와 구간 현황</h2>
+      <form method="dialog"><button type="submit" class="hdr-btn">닫기</button></form>
+    </header>
+    <ul id="rwisSummaryWarnings"></ul>
+    <p id="rwisSummaryDirection"></p>
+    <ul id="rwisSummaryRoads"></ul>
+  </dialog>
   <dialog id="rwisSourceStatus" class="rwis-bulletin-dialog" aria-labelledby="rwisSourceStatusTitle">
     <header>
       <h2 id="rwisSourceStatusTitle">원천 자료 수집 상태</h2>
@@ -313,7 +323,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=route15-detail3"></script>
+  <script type="module" src="./rwis.js?v=compact4"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>

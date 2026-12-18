@@ -97,3 +97,29 @@ export function mountIceHud(element) {
   window.addEventListener('pageshow', sync);
   sync();
 }
+
+// Group only after sectionRuns has separated disjoint, held and reference spans.
+export function mapSummaryGroups(runs, entries) {
+  const weather = new Map();
+  for (const { level, title, region, pending, held } of entries) {
+    if (pending || held || !['경보', '주의보'].includes(level)) continue;
+    const label = title.replace(/\s+/g, '');
+    if (!weather.has(label)) {
+      const severe = level === '경보';
+      weather.set(label, { label, level: severe ? 3 : 2, names: [],
+        icon: label.includes('대설') ? (severe ? '❄️' : '🌨️') : '⚠️' });
+    }
+    const names = weather.get(label).names;
+    if (!names.includes(region.name)) names.push(region.name);
+  }
+  const roads = new Map();
+  for (const { start, end, level, held, fallback } of runs) {
+    if (!roads.has(level)) roads.set(level, { level, names: [] });
+    const note = held ? '직전 ' : fallback ? '참고 ' : '';
+    roads.get(level).names.push(`${note}${start}↔${end}`);
+  }
+  return {
+    warnings: [...weather.values()].sort((a, b) => b.level - a.level),
+    roads: [...roads.values()]
+  };
+}
