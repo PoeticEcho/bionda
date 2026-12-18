@@ -10,9 +10,9 @@
   <meta property="og:description" content="광주대구선 8개 구간 도로살얼음·가시거리, 실측 노면온도(TR1), 15개 읍면동 단기예보 및 62지점 CCTV 통합 관제">
   <meta property="og:image" content="https://bionda.pages.dev/og-image.jpg">
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 15개소 예보) | 날씨봇 × 비온다?</title>
-  <link rel="stylesheet" href="./styles.css?v=brief5">
+  <link rel="stylesheet" href="./styles.css?v=brief6">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=brief5">
+  <link rel="stylesheet" href="./rwis.css?v=brief6">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -119,7 +119,10 @@
             </div>
           </div>
 
-          <button type="button" id="rwisCompactSummary" aria-haspopup="dialog" aria-controls="rwisSummaryDetails"></button>
+          <div class="road-summary-bar" hidden>
+            <button type="button" id="rwisCompactSummary" aria-haspopup="dialog" aria-controls="rwisSummaryDetails"></button>
+            <button type="button" class="road-summary-close" aria-label="요약 닫기" title="요약 닫기">×</button>
+          </div>
           <div id="rwisMapStage" class="rwis-map-stage" role="region" aria-label="전북·경남·경북·대구 및 함양·거창·합천·고령·달성 광주대구선 노선 지도"></div>
 
           <div id="rwisMapZoomBar" class="rwis-map-zoom-bar" role="toolbar" aria-label="모바일 지도 확대·회전 도구" hidden>
@@ -323,7 +326,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=brief5"></script>
+  <script type="module" src="./rwis.js?v=brief6"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>

@@ -2321,7 +2321,10 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
   #rwisToolbar .hdr-lbl-pc { display: none; }
   #rwisToolbar .hdr-btn { padding-inline: 7px; }
 }
-#rwisCycleView, #rwisCompactSummary { display: none; }
+#rwisCycleView { display: none; }
+@media (min-width: 801px) {
+  .rwis-page .road-summary-bar { display: none; }
+}
 @media (max-width: 800px) {
   .rwis-map-views, #rwisSectionSummary { display: none; }
   #rwisCycleView {
@@ -2334,7 +2337,6 @@ body.rwis-map-big .rwis-wrap > :is(.rwis-kpi-strip, .rwis-bulletin-box) { displa
     margin-inline-start: auto;
     min-width: 5.6em;
   }
-  #rwisCompactSummary:not(:empty) { display: grid; }
 }
 @media (max-width: 415px) {
   .rwis-ctrl-group .rwis-tool-emoji { display: none; }

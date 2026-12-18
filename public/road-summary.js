@@ -18,6 +18,17 @@ export function summaryRows(allRuns, entries, delayed) {
   return { warnings, groups };
 }
 
+// A dismissal is local to this page and this situation, not an alert acknowledgement.
+let lastSummaryKey;
+export function mountRoadSummary() {
+  const summary = $('rwisCompactSummary');
+  const bar = summary.parentElement;
+  summary.addEventListener('click', () => $('rwisSummaryDetails').showModal());
+  bar.querySelector('.road-summary-close').addEventListener('click', () => {
+    bar.hidden = true;
+  });
+}
+
 export function renderRoadSummary({ metric = 'fsm', dirLabel = '양방향 최고등급', allRuns, entries, delayed, checking }) {
   const { warnings, groups } = summaryRows(allRuns, entries, delayed);
   const metricName = metric === 'vir' ? '가시거리' : '도로살얼음';
@@ -30,6 +41,15 @@ export function renderRoadSummary({ metric = 'fsm', dirLabel = '양방향 최고
     const more = i === 1 && groups.length > 2 ? `<small>+${groups.length - 2}</small>` : '';
     return `<span class="summary-line">${title}<b class="grade-${level}">${badge}</b><span>${esc(names.join(', '))}</span>${more}</span>`;
   });
+  // Exclude polling times. Include reissued warnings and new road hazards behind warnings.
+  const issues = warnings.length ? entries.filter(e => !e.pending && !e.held)
+    .map(e => [e.region.name, e.title, e.tmFc]) : [];
+  const hazards = warnings.length ? allRuns.filter(run => run.level >= 2) : [];
+  const key = JSON.stringify([metric, dirLabel, groups, issues, hazards]);
+  if (key !== lastSummaryKey) {
+    summary.parentElement.hidden = !groups.length;
+    lastSummaryKey = key;
+  }
   const content = lines.join('');
   if (summary.innerHTML !== content) summary.innerHTML = content;
   summary.setAttribute('aria-label', groups.map(g =>

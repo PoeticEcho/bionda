@@ -1,4 +1,4 @@
-import { renderRoadSummary, bothDirectionLevel } from './road-summary.js';
+import { mountRoadSummary, renderRoadSummary, bothDirectionLevel } from './road-summary.js?v=brief6';
 import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js?v=compact4';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
@@ -3154,7 +3154,7 @@ function syncCycleView() {
 }
 syncCycleView();
 cycleView.addEventListener('click', () => setMapMode(cycleView.dataset.next));
-$('rwisCompactSummary').addEventListener('click', () => $('rwisSummaryDetails').showModal());
+mountRoadSummary();
 
 function setMapMode(mode, { fromPopState = false } = {}) {
   if (state.mapMode === mode) return;

@@ -3054,34 +3054,44 @@ body.dark-mode .src-micro-tag.is-model {
 
 
 /* Same two-line status strip on the weather overview and the compact RWIS map. */
-#rwisCompactSummary:not(:empty) {
-  grid-template-columns: minmax(0, 1fr) auto;
+.road-summary-bar {
+  display: flex;
   flex: none;
-  width: 100%;
-  padding: 6px 9px;
-  min-height: 40px;
-  gap: 3px 6px;
-  align-content: center;
-  border: none;
-  border-radius: 0;
   color: #edfbff;
   background: linear-gradient(100deg, #10353b, #112537);
   box-shadow: inset 0 -1px #78c6cb36;
+}
+.road-summary-bar[hidden] { display: none; }
+.road-summary-bar > button {
+  border: none;
+  border-radius: 0;
+  color: inherit;
+  background: transparent;
+  min-height: 44px;
+}
+#rwisCompactSummary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0 6px 9px;
+  gap: 3px;
+  align-content: center;
   font-size: clamp(12px, 3.15vw, 14px);
   font-weight: 750;
   letter-spacing: -.035em;
   text-align: start;
 }
-#rwisCompactSummary::after {
-  content: '›';
-  grid-column: 2;
-  grid-row: 1 / -1;
-  align-self: center;
-  font-size: 18px;
-  line-height: 1;
-  opacity: .75;
+.road-summary-bar .road-summary-close {
+  flex: 0 0 44px;
+  padding: 0;
+  color: #cce9ec;
+  font: 400 23px/1 system-ui, sans-serif;
 }
-#rwisCompactSummary:has(.summary-line + .summary-line) { grid-template-rows: auto auto; }
+.road-summary-bar > button:is(:hover, :focus-visible) {
+  background: #a2f3ff12;
+  outline-offset: -3px;
+}
 .summary-line {
   min-width: 0;
   grid-column: 1;
@@ -3105,12 +3115,6 @@ body.dark-mode .src-micro-tag.is-model {
 .summary-line strong, .summary-line b, .summary-line small { flex: none; }
 .summary-line strong { color: #cce9ec; }
 .summary-line small { color: #b9dce2; }
-#rwisCompactSummary.home-road-summary:empty { display: none; }
-#rwisCompactSummary.home-road-summary:not(:empty) {
-  display: grid;
-  padding: 8px max(12px, (100vw - 1280px) / 2);
-  min-height: 44px;
-}
 .home-road-summary .summary-line { justify-content: center; gap: 8px; }
 .home-summary-details header { display: flex; align-items: center; justify-content: space-between; }
 .home-summary-details h2 { font-size: 1rem; }

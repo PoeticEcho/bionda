@@ -1,4 +1,4 @@
-import { renderRoadSummary, bothDirectionLevel } from './road-summary.js';
+import { mountRoadSummary, renderRoadSummary, bothDirectionLevel } from './road-summary.js?v=brief6';
 import { sectionRuns } from './rwis-display.js?v=compact4';
 import './road-push-ui.js?v=warning-details';
 import { canReceiveRwisAlert, defaultAlertScope, hasRwisAlertPreference } from './rwis-browser-alerts.js';
@@ -491,7 +491,7 @@ let footerAlertTimes = [];
 const legacyWarningContext = new Map();
 let legacyRoadSummary = [];
 let homeWarningDelayed = false;
-$('rwisCompactSummary').addEventListener('click', () => $('rwisSummaryDetails').showModal());
+mountRoadSummary();
 
 function renderHomeSummary() {
   const { report, delayed: warningStale, roadStale } = sharedWarningContext || {};
