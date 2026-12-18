@@ -12,7 +12,7 @@ export function roadPushObservation(zone, section, now) {
   if (!Number.isInteger(zone?.level) || zone.level < 0 || zone.level > 3 ||
       !Object.hasOwn(sourceWindow, zone.source) || !Number.isFinite(zone.slot) ||
       !Number.isFinite(zone.receivedAt) || zone.slot > now || zone.receivedAt > now ||
-      zone.held || now - zone.slot >= sourceWindow[zone.source] ||
+      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false) || now - zone.slot >= sourceWindow[zone.source] ||
       (zone.level < 2 && !zone.complete)) return null;
   return {
     section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,

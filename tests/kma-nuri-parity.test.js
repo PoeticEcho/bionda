@@ -109,7 +109,7 @@ test('10분 초단기 정합화(reconcileShortTerm12WithVsrt10Min): 23:30 남상
   assert.ok(res && res.payload, '10분 초단기 정합화 결과가 반환되어야 함');
   assert.equal(res.tmfcIso, '2026-11-28T23:40:00+09:00');
   assert.equal(res.payload.sources.vsrt10mBase, '2026-11-28T23:40:00+09:00');
-  assert.equal(res.payload.windowKPIs.h24.wetRegions, 0, '날씨누리 23:40과 동일하게 24시간 강수 0/13곳이어야 함');
+  assert.equal(res.payload.windowKPIs.h24.wetRegions, 0, '날씨누리 23:40과 동일하게 24시간 강수 0/15곳이어야 함');
 
   const namsang = res.payload.regions.find(r => r.id === 'namsang');
   const ns01 = namsang.hours.find(h => h.time === '2026-11-29T01:00:00+09:00');
@@ -179,10 +179,10 @@ test('10분 초단기 정합화: 동일 슬롯(:30) 생략, 미생성 시 prevTm
   assert.equal(dg03.skyLabel, '비');
 });
 
-test('기상청 날씨누리 13개 읍·면·동 지역별 딥링크(buildKmaShortTermUrl) 및 강수량/초단기 시각 표기 검증', async () => {
+test('기상청 날씨누리 15개 읍·면·동 지역별 딥링크(buildKmaShortTermUrl) 및 강수량/초단기 시각 표기 검증', async () => {
   const hourly = await import('../public/hourly.js');
 
-  assert.equal(core.SHORT_TERM_12_REGIONS.length, 13);
+  assert.equal(core.SHORT_TERM_12_REGIONS.length, 15);
   for (const r of core.SHORT_TERM_12_REGIONS) {
     assert.match(r.dongCode, /^\d{10}$/, `${r.id} 공식 10자리 동코드 존재`);
     const coreUrl = core.buildKmaShortTermUrl(r);
@@ -260,8 +260,8 @@ test('날씨누리 시간별 표의 6시간 초단기와 이후 단기예보를 
 
   const value = await core.collectWeatherNuriShortTerm12({ now, fetchImpl: get() });
   assert.equal(value.sources.provider, 'weather.go.kr');
-  assert.equal(value.regions.length, 13);
-  assert.equal(new Set(calls).size, 13);
+  assert.equal(value.regions.length, 15);
+  assert.equal(new Set(calls).size, 15);
   const jigok = value.regions.find(row => row.id === 'jigok');
   assert.equal(jigok.windowStart, '2026-12-02T15:00:00+09:00');
   assert.deepEqual(jigok.hours.slice(0, 7).map(row => row.source), [...Array(6).fill('초단기예보'), '단기예보']);

@@ -39,7 +39,7 @@ export async function sample(at,load=json,clock=Date.now){
   const grids=new Map();
   for(const r of roster){const key=r.grid.nx+','+r.grid.ny;if(!grids.has(key))grids.set(key,[]);grids.get(key).push(r);}
   async function capture(){
-    const batch=await load('/api/short-term-12?roster=13');
+    const batch=await load('/api/short-term-12?roster=15');
     if(!Array.isArray(batch.regions)||!Number.isFinite(parseTime(batch.updatedAt)))throw Error('예보 시각 누락');
     if(parseTime(batch.updatedAt)<at-3*H)throw Error('지난 예보');
     const capturedAt=new Date(clock()).toISOString();

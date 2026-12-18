@@ -1,6 +1,6 @@
 import { fetchAwsRegions, getServiceKey } from '../lib/bionda-core.js';
 
-export const AWS_REFRESH_NAME = 'kma-aws-r13';
+export const AWS_REFRESH_NAME = 'kma-aws-r15';
 const AWS_REFRESH_MS = 120000;
 const AWS_RETRY_MS = 30000;
 const AWS_OBSERVATION_MAX_AGE_MS = 15 * 60000;

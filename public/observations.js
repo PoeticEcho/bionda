@@ -42,14 +42,20 @@ export function getLastObsError() {
   return lastObsError;
 }
 
+// The static home fallback includes live observations and risk counts. Recheck even in a long-lived tab.
+export function usableHomeSnapshot(snapshot, now = Date.now()) {
+  const age = now - Date.parse(snapshot?.generatedAt);
+  return age >= 0 && age < 15 * 60000 ? snapshot : null;
+}
+
 export async function getSnapshotFallback() {
-  if (snapshotCache) return snapshotCache;
+  if (usableHomeSnapshot(snapshotCache)) return snapshotCache;
   if (snapshotPromise) return snapshotPromise;
   snapshotPromise = (async () => {
     try {
       const r = await fetch('./api/snapshot.json', { signal: AbortSignal.timeout(6000) });
       if (r.ok) {
-        snapshotCache = await r.json();
+        snapshotCache = usableHomeSnapshot(await r.json());
         return snapshotCache;
       }
     } catch {}

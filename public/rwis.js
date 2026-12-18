@@ -1,3 +1,4 @@
+import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
 import { renderSharedAlerts, sharedIceAlertItems, sharedWarnings, startSharedAlertFeed } from './shared-alerts.js';
 import { startOfficialWarningNotices, warningHealthSummary, warningHealthText } from './official-warning-notices.js?v=warning-details';
@@ -30,7 +31,7 @@ import {
 import { mountTvGuard } from './tv-guard.js';
 import { alertChimeRepeatCount, getActiveAlertChimeCount, mountIceAlertModal, startRepeatingAlertChime, stopAlertChime } from './ice-alert-modal.js';
 import {
-  forecastArea, formatAwsSource, freshAwsObservation, renderForecastAwsRain, renderForecastObservation, watchAwsObservations
+  forecastArea, formatAwsSource, freshAwsObservation, renderForecastAwsRain, watchAwsObservations
 } from './forecast-observations.js';
 import {
   RWIS_MASTER,
@@ -71,10 +72,10 @@ import {
   RWIS_MAP_SIZE
 } from './rwis-data.js?v=tr1-coverage';
 
-const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v1';
+const RWIS_CACHE_KEY = 'weather-watch:cache:rwis:v2';
 const RWIS_UI_KEY = 'weather-watch:rwis-ui:v1';
 const SETTINGS_KEY = 'weather-watch:settings:v2';
-const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v3';
+const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v4';
 const OVERVIEW_CACHE_KEY = 'weather-watch:cache:overview:v2';
 const WARN_HISTORY_KEY = 'weather-watch:rwis-warn-history:v1';
 const ZONE_HIGHLIGHT_MS = 5000;
@@ -189,6 +190,7 @@ function saveRwisUiPrefs() {
 
 const initialUi = readRwisUiPrefs();
 
+let gayaReadings = null;
 const state = {
   metric: 'fsm',          // 'fsm' (살얼음) | 'vir' (가시거리)
   dir: 'both',            // 'both' | 'E' (대구↑) | 'S' (광주↓)
@@ -283,7 +285,7 @@ function sceneHeight(stage) {
   if (!stage?.clientWidth || !stage.clientHeight) return height;
   const fitStage = state.mapMode === 'only'
     ? stage.clientWidth >= 850
-    : matchMedia('(min-width: 1321px) and (min-height: 860px)').matches;
+    : matchMedia('(min-width: 1321px) and (min-height: 768px)').matches;
   if (!fitStage) return height;
   return Math.max(340, Math.round(width * stage.clientHeight / stage.clientWidth));
 }
@@ -444,6 +446,12 @@ function getZoneLevel(zone) {
   if (state.dir === 'E') return bucket.E;
   if (state.dir === 'S') return bucket.S;
   return bucket.max;
+}
+
+function isHeldZone(zone, enriched) {
+  if (state.metric === 'vir') return holdsVisibility(zone);
+  return sharedReport ? !enriched.fsmDisplay && Boolean(sharedDelayed || sharedReport.zones[zone.suffix]?.held)
+    : zone.fsm.hasLive && getRwisCore()?.sources?.FR?.status === 'held';
 }
 
 function getZoneRawLevel(zone) {
@@ -613,21 +621,18 @@ function renderCorridorMap(enriched) {
   const G = buildSceneTransform(height, calloutGutter);
   const sourceLinks = currentRwisLinks(enriched);
   state.mapRenderLayout = key;
-  const metricLabel = state.metric === 'vir' ? '가시거리(VIR)' : '도로살얼음(FSM)';
-  const dirLabel = state.dir === 'E' ? '대구방향(상행)' : state.dir === 'S' ? '광주방향(하행)' : '양방향';
-
+  const metricLabel = state.metric === 'vir' ? '가시거리' : '살얼음';
+  const dirLabel = state.dir === 'E' ? '대구 방향' : state.dir === 'S' ? '광주 방향' : '양방향 최고등급';
   const counts = [0, 0, 0, 0];
-  let missingZones = 0;
-  let maxLv = 0;
-  for (const z of enriched.zones) {
-    const rawLv = getZoneRawLevel(z);
-    if (rawLv === null) {
-      missingZones++;
-      continue;
-    }
-    counts[rawLv] = (counts[rawLv] || 0) + 1;
-    if (rawLv > maxLv) maxLv = rawLv;
-  }
+  const allRuns = sectionRuns(enriched.zones.map(zone => {
+    const level = getZoneRawLevel(zone);
+    if (level !== null) counts[level]++;
+    return { name: zone.name, level, held: level !== null && isHeldZone(zone, enriched),
+      fallback: level !== null && Boolean(zone[state.metric].mergedFrom) };
+  }));
+  const alerts = allRuns.filter(r => r.level >= 2 || r.level == null);
+  const runs = alerts.length ? alerts : allRuns;
+  const missingZones = enriched.zones.length - counts.reduce((sum, n) => sum + n, 0);
 
   const rwisCore = getRwisCore();
   const rwisTmObj = rwisCore?.tm;
@@ -661,13 +666,6 @@ function renderCorridorMap(enriched) {
   const stampHeadline = syncStamp
     ? `갱신 ${syncStamp}${baseBits.length ? ` (${baseBits.join(' · ')})` : ''}`
     : '수신 중';
-  const hasFrg = state.metric === 'fsm' && enriched.zones.some(z => z.fsm.mergedFrom);
-  const usingFog = enriched.zones.some(zone => zone.vir.mergedFrom);
-  const srcName = state.metric === 'vir' ? `기상청 RWIS VIR${usingFog ? ' · 결측 구간 012 FOG 참고' : ''}`
-    : enriched.fsmDisplay?.direct ? '기상청 RWIS FSM'
-    : sharedReport ? '서버 수집 살얼음 경보'
-    : hasFrg ? 'RWIS · 결측 구간 012 분석' : '기상청 RWIS FSM';
-
   const isLight = isRwisLightMode();
   const out = [];
   out.push('<div id="rwisSvgSizer" class="rwis-svg-sizer">');
@@ -704,20 +702,39 @@ function renderCorridorMap(enriched) {
   // Canvas paper
   out.push(`<rect x="0" y="0" width="${G.w}" height="${G.h}" fill="url(#rwPaper)"/>`);
 
-  // Header strip inside SVG (TV crisp + PNG report ready · 상단 실시간 스탬프와 분 단위 완전 일치)
-  const headerDotCol = missingZones === enriched.zones.length ? '#64748b' : LEVEL_COLORS[maxLv];
+  // Summary and count strip for TV and PNG reports.
   out.push(`<rect x="0" y="0" width="${G.w}" height="${G.head}" fill="${isLight ? '#eef5f4' : '#0a1626'}"/>`);
   out.push(`<line x1="0" y1="${G.head}" x2="${G.w}" y2="${G.head}" stroke="${isLight ? '#bfd3cf' : '#1d3552'}" stroke-width="1.5"/>`);
   const stampColor = isLight ? '#35585b' : '#8fb2d4';
-  const routeLabel = `함양IC 95.0 → 옥포JC 176.0km · 8개 구간 · ${dirLabel}`;
-  out.push(`<circle cx="30" cy="${showClock ? 17 : 24}" r="5.5" fill="${headerDotCol}"/>`);
-  out.push(`<text x="46" y="${showClock ? 23 : 30}" fill="${isLight ? '#0b2427' : '#e8f3ff'}" font-size="19.5" font-weight="800" letter-spacing="-0.3">${esc(srcName)} · ${esc(metricLabel)}</text>`);
-  if (showClock) {
-    out.push(`<text x="46" y="41" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(stampHeadline)}</text>`);
-    out.push(`<text x="46" y="58" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(routeLabel)}</text>`);
-  } else {
-    out.push(`<text x="46" y="53" fill="${stampColor}" font-size="14.5" font-weight="650">${esc(stampHeadline)} · ${esc(routeLabel)}</text>`);
-  }
+  const heading = (state.metric === 'vir' ? '가시거리' : '도로살얼음') +
+    (alerts.some(r => r.level >= 2) ? ' 위험구간' : ' 구간 현황');
+  const compactSummary = [`<strong>${heading}</strong>`];
+  const chipWidth = 96;
+  const columns = Math.ceil(runs.length / 2);
+  const leftWidth = G.w - 2 * 28 - 4 * (chipWidth + 9) - (showClock ? 190 : 0);
+  const titleWidth = columns > 3 ? 0 : 218;
+  const cell = Math.min(390, (leftWidth - titleWidth) / Math.max(1, columns));
+  const textColor = isLight ? '#122f39' : '#ebf5ff';
+  out.push(`<g id="rwisSectionSummary" aria-label="${heading} · ${dirLabel}">`);
+  if (titleWidth) out.push(`<text x="28" y="41" font-size="22" font-weight="900" fill="${textColor}">${heading}</text>`);
+  runs.forEach(({ start, end, level, held, fallback }, index) => {
+    const col = level == null ? '#64748b' : isLight && level === 0 ? '#0369a1' : LEVEL_COLORS[level];
+    const label = LEVEL_NAME[level] || '미확인';
+    const note = held ? '직전' : fallback ? (state.metric === 'vir' ? '참고' : '자체예측 참고') : '';
+    const span = `${start}↔${end}${note ? ' · ' + note : ''}`;
+    const x = 28 + titleWidth + Math.floor(index / 2) * cell;
+    const y = runs.length === 1 ? 33 : index % 2 === 0 ? 18 : 48;
+    const tag = level == null ? 64 : 50;
+    const ink = level === 3 || level == null || (isLight && level === 0) ? '#fff' : '#102033';
+    compactSummary.push(`<span>${esc(span)} <b style="background:${col};color:${ink}">${label}</b></span>`);
+    const size = Math.min(21, (cell - tag - 18) /
+      Array.from(span).reduce((n, c) => n + (c === ' ' ? .3 : /[A-Z]/.test(c) ? .66 : 1), 0));
+    out.push(`<g transform="translate(${x} ${y})"><title>${metricLabel} · ${dirLabel} · ${esc(span)} ${label}</title>
+      <rect x="0" y="-12" width="${tag}" height="24" rx="6" fill="${col}"/>
+      <text x="${tag/2}" y="6" font-size="17" font-weight="900" fill="${ink}" text-anchor="middle">${label}</text>
+      <text x="${tag+9}" y="${size*.34}" font-size="${size}" font-weight="800" fill="${textColor}">${esc(span)}</text></g>`);
+  });
+  out.push('</g>');
 
   // Right-side TV level count pills inside SVG header
   const allMissing = missingZones === enriched.zones.length;
@@ -730,16 +747,16 @@ function renderCorridorMap(enriched) {
   let cx = G.w - 28;
   for (let i = chipSpecs.length - 1; i >= 0; i--) {
     const cs = chipSpecs[i];
-    const cw = 124;
+    const cw = chipWidth;
     cx -= cw;
     const col = cs.muted ? '#64748b' : (isLight && cs.lv === 0 ? '#0284c7' : isLight && cs.lv === 1 ? '#ca8a04' : LEVEL_COLORS[cs.lv]);
     const active = cs.count > 0 && !cs.muted;
     const blinkCls = active && cs.lv >= 3 ? ' class="rwis-zone-blink-danger"' : active && cs.lv === 2 ? ' class="rwis-zone-blink-caution"' : '';
     out.push(`<g${blinkCls}>`);
     out.push(`<rect x="${cx}" y="12" width="${cw}" height="42" rx="10" fill="${active ? col : (isLight ? '#ffffff' : '#0f2035')}" fill-opacity="${active ? (isLight ? '0.16' : '0.2') : (isLight ? '0.96' : '0.85')}" stroke="${active ? col : (isLight ? '#c2d5d1' : '#263f5d')}" stroke-width="${active ? '2' : '1.2'}"/>`);
-    out.push(`<circle cx="${cx + 20}" cy="33" r="5" fill="${col}"/>`);
-    out.push(`<text x="${cx + 32}" y="39" fill="${isLight ? '#0f292c' : '#d9e8f8'}" font-size="16" font-weight="800">${cs.label}</text>`);
-    out.push(`<text x="${cx + cw - 14}" y="40" text-anchor="end" fill="${active ? col : (isLight ? '#5d7b7e' : '#7896b6')}" font-size="20" font-weight="900">${cs.count}</text>`);
+    out.push(`<circle cx="${cx + 14}" cy="33" r="5" fill="${col}"/>`);
+    out.push(`<text x="${cx + 25}" y="39" fill="${isLight ? '#0f292c' : '#d9e8f8'}" font-size="16" font-weight="800">${cs.label}</text>`);
+    out.push(`<text x="${cx + cw - 10}" y="40" text-anchor="end" fill="${active ? col : (isLight ? '#5d7b7e' : '#7896b6')}" font-size="20" font-weight="900">${cs.count}</text>`);
     out.push(`</g>`);
     cx -= 9;
   }
@@ -828,7 +845,7 @@ function renderCorridorMap(enriched) {
       const pillH = 38;
       const popVal = Number(curH.chance ?? curH.pop ?? 0);
 
-      short13RenderList.push({ loc, q, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal });
+      short13RenderList.push({ forecastAt: formatKstHm(curH.time), loc, q, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal });
     }
   }
 
@@ -921,7 +938,7 @@ function renderCorridorMap(enriched) {
   }
   out.push('</g>');
 
-  // 3. Background Leader-Line Underlay (모든 지시선을 고속도로·이정·시군·13개지역·IC·RWIS 카드 아래 최하위 레이어로 배치!)
+  // 3. Background Leader-Line Underlay (모든 지시선을 고속도로·이정·시군·15개지역·IC·RWIS 카드 아래 최하위 레이어로 배치!)
   out.push('<g class="map-leader-underlay" aria-hidden="true">');
   for (const item of rwisRenderList) {
     const dashAttr = item.isFault ? ' stroke-dasharray="4 3"' : '';
@@ -1011,7 +1028,7 @@ function renderCorridorMap(enriched) {
   }
   out.push('</g>');
 
-  // 7. On-Map Origin Anchors (13개 읍·면·동 원점 도트 & 7개 RWIS 관측소 노선 위 센서 비콘)
+  // 7. On-Map Origin Anchors (15개 읍·면·동 원점 도트 & 7개 RWIS 관측소 노선 위 센서 비콘)
   out.push('<g class="corridor-anchors" aria-hidden="true">');
   for (const s13 of short13RenderList) {
     out.push(`<circle cx="${n1(s13.q.x)}" cy="${n1(s13.q.y)}" r="3.2" fill="${s13.strokeCol}" stroke="${isLight ? '#ffffff' : '#071322'}" stroke-width="1.3"/>`);
@@ -1034,13 +1051,13 @@ function renderCorridorMap(enriched) {
   }
   out.push('</g>');
 
-  // 9. 13개 단기예보 TV 고시인성 '날씨 아이콘 + 기온' 대형 캡슐 ([🌤️ 13개지역] 토글)
+  // 9. 15개 단기예보 TV 고시인성 '날씨 아이콘 + 기온' 대형 캡슐 ([🌤️ 15개지역] 토글)
   if (short13RenderList.length) {
     out.push('<g class="short13-map-pins">');
     for (const s13 of short13RenderList) {
       const { loc, px, py, tVal, iconInfo, strokeCol, tempCol, tempTxt, pillW, pillH, popVal } = s13;
       out.push(`<g class="short13-hit" data-region="${esc(loc.id)}" style="cursor:pointer">`);
-      out.push(`<title>[${esc(loc.county)} ${esc(loc.name)} 현재 단기예보] ${esc(iconInfo.label)} · 기온 ${tVal}°C · 강수확률 ${popVal}% (클릭 시 우측 6H 단기예보 탭)</title>`);
+      out.push(`<title>[${esc(loc.county)} ${esc(loc.name)} ${esc(s13.forecastAt)} 예보] ${esc(iconInfo.label)} · 기온 ${tVal}°C · 강수확률 ${popVal}% (클릭 시 우측 6H 단기예보 탭)</title>`);
       out.push(`<rect x="${n1(px - pillW / 2)}" y="${n1(py - pillH / 2)}" width="${pillW}" height="${pillH}" rx="${pillH / 2}" fill="url(#rwWeatherPillBg)" stroke="${strokeCol}" stroke-width="1.5" filter="url(#rwShadow)"/>`);
       out.push(`<g transform="translate(${n1(px - pillW / 2 + 10)}, ${n1(py - 13)})">${renderKmaIconSvg(iconInfo, 26)}</g>`);
       out.push(`<text x="${n1(px + pillW / 2 - 12)}" y="${n1(py + 7)}" text-anchor="end" fill="${tempCol}" font-size="20" font-weight="900" letter-spacing="-0.4">${esc(tempTxt)}</text>`);
@@ -1129,13 +1146,13 @@ function renderCorridorMap(enriched) {
     out.push(`<text x="${lx + 38}" y="${footY + 23}" fill="${isLight ? '#0b2427' : '#e2eefb'}" font-size="16" font-weight="800">${li.text}</text>`);
     lx += 146;
   }
-  const scaleLabel = detailedMap && sourceLinks.size ? '기상청 링크 · 이정은 지도 환산' : 'IC–IC 구간 요약';
-  out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="14" font-weight="650">${scaleLabel} · 양방향(위: 대구 / 아래: 광주) · 함양IC 95.0–옥포JC 176.0km</text>`);
-  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(13개소) · CCTV 62지점</text>`);
+  out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="16" font-weight="750">${esc(stampHeadline)} · ${dirLabel}</text>`);
+  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(15개소) · CCTV 62지점</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 48}" text-anchor="end" fill="${isLight ? '#4f7477' : '#6f91b4'}" font-size="13.5" font-weight="600">구간 클릭: 상세 · IC/터널 클릭: 인근 실시간 CCTV 재생</text>`);
 
   out.push('</svg>');
   out.push('</div>');
+  $('rwisCompactSummary').innerHTML = compactSummary.join('');
   stage.innerHTML = out.join('');
   syncMobileBigMapLayout({ centerInitial: false, prevScrollLeft, prevScrollTop });
 
@@ -1193,9 +1210,7 @@ function renderZoneCards(enriched) {
     const rawLv = getZoneRawLevel(z);
     const lv = rawLv ?? 0;
     const isMissing = rawLv === null;
-    const held = !isMissing && (isVir ? holdsVisibility(z)
-      : sharedReport ? !enriched.fsmDisplay && (sharedDelayed || sharedReport.zones[z.suffix]?.held)
-      : bucket.hasLive && getRwisCore()?.sources?.FR?.status === 'held');
+    const held = !isMissing && isHeldZone(z, enriched);
     const fmtDirLv = v => (v === null || v === undefined ? '정보 없음' : LEVEL_NAME[v]);
     const pending = !bucket.mergedFrom && sharedReport?.sources?.[isVir ? 'vir' : 'fsm']?.awaitingPublication;
     const badgeText = isMissing
@@ -1285,9 +1300,9 @@ function renderZoneCards(enriched) {
     const roadTitle = formatTrendTitle('노면', trend.tr, road, trend.stationName);
     const airTitle = formatTrendTitle('기온', trend.ta, air, trend.airStationName);
 
-    // Short-term 13 forecast line
+    // Short-term 15 forecast line
     const sf = z.shortForecast;
-    let fcstText = '13개소 예보 확인 중';
+    let fcstText = '15개소 예보 확인 중';
     let fcstCls = '';
     if (sf.regions.length) {
       const bits = [];
@@ -1327,7 +1342,7 @@ function renderZoneCards(enriched) {
       <div class="rwis-zone-card lv-${lv}${selCls}${iceAlertCls}" data-zone="${esc(z.suffix)}">
         <div class="rzc-top">
           <button type="button" class="rzc-name rzc-open-detail" aria-label="${esc(z.name)} 구간 상세">${esc(z.name.replace('–', ' ↔ '))}</button>
-          <span class="rzc-badge lv-${lv}"${badgeStyle}>● ${bucket.mergedFrom ? (isVir ? '012 FOG ' : '012 FRG ') : isVir ? 'VIR ' : 'FSM '}${esc(badgeText)}${held ? ' · 직전' : ''}</span>
+          <span class="rzc-badge lv-${lv}"${badgeStyle} title="${esc(zoneSourcesLabel(z))}">● ${esc(badgeText)}${bucket.mergedFrom ? (isVir ? ' · 참고' : ' · 자체예측 참고') : ''}${held ? ' · 직전' : ''}</span>
           <div class="rzc-county">${esc(z.county)}${surfChip}${basisHtml}</div>
         </div>
         <div class="rzc-telemetry rzc-telemetry-dual">
@@ -1520,7 +1535,7 @@ function formatObservedRain(mm) {
   return `${Number(mm.toFixed(1))}mm`;
 }
 
-/* ───────────────────── 우측 KPI + 도로관측 + 13개소 단기예보 + CCTV ───────────────────── */
+/* ───────────────────── 우측 KPI + 도로관측 + 15개소 단기예보 + CCTV ───────────────────── */
 let roadWatch = null;
 let gapMessages = [];
 function renderRoadGaps() {
@@ -1606,8 +1621,8 @@ function renderSidePanel(enriched) {
     ? `강수 ${s13.wetCount} · 영하 ${s13.freezeCount}`
     : '—';
   $('kpiShort13Sub').textContent = s13.total
-    ? `13개 읍면동 중 강수 ${s13.wetCount} · 영하 ${s13.freezeCount} · 겹침 ${s13.overlapCount}`
-    : '13개소 단기예보 수신 중';
+    ? `15개 읍면동 중 강수 ${s13.wetCount} · 영하 ${s13.freezeCount} · 겹침 ${s13.overlapCount}`
+    : '15개소 단기예보 수신 중';
 
   // 2. Road Weather Observation Table
   const tbody = $('roadObsTbody');
@@ -1657,11 +1672,11 @@ function renderSidePanel(enriched) {
     }
   }
 
-  // 3. 13-Region Short-Term Forecast Compact Grid
+  // 3. 15-Region Short-Term Forecast Compact Grid
   const s13Grid = $('short13Grid');
   if (s13Grid) {
     if (!enriched.short13List.length) {
-      s13Grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7c9dbe;padding:14px;">13개소 단기예보 수신 중…</div>';
+      s13Grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7c9dbe;padding:14px;">15개소 단기예보 수신 중…</div>';
     } else {
       const now = Date.now();
       const precipitationIcon = renderKmaIconSvg({ pty: '2' }, 16);
@@ -1713,14 +1728,14 @@ function renderSidePanel(enriched) {
     }
   }
 
-  // 4. Tab 1 (Default TV Main): 특이사항 속보 + 6H 13개소 단기예보 표
+  // 4. Tab 1 (Default TV Main): 특이사항 속보 + 6H 15개소 단기예보 표
   renderShort6Tab(enriched);
 
   // 5. Tab 3: Mainpage-Aligned (/api/cctv) Highway CCTV Directory
   renderCctvList();
 }
 
-/* ───────────────────── Tab 1: 특이사항 속보 + 6H 13개소 단기예보 표 ───────────────────── */
+/* ───────────────────── Tab 1: 특이사항 속보 + 6H 15개소 단기예보 표 ───────────────────── */
 let bulletinHealth = null;
 let bulletinHealthUnavailable = false;
 let lastWarningRegions = null;
@@ -1773,7 +1788,7 @@ function renderBulletin(enriched) {
     const confirmed = episode?.toLevel === item.iceLevel && Number.isFinite(episode.fromLevel)
       && episode.fromLevel < item.iceLevel;
     return {
-      level: item.iceLevel, name: zone.name,
+      level: item.iceLevel, name: zone.name, referenceOnly: Boolean(collected?.referenceOnly && !enriched.fsmDisplay),
       reference: enriched.fsmDisplay?.slot ?? collected?.slot ?? parseKmaStampMs(item.referenceTime) ?? Date.parse(item.referenceTime || ''),
       escalatedAt: confirmed && (!enriched.fsmDisplay || collected?.slot === enriched.fsmDisplay.slot)
         ? (collected ? episode.escalatedAt : Date.parse(episode.escalatedAt.replace(' ', 'T') + ':00+09:00'))
@@ -1843,7 +1858,7 @@ function renderShort6Tab(enriched) {
   if (!matEl) return;
   const { headerHours, rows } = alignShortTerm6hMatrix(state.shortTerm13, { fillMissingHours: true });
   if (!rows.length || !headerHours.length) {
-    matEl.innerHTML = '<div class="rwis-s6-loading">13개소 6시간 단기예보 수신 중…</div>';
+    matEl.innerHTML = '<div class="rwis-s6-loading">15개소 6시간 단기예보 수신 중…</div>';
     return;
   }
 
@@ -1852,8 +1867,8 @@ function renderShort6Tab(enriched) {
   const fmtHm = iso => (iso ? String(iso).slice(11, 16) : '');
 
   let html = '<div class="rwis-s6-head">';
-  html += '<div class="rwis-s6-th rwis-s6-th-name"><span>대상 지역</span><small>서→동 순</small></div>';
-  html += '<div class="rwis-s6-th rwis-s6-th-aws" aria-hidden="true"></div>';
+  html += '<div class="rwis-s6-th rwis-s6-th-name"><span>대상 지역</span><small>출처 · 기온</small></div>';
+  html += '<div class="rwis-s6-th rwis-s6-th-aws"><span>관측시각</span><small>일강수량</small></div>';
   html += '<div class="rwis-s6-th rwis-s6-th-sum">요약 (24h)</div>';
   for (let i = 0; i < headerHours.length; i++) {
     const h = headerHours[i];
@@ -1867,7 +1882,13 @@ function renderShort6Tab(enriched) {
   for (const row of rows) {
     const { region: r, cells6, sum24 } = row;
     const obs = freshAwsObservation(state.awsByRegion.get(r.id), now);
-    const observation = renderForecastObservation(r, obs, { tempClass: 's6-current-temp', includeRain: false });
+    const pair = r.id === 'gaya' ? gayaMinimum(gayaReadings, now) : null;
+    const value = pair?.temp ?? obs?.obsTemp;
+    const label = pair ? '격자 최저' : obs?.obsStnName || 'AWS';
+    const source = pair?.title || formatAwsSource(obs) || '기상청 AWS 최신 기온 미수신';
+    const obsTime = formatKstHm(pair?.time ?? obs?.obsTimeKst).slice(6);
+    const reading = Number.isFinite(value) ? value.toFixed(1) + '°' : '—';
+    const observation = `<span title="${esc(source)}">${esc(label)}</span><span class="forecast-aws-temp s6-current-temp" title="${esc(source)}">현재 ${reading}</span>`;
     const awsRainHtml = renderForecastAwsRain(obs, { rainClass: 's6-current-rain' });
     const wetTxt = sum24.firstWetTime ? `강수 ${fmtHm(sum24.firstWetTime)}` : '무강수';
     const frzTxt = sum24.firstFreezingTime ? `영하 ${fmtHm(sum24.firstFreezingTime)}↓` : '영상';
@@ -1879,7 +1900,7 @@ function renderShort6Tab(enriched) {
 
     html += `<a class="rwis-s6-row" href="./hourly.html" title="${esc(r.county)} ${esc(r.name)} 1시간 상세 시간표 보기">`;
     html += `<div class="s6-name"><span class="s6-cbar" style="background:${forecastArea(r).color}"></span><div class="s6-geo"><div class="s6-geo-main">${esc(r.county)} ${esc(r.name)}</div><div class="s6-geo-sub">${observation}</div></div></div>`;
-    html += `<div class="s6-aws"><span class="s6-aws-spacer" aria-hidden="true">&nbsp;</span><span class="s6-aws-slot">${awsRainHtml}</span></div>`;
+    html += `<div class="s6-aws"><span class="s6-obs-time" title="${esc(source)}">${obsTime || "—"}</span><span class="s6-aws-slot">${awsRainHtml}</span></div>`;
     html += `<div class="s6-sum"><div class="s6-sum-line"><span class="${sum24.wetHours > 0 ? 's6-tag-wet' : 's6-tag-dry'}">${esc(wetTxt)}</span><span class="${sum24.freezingHours > 0 ? 's6-tag-frz' : 's6-tag-dry'}">${esc(frzTxt)}</span></div><div class="s6-sum-line"><span class="s6-range-temp">${esc(rangeTxt)}</span>${botRight}</div></div>`;
 
     for (let j = 0; j < headerHours.length; j++) {
@@ -2439,10 +2460,10 @@ function renderAll() {
 
 function seedSharedCrossTabCaches(scope) {
   let seeded = false;
-  if (!state.shortTerm13 || (state.shortTerm13.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length < 13) {
+  if (!state.shortTerm13 || (state.shortTerm13.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length < 15) {
     const hourlyHit = readPageCache(HOURLY_CACHE_KEY, { expectedScope: scope });
     const hourlyRegions = hourlyHit?.entry?.data?.regions;
-    if (Array.isArray(hourlyRegions) && hourlyRegions.filter(r => Array.isArray(r.hours) && r.hours.length > 0).length >= 13) {
+    if (Array.isArray(hourlyRegions) && hourlyRegions.filter(r => Array.isArray(r.hours) && r.hours.length > 0).length >= 15) {
       state.shortTerm13 = hourlyHit.entry.data;
       seeded = true;
     } else if (!state.shortTerm13 && Array.isArray(hourlyRegions) && hourlyRegions.length) {
@@ -2508,11 +2529,11 @@ function hydrateFromCache() {
     state.lastSyncHourKey = rwisHit.entry.hourKey || null;
     renderAll();
     const policy = evaluateCachePolicy({ cacheHit: rwisHit, freshMs: DEFAULT_FRESH_MS, dwellMs: DEFAULT_DWELL_MS });
-    // 핵심 소스 누락, 13개소 불완전, 또는 도로관측(tm1)이 3분 이상 경과한 경우 즉시 백그라운드 재수신!
+    // 핵심 소스 누락, 15개소 불완전, 또는 도로관측(tm1)이 3분 이상 경과한 경우 즉시 백그라운드 재수신!
     if (
       !state.roadStations.length ||
       getRoadObsAgeMs() >= 3 * 60000 ||
-      countCompleteShort13Regions() < 13 ||
+      countCompleteShort13Regions() < 15 ||
       !state.warningsPayload?.ok ||
       !state.cctvPayload?.cctvs?.length
     ) {
@@ -2521,7 +2542,7 @@ function hydrateFromCache() {
     return policy;
   }
 
-  // Fallback: seed 13-region forecast & road-obs instantly from shared caches!
+  // Fallback: seed 15-region forecast & road-obs instantly from shared caches!
   if (seedSharedCrossTabCaches(scope)) {
     renderAll();
   }
@@ -2815,29 +2836,29 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
         if (loaded) markAuxLive();
         else if (state.cctvError) errors.push(`CCTV(${state.cctvError})`);
       })()] : []),
-      fetchJsonSafe(`/api/short-term-12?roster=13${forceQs}${hard ? '&refreshShort=1&refreshUltra=1' : ''}`, 30000)
+      fetchJsonSafe(`/api/short-term-12?roster=15${forceQs}${hard ? '&refreshShort=1&refreshUltra=1' : ''}`, 30000)
         .then(v => {
           if (gen !== rwisLoadGen) return;
           if (v?.ok && Array.isArray(v.regions)) {
             const curShortMs = Date.parse(state.shortTerm13?.sources?.shortBase || '');
             const inShortMs = Date.parse(v?.sources?.shortBase || '');
-            if (!hard && Number.isFinite(curShortMs) && Number.isFinite(inShortMs) && inShortMs < curShortMs && countCompleteShort13Regions() >= 13) {
+            if (!hard && Number.isFinite(curShortMs) && Number.isFinite(inShortMs) && inShortMs < curShortMs && countCompleteShort13Regions() >= 15) {
               return;
             }
             state.shortTerm13 = v;
-            // hourly.html과 5분 탭 캐시 양방향 공유 (13개소 완전본 + 단일 세대일 때만)
-            if (countCompleteShort13Regions(v) >= 13 && v.regions.some(r => r.id === 'gaya') && !v?.sources?.mixedGeneration) {
+            // hourly.html과 5분 탭 캐시 양방향 공유 (15개소 완전본 + 단일 세대일 때만)
+            if (countCompleteShort13Regions(v) >= 15 && v.regions.some(r => r.id === 'gaya') && !v?.sources?.mixedGeneration) {
               writePageCache(HOURLY_CACHE_KEY, { scope: rwisCacheScope(), data: v });
             }
             markAuxLive();
           }
         })
         .catch(async e => {
-          errors.push(`13개소예보(${e?.message || 'err'})`);
+          errors.push(`15개소예보(${e?.message || 'err'})`);
           // 정적 스냅샷 보조 폴백 (단, reportApiSuccess는 호출하지 않아 실제 단절 감지를 방해하지 않음)
           if (gen === rwisLoadGen && !state.shortTerm13) {
             try {
-              const snapRes = await fetch('./api/short-term-12.json?roster=13', { signal: AbortSignal.timeout(5000) });
+              const snapRes = await fetch('./api/short-term-12.json?roster=15', { signal: AbortSignal.timeout(5000) });
               if (snapRes.ok) {
                 const snap = await snapRes.json();
                 if (gen === rwisLoadGen && snap?.ok && Array.isArray(snap.regions)) {
@@ -2860,15 +2881,15 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       }, 12000);
     }
 
-    // 13개 지역 단기예보 중 일부 격자가 일시 결측된 경우 10초 후 1회 보완 조회
-    if (countCompleteShort13Regions() < 13) {
+    // 15개 지역 단기예보 중 일부 격자가 일시 결측된 경우 10초 후 1회 보완 조회
+    if (countCompleteShort13Regions() < 15) {
       short13RetryTimer = setTimeout(async () => {
         if (document.hidden) return;
         try {
-          const retryV = await fetchJsonSafe('/api/short-term-12?roster=13&force=1&refreshUltra=1', 28000, 0);
+          const retryV = await fetchJsonSafe('/api/short-term-12?roster=15&force=1&refreshUltra=1', 28000, 0);
           if (retryV?.ok && countCompleteShort13Regions(retryV) > countCompleteShort13Regions()) {
             state.shortTerm13 = retryV;
-            if (countCompleteShort13Regions(retryV) >= 13 && retryV.regions.some(r => r.id === 'gaya')) {
+            if (countCompleteShort13Regions(retryV) >= 15 && retryV.regions.some(r => r.id === 'gaya')) {
               writePageCache(HOURLY_CACHE_KEY, { scope: rwisCacheScope(), data: retryV });
             }
             if (getRoadObsAgeMs() < 10 * 60000) persistCache();
@@ -3366,6 +3387,11 @@ $('rwisBurnInBtn')?.addEventListener('click', () => {
   tvGuard?.toggle();
 });
 
+mountIceHud($('rwisIceHud'));
+watchGayaGrids(apiUrl, rows => {
+  gayaReadings = rows;
+  if (state.shortTerm13) renderShort6Tab(getEnriched());
+});
 watchAwsObservations(rows => {
   state.awsByRegion = rows;
   if (state.shortTerm13) renderSidePanel(getEnriched());
@@ -3404,7 +3430,7 @@ window.addEventListener('storage', e => {
       persistCache();
       renderAll();
     }
-  } else if (e.key === HOURLY_CACHE_KEY && countCompleteShort13Regions() < 13) {
+  } else if (e.key === HOURLY_CACHE_KEY && countCompleteShort13Regions() < 15) {
     const hourlyHit = readPageCache(HOURLY_CACHE_KEY, { expectedScope: rwisCacheScope() });
     if (hourlyHit?.entry?.data?.regions && countCompleteShort13Regions(hourlyHit.entry.data) > countCompleteShort13Regions()) {
       state.shortTerm13 = hourlyHit.entry.data;
@@ -3438,7 +3464,9 @@ scheduleAlignedFiveMinRefresh();
 startOfficialWarningNotices($('officialWarningNotices'), {
   deviceAlerts: () => canReceiveRwisAlert(defaultAlertScope.id, 'warning'),
   onHealth: (health, unavailable) => {
-    bulletinHealth = health;
+    // Keep the last confirmed timestamp visible during a failed read, with the delay flag intact.
+    bulletinHealth = Number.isFinite(health?.lastCompleteAt) ? health :
+      { ...health, lastCompleteAt: bulletinHealth?.lastCompleteAt ?? sharedReport?.sources?.warnings?.lastCompleteAt };
     bulletinHealthUnavailable = unavailable;
     renderBulletin(getEnriched());
   },

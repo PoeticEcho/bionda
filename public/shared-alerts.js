@@ -13,6 +13,9 @@ const zoneNames = new Map(RWIS_MASTER.zones.map(zone => [zone.suffix, zone.name]
 export function sharedIceAlertItems(zones, report, delayed = false) {
   return branchAlertItems(zones).map(item => {
     const zone = report.zones[item.id.split(':')[1]];
+    if (zone?.referenceOnly && !delayed && !zone.held) {
+      return { ...item, iceLevel: null, referenceLevel: zone.level };
+    }
     if (!zone || delayed || zone.held || (zone.level >= 2 ? !zone.notifiable : zone.complete === false)) {
       return { ...item, iceLevel: null, heldLevel: zone?.level >= 2 ? zone.level : null };
     }
@@ -79,7 +82,7 @@ export function renderSharedAlerts(target, report, delayed, { showWarningTime = 
   }
   for (const [zone, ice] of Object.entries(report.zones)) {
     if (ice.level >= 2) appendLine(currentList,
-      `${zoneNames.get(zone)} ${LEVEL_NAME[ice.level]} · ${ice.source}${ice.held || delayed ? ' · 직전 확인' : ''}`);
+      `${zoneNames.get(zone)} ${LEVEL_NAME[ice.level]} · ${ice.source === 'FRG' ? '자체예측 참고' : ice.source}${ice.held || delayed ? ' · 직전 확인' : ''}`);
   }
   for (const [zone, visibility] of Object.entries(report.visibilityZones || {})) {
     if (visibility.level >= 2) appendLine(currentList,

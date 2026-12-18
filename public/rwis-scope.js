@@ -9,7 +9,7 @@ export const RWIS_SECTIONS = [
   {"suffix": "230", "startKm": 166.99, "endKm": 176.0, "name": "고령JC–옥포JC", "nearIds": [], "nearNames": []}
 ];
 
-// 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 13개 단기예보(/api/short-term-12) 연계 매핑
+// 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 15개 단기예보(/api/short-term-12) 연계 매핑
 // - stnIds: 구간 내부 실설치 관측소 (012 도로위험 FRG 폴백 및 격상 알림 스코프 엄격 유지)
 // - nearStnIds: 내부 관측소가 없는 구간(180·200·220)의 최단거리 인접 관측소 참고 시계열(노면·기온·스파크라인 표시 전용, 경보 격상 미사용)
 export const ZONE_INTEGRATION_MAP = {
@@ -18,9 +18,9 @@ export const ZONE_INTEGRATION_MAP = {
   '180': { county: '거창군', stnIds: [], nearStnIds: ['14208', '14207'], regionIds: ['geochang', 'namha', 'gajo'] },
   '190': { county: '거창·합천군', stnIds: ['14208'], nearStnIds: [], regionIds: ['gajo', 'gaya', 'yaro'] },
   '200': { county: '합천·고령군', stnIds: [], nearStnIds: ['14209', '14208'], regionIds: ['yaro', 'ssangnim'] },
-  '210': { county: '고령군', stnIds: ['14209'], nearStnIds: [], regionIds: ['daegaya', 'seongsan'] },
+  '210': { county: '고령군', stnIds: ['14209'], nearStnIds: [], regionIds: ['daegaya', 'gaejin', 'seongsan'] },
   '220': { county: '고령군', stnIds: [], nearStnIds: ['14103', '14209'], regionIds: ['seongsan'] },
-  '230': { county: '달성군', stnIds: ['14103', '14410'], nearStnIds: [], regionIds: ['okpo'] }
+  '230': { county: '달성군', stnIds: ['14103', '14410'], nearStnIds: [], regionIds: ['nongong', 'okpo'] }
 };
 
 // KMA wrn_reg.php 기준 고령지사 관할 5개 특보구역 (일반 시·군이 아닌 세부 특보구역 코드 정밀 매칭)
@@ -247,12 +247,16 @@ export function summarizeServiceHealth(pipelines) {
   const reasonCodes = entries.flatMap(([name, item]) => item.status === 'healthy' ? []
     : item.reasonCodes?.length ? item.reasonCodes : [name + '_' + item.status]);
   const backlogStatus = pipelines.alertCollector?.backlogStatus || 'unknown';
+  const readStatus = Object.fromEntries(['warnings', 'rwis'].map(name =>
+    [name, pipelines[name]?.status || 'unknown']));
+  const readDelayOnly = pipelines.alertCollector?.currentStatus === 'healthy' && reasonCodes.length > 0 &&
+    reasonCodes.every(code => code === 'warnings_degraded' || code === 'rwis_degraded');
   return {
-    overallStatus: currentStatus, currentStatus, backlogStatus, reasonCodes,
+    overallStatus: currentStatus, currentStatus, backlogStatus, reasonCodes, readStatus,
     // A station gap alone says nothing about scheduler or transport health.
     collectionStatus: pipelines.alertCollector?.currentStatus ?? 'unknown',
     roadCoverageStatus: pipelines.roadObs?.status ?? 'unknown',
-    impact: currentStatus === 'critical' ? '핵심 자료 확인 필요'
+    impact: readDelayOnly ? '예약 수집 정상 · 실시간 조회 지연 또는 결측' : currentStatus === 'critical' ? '핵심 자료 확인 필요'
       : currentStatus === 'degraded' ? '일부 자료 지연 또는 결측' : '현재 수신 영향 없음'
   };
 }

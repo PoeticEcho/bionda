@@ -32,7 +32,7 @@
     };
     const stale = [products.short, products.ultra].some(({ state }) => state !== 'current') ||
       !['current', 'unavailable'].includes(products.vsrt10m.state);
-    const partial = Array.isArray(payload?.regions) && payload.regions.filter(region => region?.hours?.length).length < 13;
+    const partial = Array.isArray(payload?.regions) && payload.regions.filter(region => region?.hours?.length).length < 15;
     const status = sources.mixedGeneration ? 'mixed' : stale ? 'stale' : partial ? 'partial' : sources.isFallback ? 'fallback' : 'fresh';
     const generated = Date.parse(payload?.updatedAt || '');
     const servedFromLastGood = Boolean(sources.servedFromLastGood || sources.status === 'stale-preserved');
@@ -64,7 +64,7 @@
     return Boolean(next?.ok && Number.isFinite(Date.parse(next.sources?.shortBase)) &&
       Number.isFinite(Date.parse(next.sources?.ultraBase)) &&
       !next.sources.mixedGeneration && !next.sources.isFallback && !next.sources.servedFromLastGood &&
-      (next.regions || []).filter(region => region.hours?.length).length >= 13 &&
+      (next.regions || []).filter(region => region.hours?.length).length >= 15 &&
       !isOlderForecastEdition(next, previous));
   }
 
@@ -1273,14 +1273,15 @@ function buildRoadRiskPayload({
 }
 
 /**
- * 13개 읍·면·동 통합 1시간 단기예보 모니터 (고령지사 관내·고속국도 12호선 연계)
+ * 15개 읍·면·동 통합 1시간 단기예보 모니터 (고령지사 관내·고속국도 12호선 연계)
  * - 기상청 날씨누리(weather.go.kr/w/rest/zone/dong.do) 공식 읍면동 대표 좌표 및 DFS 격자(nx, ny) 일치
  *   ※ 거창읍·남하면은 공식 KMA 격자 (77, 86)를 공유 → API 호출은 고유 12격자만 수행해 중복 호출 제거
  * - "경상목도 고령군 대가야면" 표기는 공식 행정명 "경상북도 고령군 대가야읍"으로 정정
  */
 const SHORT_TERM_12_REGIONS = [
   { id: 'ssangnim', admin: '경북', fullAdmin: '경상북도', county: '고령군', name: '쌍림면', dongCode: '4783037000', group: '고령', color: '#4c84e8', routeOrder: 10, lat: 35.6768, lon: 128.2441 },
-  { id: 'seongsan', admin: '경북', fullAdmin: '경상북도', county: '고령군', name: '성산면', dongCode: '4783033000', group: '고령', color: '#4c84e8', routeOrder: 12, lat: 35.7469, lon: 128.3621 },
+  { id: 'gaejin', admin: '경북', fullAdmin: '경상북도', county: '고령군', name: '개진면', dongCode: '4783035000', group: '고령', color: '#4c84e8', routeOrder: 12, lat: 35.705193, lon: 128.3524 },
+  { id: 'seongsan', admin: '경북', fullAdmin: '경상북도', county: '고령군', name: '성산면', dongCode: '4783033000', group: '고령', color: '#4c84e8', routeOrder: 13, lat: 35.7469, lon: 128.3621 },
   { id: 'daegaya', admin: '경북', fullAdmin: '경상북도', county: '고령군', name: '대가야읍', dongCode: '4783025300', group: '고령', color: '#4c84e8', routeOrder: 11, lat: 35.7305, lon: 128.2679 },
   { id: 'gaya', admin: '경남', fullAdmin: '경상남도', county: '합천군', name: '가야면', dongCode: '4889033000', group: '합천', color: '#9c6ade', routeOrder: 8, lat: 35.762683, lon: 128.139463 },
   { id: 'yaro', admin: '경남', fullAdmin: '경상남도', county: '합천군', name: '야로면', dongCode: '4889034000', group: '합천', color: '#9c6ade', routeOrder: 9, lat: 35.7022, lon: 128.1699 },
@@ -1291,10 +1292,11 @@ const SHORT_TERM_12_REGIONS = [
   { id: 'sudong', admin: '경남', fullAdmin: '경상남도', county: '함양군', name: '수동면', dongCode: '4887034000', group: '함양', color: '#2ea87e', routeOrder: 3, lat: 35.5191, lon: 127.7899 },
   { id: 'jigok', admin: '경남', fullAdmin: '경상남도', county: '함양군', name: '지곡면', dongCode: '4887035000', group: '함양', color: '#2ea87e', routeOrder: 2, lat: 35.5632, lon: 127.7764 },
   { id: 'hamyang', admin: '경남', fullAdmin: '경상남도', county: '함양군', name: '함양읍', dongCode: '4887025000', group: '함양', color: '#2ea87e', routeOrder: 1, lat: 35.5166, lon: 127.7288 },
-  { id: 'okpo', admin: '대구', fullAdmin: '대구광역시', county: '달성군', name: '옥포읍', dongCode: '2771026200', group: '달성', color: '#c47b50', routeOrder: 13, lat: 35.7866, lon: 128.4660 }
+  { id: 'nongong', admin: '대구', fullAdmin: '대구광역시', county: '달성군', name: '논공읍', dongCode: '2771025300', group: '달성', color: '#c47b50', routeOrder: 14, lat: 35.7711, lon: 128.42256 },
+  { id: 'okpo', admin: '대구', fullAdmin: '대구광역시', county: '달성군', name: '옥포읍', dongCode: '2771026200', group: '달성', color: '#c47b50', routeOrder: 15, lat: 35.7866, lon: 128.4660 }
 ].map(r => ({ ...r, grid: latlonToGrid(r.lat, r.lon) }));
 
-// 2026-12-01 KST API허브 stn_inf.php(inf=AWS)의 좌표와 13개 지역 대표 좌표를 대조한 최근접 지점.
+// 2026-12-17 KST API허브 stn_inf.php(inf=AWS)의 좌표와 15개 지역 대표 좌표를 대조한 최근접 지점.
 const SHORT_TERM_AWS_STATIONS = {
   hamyang: ['264', '함양군'],
   jigok: ['912', '백천'],
@@ -1307,7 +1309,9 @@ const SHORT_TERM_AWS_STATIONS = {
   yaro: ['812', '고령'],
   ssangnim: ['812', '고령'],
   daegaya: ['812', '고령'],
+  gaejin: ['812', '고령'],
   seongsan: ['828', '달성'],
+  nongong: ['991', '옥포'],
   okpo: ['991', '옥포']
 };
 
@@ -1697,7 +1701,7 @@ function buildShortTerm12Payload({ now = Date.now(), regionResults = [] }) {
   return {
     ok: true,
     mode: 'short-term-12',
-    snapshotId: `kma-short13-${shortTag}-${ultraTag}${mixedGeneration ? '-mixed' : ''}`,
+    snapshotId: `kma-short15-${shortTag}-${ultraTag}${mixedGeneration ? '-mixed' : ''}`,
     updatedAt: new Date(now).toISOString(),
     uniqueGridCount: gridGroups.size,
     sources: {
@@ -1892,7 +1896,7 @@ function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 1
   });
 
   const validRegions = alignedRegions.filter(r => r.hours.length >= 6).length;
-  if (validRegions < 12) return null;
+  if (validRegions < SHORT_TERM_12_REGIONS.length) return null;
 
   const rebuilt = buildShortTerm12Payload({
     now: Number.isFinite(updatedMs) ? updatedMs : nowMs,
@@ -1914,7 +1918,7 @@ function alignShortTermSnapshotToNow(payload, nowMs = Date.now(), { maxAgeMs = 1
 }
 
 async function collectShortTerm12({ now = Date.now(), fetchShort, fetchUltra }) {
-  // 13개 읍·면·동을 고유 격자(nx, ny) 기준으로 중복 제거(거창읍·남하면 공유 → 12개 고유 격자)해 KMA 호출량을 최소화
+  // 15개 읍·면·동을 고유 격자(nx, ny) 기준으로 중복 제거(거창읍·남하면 공유 → 14개 고유 격자)해 KMA 호출량을 최소화
   const uniqueGrids = new Map();
   for (const r of SHORT_TERM_12_REGIONS) {
     const gk = `${r.grid.nx},${r.grid.ny}`;
@@ -2271,7 +2275,7 @@ function assembleRoadHistoryChunk({ line = '14', hours = 12, stepMin = 30, slotR
 }
 
 const SHORT_TERM_HARD_COOLDOWN_SEC = 600; // 강제 업데이트(hard=1) 10분(600초) 쿨타임
-const SHORT_TERM_HARD_META_URL = 'https://bionda-edge-cache.internal/api/short-term-12-hard-meta';
+const SHORT_TERM_HARD_META_URL = 'https://bionda-edge-cache.internal/api/short-term-12-hard-meta-r15';
 const KMA_DFS_GRID_NX = 149;
 const KMA_DFS_GRID_NY = 253;
 
@@ -2283,7 +2287,7 @@ function evaluateHardRefreshCooldown(meta, nowMs = Date.now(), cooldownSec = SHO
   const safeCooldownSec = Math.max(1, Number(cooldownSec) || SHORT_TERM_HARD_COOLDOWN_SEC);
   const lastAt = meta?.lastHardSuccessAt || null;
   const lastMs = lastAt ? Date.parse(lastAt) : NaN;
-  const hasPayload = Boolean(meta?.payload?.ok && Array.isArray(meta.payload.regions) && meta.payload.regions.length >= 12);
+  const hasPayload = Boolean(meta?.payload?.ok && Array.isArray(meta.payload.regions) && meta.payload.regions.length >= SHORT_TERM_12_REGIONS.length);
   if (!hasPayload || !Number.isFinite(lastMs)) {
     return {
       active: false,
@@ -2471,7 +2475,7 @@ function parseVsrtGridValuesAtPoints(text, points = []) {
 }
 
 /**
- * 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1, PTY, SKY, POP)를 기존 13개소 예보 스냅샷에 안전 보강
+ * 10분 간격 초단기 격자(nph-dfs_vsrt_grd) 핵심 변수(T1H, RN1, PTY, SKY, POP)를 기존 15개소 예보 스냅샷에 안전 보강
  * - typ02(:30 발표)에 남아 있던 취소 강수(예: PTY=6/7 + 1mm 미만)가 10분 초단기(:40/:50/:00...)에서 PTY=0으로 해제된 경우
  *   rainMm·amount·snowCm·wet·skyLabel·pop까지 일괄 정합화하여 날씨누리(short-term.do)와 오차를 제거
  */
@@ -2596,7 +2600,7 @@ function applyVsrt10MinOverlay(payload, overlayByTmef, { tmfcIso = null, nowMs =
 }
 
 /**
- * typ02(:30 1시간 단위) 기반 13개소 단기·초단기예보를 기상청 10분 초단기 격자(nph-dfs_vsrt_grd)와
+ * typ02(:30 1시간 단위) 기반 15개소 단기·초단기예보를 기상청 10분 초단기 격자(nph-dfs_vsrt_grd)와
  * 순차(1연결)·저비용으로 정합화하는 공통 오케스트레이터 (Worker/Node 공용)
  * - 1단계: 초단기 +1h~+6h 전체 PTY 순차 조회(최대 6회) → 날씨누리 대비 강수 유무·취소·신규발생을 전 지역 즉시 동기화
  * - 2단계: 신규 강수 시간대만 RN1 조회, PTY 변동(또는 기존 강수 취소) 시간대만 POP·SKY 조회
@@ -4612,7 +4616,7 @@ const RWIS_SECTIONS = [
   {"suffix": "230", "startKm": 166.99, "endKm": 176.0, "name": "고령JC–옥포JC", "nearIds": [], "nearNames": []}
 ];
 
-// 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 13개 단기예보(/api/short-term-12) 연계 매핑
+// 8개 RWIS 구간 ↔ 기존 기상청 도로기상관측소(/api/road-obs, /api/road-risk) & 15개 단기예보(/api/short-term-12) 연계 매핑
 // - stnIds: 구간 내부 실설치 관측소 (012 도로위험 FRG 폴백 및 격상 알림 스코프 엄격 유지)
 // - nearStnIds: 내부 관측소가 없는 구간(180·200·220)의 최단거리 인접 관측소 참고 시계열(노면·기온·스파크라인 표시 전용, 경보 격상 미사용)
 const ZONE_INTEGRATION_MAP = {
@@ -4621,9 +4625,9 @@ const ZONE_INTEGRATION_MAP = {
   '180': { county: '거창군', stnIds: [], nearStnIds: ['14208', '14207'], regionIds: ['geochang', 'namha', 'gajo'] },
   '190': { county: '거창·합천군', stnIds: ['14208'], nearStnIds: [], regionIds: ['gajo', 'gaya', 'yaro'] },
   '200': { county: '합천·고령군', stnIds: [], nearStnIds: ['14209', '14208'], regionIds: ['yaro', 'ssangnim'] },
-  '210': { county: '고령군', stnIds: ['14209'], nearStnIds: [], regionIds: ['daegaya', 'seongsan'] },
+  '210': { county: '고령군', stnIds: ['14209'], nearStnIds: [], regionIds: ['daegaya', 'gaejin', 'seongsan'] },
   '220': { county: '고령군', stnIds: [], nearStnIds: ['14103', '14209'], regionIds: ['seongsan'] },
-  '230': { county: '달성군', stnIds: ['14103', '14410'], nearStnIds: [], regionIds: ['okpo'] }
+  '230': { county: '달성군', stnIds: ['14103', '14410'], nearStnIds: [], regionIds: ['nongong', 'okpo'] }
 };
 
 // KMA wrn_reg.php 기준 고령지사 관할 5개 특보구역 (일반 시·군이 아닌 세부 특보구역 코드 정밀 매칭)
@@ -4850,12 +4854,16 @@ function summarizeServiceHealth(pipelines) {
   const reasonCodes = entries.flatMap(([name, item]) => item.status === 'healthy' ? []
     : item.reasonCodes?.length ? item.reasonCodes : [name + '_' + item.status]);
   const backlogStatus = pipelines.alertCollector?.backlogStatus || 'unknown';
+  const readStatus = Object.fromEntries(['warnings', 'rwis'].map(name =>
+    [name, pipelines[name]?.status || 'unknown']));
+  const readDelayOnly = pipelines.alertCollector?.currentStatus === 'healthy' && reasonCodes.length > 0 &&
+    reasonCodes.every(code => code === 'warnings_degraded' || code === 'rwis_degraded');
   return {
-    overallStatus: currentStatus, currentStatus, backlogStatus, reasonCodes,
+    overallStatus: currentStatus, currentStatus, backlogStatus, reasonCodes, readStatus,
     // A station gap alone says nothing about scheduler or transport health.
     collectionStatus: pipelines.alertCollector?.currentStatus ?? 'unknown',
     roadCoverageStatus: pipelines.roadObs?.status ?? 'unknown',
-    impact: currentStatus === 'critical' ? '핵심 자료 확인 필요'
+    impact: readDelayOnly ? '예약 수집 정상 · 실시간 조회 지연 또는 결측' : currentStatus === 'critical' ? '핵심 자료 확인 필요'
       : currentStatus === 'degraded' ? '일부 자료 지연 또는 결측' : '현재 수신 영향 없음'
   };
 }
@@ -5004,7 +5012,7 @@ function roadPushObservation(zone, section, now) {
   if (!Number.isInteger(zone?.level) || zone.level < 0 || zone.level > 3 ||
       !Object.hasOwn(sourceWindow, zone.source) || !Number.isFinite(zone.slot) ||
       !Number.isFinite(zone.receivedAt) || zone.slot > now || zone.receivedAt > now ||
-      zone.held || now - zone.slot >= sourceWindow[zone.source] ||
+      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false) || now - zone.slot >= sourceWindow[zone.source] ||
       (zone.level < 2 && !zone.complete)) return null;
   return {
     section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,
@@ -5946,7 +5954,10 @@ function alertDashboard(heads, now) {
     const complete = frg ? Boolean(frg.current && frg.complete)
       : Boolean(east?.current && south?.current && east.complete && south.complete);
     const reason = frg ? 'fsm_both_unavailable' : 'fsm_preferred';
-    return [zone, { ...state, complete, receivedAt, routeId: '012', directionScope: 'both',
+    // A projected FRG increase during the normal FSM publication wait is display-only.
+    const referenceOnly = Boolean(frg && summaries.fsm.awaitingPublication);
+    return [zone, { ...state, referenceOnly, notifiable: state.notifiable && !referenceOnly,
+      complete, receivedAt, routeId: '012', directionScope: 'both',
       quality: state.held ? 'held' : complete ? 'complete' : 'partial', reason, sourceRevision: null,
       snapshotId: `${state.source}:${zone}:${state.slot}`, policyVersion: ROAD_PUSH_POLICY,
       frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
@@ -6644,7 +6655,7 @@ class AlertCollection {
 }
 
 
-export const AWS_REFRESH_NAME = 'kma-aws-r13';
+export const AWS_REFRESH_NAME = 'kma-aws-r15';
 const AWS_REFRESH_MS = 120000;
 const AWS_RETRY_MS = 30000;
 const AWS_OBSERVATION_MAX_AGE_MS = 15 * 60000;
@@ -6843,8 +6854,8 @@ function rewriteRwisRequest(request, url, prefix) {
 const SHARED_CACHE = new Map();
 const INFLIGHT = new Map();
 const REQUESTS = new Map();
-const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v3/last-good/r13';
-const AWS_LAST_GOOD_PATH = '/__worker_aws/last-good/r13';
+const WORKER_HOURLY_LAST_GOOD_URL = 'https://bionda-edge-cache.internal/__worker_hourly_v3/last-good/r15';
+const AWS_LAST_GOOD_PATH = '/__worker_aws/last-good/r15';
 let workerHourlyRevalidateUntil = 0;
 
 function shortTerm12FreshCacheKey(nowMs = Date.now()) {
@@ -6922,9 +6933,9 @@ function edgeCacheRequest(urlObj, stripT = false) {
   const u = new URL('https://bionda-edge-cache.internal' + urlObj.pathname + urlObj.search);
   if (u.pathname === '/api/road-obs-history') u.pathname += '-coverage-v2';
   if (stripT) u.searchParams.delete('t');
-  if (u.pathname === '/api/short-term-12' && !u.search) {
-    // The default route and roster=13 serve the same set of regions.
-    u.searchParams.set('roster', '13');
+  if (u.pathname === '/api/short-term-12' && (!u.search || u.searchParams.get('roster') === '13')) {
+    // The default route and roster=15 serve the same set of regions.
+    u.searchParams.set('roster', '15');
   }
   if ((urlObj.pathname === '/api/overview-bundle' || urlObj.pathname === '/api/warnings') && u.searchParams.has('places')) {
     const rawPlaces = u.searchParams.get('places') || '';
@@ -7144,7 +7155,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
     const completeRegions = (payload.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
     // 기상청 날씨누리(short-term.do)와 동일한 10분 간격 초단기예보(nph-dfs_vsrt_grd)로 +1h~+6h 정합화
     // - typ02(:30 1회/시간) 대비 최신 10분 슬롯(:40/:50/:00/:10/:20)이 발표된 경우 일반/강제 조회 모두 자동 반영
-    if (!nuriPayload && completeRegions >= 13) {
+    if (!nuriPayload && completeRegions >= 15) {
       try {
         const overlaid = await tryFetchVsrt10MinOverlay(env, payload, now, {
           forceOverlay: Boolean(opts.hard),
@@ -7167,7 +7178,7 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
     }
     const pendingShort = !payload.sources?.shortBase || Date.parse(payload.sources.shortBase) < Date.parse(isoKst(sBase));
     const pendingUltra = !nuriPayload && (!resolvedUBase || resolvedUBase.getTime() < uBase.getTime());
-    const ttlMs = (completeRegions < 13 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
+    const ttlMs = (completeRegions < 15 || isMixed) ? 20000 : ((pendingShort || pendingUltra || payload.sources?.freshness?.stale) ? 45000 : 5 * 60000);
     setCached(cacheKey, payload, ttlMs);
     return payload;
   });
@@ -7541,7 +7552,7 @@ async function readEdgeCachedJson(pathWithQuery) {
 }
 
 /**
- * 도로관측, 012 위험정보, 13개소 단기예보와 특보의 실시간 요약
+ * 도로관측, 012 위험정보, 15개소 단기예보와 특보의 실시간 요약
  */
 async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null) {
   const nowMs = Date.now();
@@ -7565,10 +7576,10 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
       : Promise.resolve(null),
     getServiceKey(env)
       ? withDeadline(
-          (!force ? readEdgeCachedJson('/api/short-term-12?roster=13') : Promise.resolve(null))
+          (!force ? readEdgeCachedJson('/api/short-term-12?roster=15') : Promise.resolve(null))
             .then(hit => hit || fetchShortTerm12(env, { force, refreshShort: force, refreshUltra: force })),
           11500,
-          '13개소 단기예보 조회 지연'
+          '15개소 단기예보 조회 지연'
         )
       : Promise.resolve(null),
     getServiceKey(env)
@@ -7637,7 +7648,7 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
   const bypassAwsEdge = requestUrl.searchParams.get('force') === '1'
     || requestUrl.searchParams.get('refresh') === '1'
     || requestUrl.searchParams.get('hard') === '1';
-  const awsCachePath = '/api/short-term-12?view=aws';
+  const awsCachePath = '/api/short-term-12?view=aws&roster=15';
   const awsCacheReq = new Request(`https://bionda-edge-cache.internal${awsCachePath}${env.AWS_REFRESH ? '&shared=1' : ''}`);
   if (!bypassAwsEdge) {
     const awsEdgeHit = await matchEdgeCache(request, env, awsCacheReq);
@@ -7745,12 +7756,12 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     getServiceKey(env)
       ? withDeadline(
           (!force
-            ? readEdgeCachedJson('/api/short-term-12?roster=13')
+            ? readEdgeCachedJson('/api/short-term-12?roster=15')
             : Promise.resolve(null)
           ).then(hit => getForecastFreshness(hit, nowMs).status === 'fresh' ? hit
             : fetchShortTerm12(env, { force, refreshShort: false, refreshUltra: force })),
           11500,
-          '13개소 단기예보 조회 지연'
+          '15개소 단기예보 조회 지연'
         )
       : Promise.reject(new Error('SERVICE_KEY_MISSING')),
     getServiceKey(env)
@@ -7818,7 +7829,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     ? summarizeRwisHealth(rwisRes.value, nowMs)
     : { status: 'degraded', error: errMessage(rwisRes.reason || 'RWIS 지연') };
 
-  // 4) 13개소 단기·초단기예보
+  // 4) 15개소 단기·초단기예보
   let short13Pipe;
   if (short12Res.status === 'fulfilled' && short12Res.value?.ok) {
     const s12 = short12Res.value;
@@ -7836,13 +7847,13 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       ultraAgeMinutes: ageMinOf(s12.sources?.ultraBase),
       freshness,
       completeRegions: complete,
-      expectedRegions: 13,
+      expectedRegions: 15,
       mixedGeneration: mixed,
       isFallback: isFb,
       snapshotId: s12.snapshotId || s12.sources?.snapshotId || null
     };
   } else {
-    short13Pipe = { status: 'critical', error: errMessage(short12Res.reason || '13개소 단기예보 미수신') };
+    short13Pipe = { status: 'critical', error: errMessage(short12Res.reason || '15개소 단기예보 미수신') };
   }
 
   // 5) 기상특보
@@ -8724,7 +8735,7 @@ export default {
                 payload: finalValue
               });
               if (!isMixed) {
-                const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
+                const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=15'), false);
                 putEdgeCache(ctx, freshEdgeKey, jsonResponse(request, env, 200, finalValue, {
                   'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
                 }));
@@ -8788,11 +8799,11 @@ export default {
         if (aligned) {
           if (ctx && typeof ctx.waitUntil === 'function' && nowMs >= workerHourlyRevalidateUntil) {
             workerHourlyRevalidateUntil = nowMs + 25000;
-            const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false);
+            const freshEdgeKey = edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=15'), false);
             ctx.waitUntil((async () => {
               try {
                 const { value, maxAge, sMaxAge, completeRegions, isMixed } = await computeAndCacheFreshShort12({ force: false });
-                if (completeRegions >= 13 && !isMixed) {
+                if (completeRegions >= 15 && !isMixed) {
                   putEdgeCache(null, freshEdgeKey, jsonResponse(request, env, 200, value, {
                     'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
                   }));
@@ -8818,9 +8829,9 @@ export default {
           refreshUltra,
           hard: isHard
         });
-        const bypassAllCache = bypassNow || refreshShort || refreshUltra || completeRegions < 13;
+        const bypassAllCache = bypassNow || refreshShort || refreshUltra || completeRegions < 15;
         const freshCacheReq = isRevalidate
-          ? edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=13'), false)
+          ? edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=15'), false)
           : cacheKeyReq;
         const res = jsonResponse(request, env, 200, value, {
           'Cache-Control': bypassAllCache ? 'no-store' : `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`,

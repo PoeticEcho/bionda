@@ -76,7 +76,7 @@ export function evaluateRwisHealth(raw, nowMs = Date.now()) {
 
 export function evaluateShort13Health(s12, nowMs = Date.now()) {
   if (!s12?.ok || !Array.isArray(s12?.regions)) {
-    return { status: 'critical', error: s12?.error || '13개소 단기예보 미수신' };
+    return { status: 'critical', error: s12?.error || '15개소 단기예보 미수신' };
   }
   const completeRegions = s12.regions.filter(r => Array.isArray(r.hours) && r.hours.length > 0).length;
   const mixedGeneration = Boolean(s12.sources?.mixedGeneration);
@@ -92,7 +92,7 @@ export function evaluateShort13Health(s12, nowMs = Date.now()) {
     shortAgeMinutes: ageMinFrom(s12.sources?.shortBase, nowMs),
     ultraAgeMinutes: ageMinFrom(s12.sources?.vsrt10mBase || s12.sources?.ultraBase, nowMs),
     completeRegions,
-    expectedRegions: 13,
+    expectedRegions: 15,
     mixedGeneration,
     isFallback,
     freshness,
@@ -289,7 +289,7 @@ if (typeof document !== 'undefined') {
       `,
       `
         <article class="ops-card">
-          <div class="ops-card-head"><h2>🕒 13개소 단기·초단기예보</h2>${pillHtml(s13.status)}</div>
+          <div class="ops-card-head"><h2>🕒 15개소 단기·초단기예보</h2>${pillHtml(s13.status)}</div>
           <div class="ops-kv-list">
             ${s13.provider ? kvRow('예보 출처', s13.provider === 'weather.go.kr' ? '기상청 날씨누리' : '기상청 API 보완') : ''}
             ${kvRow('단기예보 발표 (shortBase)', s13.status === 'checking' ? '조회 중…' : fmtTime(s13.shortBase))}
@@ -457,13 +457,13 @@ if (typeof document !== 'undefined') {
         .catch(() => { state.staticForecast = { status: 'degraded', label: '수신 지연' }; })
         .finally(stepDone),
 
-      // 4) 13개소 단기·초단기예보 — 전용 요청으로 분리해 단일 Worker 소켓 경합 원천 차단
+      // 4) 15개소 단기·초단기예보 — 전용 요청으로 분리해 단일 Worker 소켓 경합 원천 차단
       fetchJsonDiag(
-        apiUrl(`/api/short-term-12?roster=13${force ? '&force=1&refreshUltra=1' : ''}`),
+        apiUrl(`/api/short-term-12?roster=15${force ? '&force=1&refreshUltra=1' : ''}`),
         { timeoutMs: 34000, retries: 1, force }
       )
         .then(v => { state.shortTerm13 = evaluateShort13Health(v, Date.now()); })
-        .catch(e => { state.shortTerm13 = { status: 'critical', error: e?.message || '13개소 예보 조회 지연' }; })
+        .catch(e => { state.shortTerm13 = { status: 'critical', error: e?.message || '15개소 예보 조회 지연' }; })
         .finally(stepDone),
 
       // 5) 기상특보 + 백엔드 환경설정

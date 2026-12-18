@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { fetchAwsRegions } = require('../lib/bionda-core');
 
-test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점에 매핑한다', async () => {
+test('AWS 15개소는 전국 관측을 한 번만 조회하고 검증한 지점에 매핑한다', async () => {
   const cache = new Map();
   const calls = [];
   const options = {
@@ -29,7 +29,7 @@ test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점�
   };
   const result = await fetchAwsRegions('test', options);
   assert.equal(result.kind, 'aws-observations');
-  assert.equal(result.regions.length, 13);
+  assert.equal(result.regions.length, 15);
   const west = result.regions.find(r => r.id === 'hamyang');
   assert.equal(west.obsStnId, '264');
   assert.equal(west.obsStnName, '함양군');
@@ -58,7 +58,7 @@ test('AWS 13개소는 전국 관측을 한 번만 조회하고 검증한 지점�
 test('두 예보 화면이 AWS 캐시를 공유하고 장애 중에도 관측시각과 자정 경계를 지킨다', async t => {
   const { readPageCache } = await import('../public/page-cache.js');
   const { freshAwsObservation, refreshAwsObservations } = await import('../public/forecast-observations.js');
-  const cacheKey = 'weather-watch:cache:rwis-aws:v1';
+  const cacheKey = 'weather-watch:cache:rwis-aws:v2';
   const scope = '__same_origin__';
   const storage = new Map();
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -114,7 +114,7 @@ test('도로관측 카드는 12시간 안의 최고·최저와 비·눈 시점�
   assert.equal(incomplete.minTemp, 8);
 });
 
-test('AWS 진단은 13개 유효 기온, 캐시, 만료를 구별한다', async () => {
+test('AWS 진단은 15개 유효 기온, 캐시, 만료를 구별한다', async () => {
   const { evaluateAwsHealth } = await import('../public/diagnostics.js');
   const { SHORT13_ROUTE_ORDER, renderForecastObservation } = await import('../public/forecast-observations.js');
   const time = '2026-12-02T10:10:00+09:00';
@@ -122,10 +122,10 @@ test('AWS 진단은 13개 유효 기온, 캐시, 만료를 구별한다', async 
   const regions = SHORT13_ROUTE_ORDER.map(id => ({ id, obsStnName: '시험', obsTimeKst: time, obsTemp: 8 }));
   const payload = { ok: true, kind: 'aws-observations', regions };
   assert.deepEqual(evaluateAwsHealth(payload, now), {
-    status: 'healthy', received: 13, expected: 13, latest: time, exampleTemp: '8.0°C', error: null, cached: false
+    status: 'healthy', received: 15, expected: 15, latest: time, exampleTemp: '8.0°C', error: null, cached: false
   });
   const partial = evaluateAwsHealth({ ...payload, regions: regions.filter(r => r.id !== 'hamyang') }, now);
-  assert.equal(partial.received, 12);
+  assert.equal(partial.received, 14);
   assert.deepEqual(partial.missingRegions, ['함양읍']);
   const retained = { ...payload, servedFromLastGood: true, sourceError: { error: '기상청 AWS HTTP 503' } };
   assert.equal(evaluateAwsHealth(retained, now).status, 'degraded');

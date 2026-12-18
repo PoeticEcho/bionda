@@ -265,10 +265,10 @@ test('Items 2·3·4·5: 모바일 2x4 컴팩트 바, dvh/safe-area 3단 Flex, �
   assert.ok(rwisSrc.includes('onSelectItem: focusZoneFromIceAlert'), 'rwis.js에서 RWIS 구간 포커스 콜백이 연결되어야 함');
 });
 
-test('Item 6: 정적 스냅샷 빌더(?roster=13 정합성·시크릿 차단) 및 3시간 주기 워크플로(월 500회 한도 내) 검증', () => {
+test('Item 6: 정적 스냅샷 빌더(?roster=15 정합성·시크릿 차단) 및 3시간 주기 워크플로(월 500회 한도 내) 검증', () => {
   const { SHORT_TERM_ENDPOINT_PATH, parseCliArgs, sanitizeShortTermSnapshot } = require('../scripts/build-static-snapshot');
 
-  assert.ok(SHORT_TERM_ENDPOINT_PATH.includes('roster=13'), '스냅샷 빌더가 hourly.js와 동일하게 ?roster=13을 사용해야 함');
+  assert.ok(SHORT_TERM_ENDPOINT_PATH.includes('roster=15'), '스냅샷 빌더가 hourly.js와 동일하게 ?roster=15을 사용해야 함');
   assert.deepEqual(
     parseCliArgs(['--short-term-only', '--origin=https://bionda.pages.dev/']),
     { shortTermOnly: true, origin: 'https://bionda.pages.dev' }
@@ -277,7 +277,7 @@ test('Item 6: 정적 스냅샷 빌더(?roster=13 정합성·시크릿 차단) �
   const synthetic = makeSyntheticShort13Payload(Date.parse('2026-11-28T20:20:00+09:00'));
   synthetic.hardCooldown = { active: true, cooldownRemainingSec: 400 };
   const { clean, jsonStr, completeRegions } = sanitizeShortTermSnapshot(synthetic, ['SUPER_SECRET_KEY']);
-  assert.equal(completeRegions, 13);
+  assert.equal(completeRegions, 15);
   assert.equal(clean.hardCooldown, undefined, '정적 스냅샷에는 일시적 쿨타임 메타가 제거되어야 함');
   assert.ok(jsonStr.includes('"gaya"'));
 
@@ -285,10 +285,10 @@ test('Item 6: 정적 스냅샷 빌더(?roster=13 정합성·시크릿 차단) �
   const leaked = { ...synthetic, debug: 'leak SUPER_SECRET_KEY' };
   assert.throws(() => sanitizeShortTermSnapshot(leaked, ['SUPER_SECRET_KEY']), /보안 오류/);
 
-  // 현재 생성된 public/api/short-term-12.json이 13개소 완전 데이터인지 검증
+  // 현재 생성된 public/api/short-term-12.json이 15개소 완전 데이터인지 검증
   const diskSnap = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'api', 'short-term-12.json'), 'utf8'));
   assert.equal(diskSnap.ok, true);
-  assert.equal(diskSnap.regions.length, 13);
+  assert.equal(diskSnap.regions.length, 15);
   assert.ok(diskSnap.regions.some(r => r.id === 'gaya'));
 
   // GitHub Actions 3시간 주기 워크플로 검증
@@ -356,7 +356,7 @@ test('Item 7: hard=1 10분 쿨타임(caches.default 메타 키·Isolate 재시�
       });
     };
     const makeCtx = () => ({
-      request: new Request('https://bionda.pages.dev/api/short-term-12?roster=13&force=1&hard=1'),
+      request: new Request('https://bionda.pages.dev/api/short-term-12?roster=15&force=1&hard=1'),
       waitUntil: p => p
     });
 
@@ -395,7 +395,7 @@ test('Item 7: hard=1 10분 쿨타임(caches.default 메타 키·Isolate 재시�
     let bgTask = null;
     const slowRes = await servePagesShortTerm12(
       {
-        request: new Request('https://bionda.pages.dev/api/short-term-12?roster=13&force=1&hard=1'),
+        request: new Request('https://bionda.pages.dev/api/short-term-12?roster=15&force=1&hard=1'),
         hardUpstreamDeadlineMs: 60,
         waitUntil: p => { bgTask = p; }
       },
@@ -405,7 +405,7 @@ test('Item 7: hard=1 10분 쿨타임(caches.default 메타 키·Isolate 재시�
     assert.equal(slowRes.headers.get('X-Bionda-Cache'), 'HARD-FALLBACK-LAST-GOOD');
     const slowJson = await slowRes.json();
     assert.equal(slowJson.hardCooldown.failedFallback, true);
-    assert.equal(slowJson.regions.length, 13);
+    assert.equal(slowJson.regions.length, 15);
     if (bgTask) await bgTask;
   } finally {
     Date.now = realNow;
@@ -441,7 +441,7 @@ test('Item 7: hard=1 10분 쿨타임(caches.default 메타 키·Isolate 재시�
     };
 
     const wRes = await workerMod.default.fetch(
-      new Request('https://bionda.example.workers.dev/api/short-term-12?roster=13&hard=1'),
+      new Request('https://bionda.example.workers.dev/api/short-term-12?roster=15&hard=1'),
       { KMA_SERVICE_KEY: 'test-apihub-key' },
       { waitUntil: () => {} }
     );

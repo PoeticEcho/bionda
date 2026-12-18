@@ -107,7 +107,7 @@ export async function probeBackend(force = false) {
   if (!force && backendPromise) return backendPromise;
 
   backendPromise = (async () => {
-    const timeoutMs = base ? 9000 : 2500;
+    const timeoutMs = base ? 9000 : 5000;
     let errorMsg = '';
     try {
       const res = await fetch(apiUrl('/api/health'), { signal: AbortSignal.timeout(timeoutMs) });

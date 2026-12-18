@@ -1,18 +1,18 @@
 /**
  * Server-side KMA Live Data Verification & Sanitized Static Snapshot Builder
- * - Full mode (default): queries live KMA APIs for all 8 corridor presets + 13 hourly regions
+ * - Full mode (default): queries live KMA APIs for all 8 corridor presets + 15 hourly regions
  *   and writes sanitized public/api/short-term-12.json, public/api/snapshot.json & public/api/radar.png.
  * - Short-term only mode (`--short-term-only [--origin=https://bionda.pages.dev]`):
- *   refreshes ONLY public/api/short-term-12.json (13개 읍·면·동 ?roster=13 기준) right after
+ *   refreshes ONLY public/api/short-term-12.json (15개 읍·면·동 ?roster=15 기준) right after
  *   each KMA 3-hour short-term forecast release (02, 05, 08, 11, 14, 17, 20, 23시 KST +20분).
  */
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { baseShort, isoKst, getForecastFreshness, canPromoteForecastSnapshot } = require('../lib/bionda-core');
+const { SHORT_TERM_12_REGIONS, baseShort, isoKst, getForecastFreshness, canPromoteForecastSnapshot } = require('../lib/bionda-core');
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://bionda.pages.dev';
-const SHORT_TERM_ENDPOINT_PATH = '/api/short-term-12?roster=13&force=1';
-const SHORT_TERM_CACHED_PATH = '/api/short-term-12?roster=13';
+const SHORT_TERM_ENDPOINT_PATH = '/api/short-term-12?roster=15&force=1';
+const SHORT_TERM_CACHED_PATH = '/api/short-term-12?roster=15';
 
 const PRESETS = [
   ['대구 달성군남부', '현풍읍', 35.697, 128.447],
@@ -38,10 +38,11 @@ function sanitizeShortTermSnapshot(raw, secrets = []) {
   if (!raw || raw.ok !== true || !Array.isArray(raw.regions)) {
     throw new Error('단기예보 스냅샷 응답 형식이 올바르지 않습니다.');
   }
-  const hasGaya = raw.regions.some(r => r?.id === 'gaya');
+  const ids = new Set(raw.regions.map(r => r?.id));
+  const missing = SHORT_TERM_12_REGIONS.filter(r => !ids.has(r.id)).map(r => r.id);
   const completeRegions = raw.regions.filter(r => Array.isArray(r?.hours) && r.hours.length >= 6).length;
-  if (raw.regions.length < 13 || !hasGaya || completeRegions < 13) {
-    throw new Error(`13개소 단기예보 스냅샷 불완전 (regions=${raw.regions.length}, complete=${completeRegions}, hasGaya=${hasGaya})`);
+  if (missing.length || raw.regions.length !== SHORT_TERM_12_REGIONS.length || completeRegions !== raw.regions.length) {
+    throw new Error(`15개소 단기예보 스냅샷 불완전 (regions=${raw.regions.length}, complete=${completeRegions}, missing=${missing.join(',')})`);
   }
 
   const cleanSources = { ...(raw.sources || {}) };
@@ -107,7 +108,7 @@ async function main(argv = process.argv.slice(2)) {
     process.env.KMA_RADAR_KEY || ''
   ];
 
-  // 경량 3시간 주기 모드: public/api/short-term-12.json(13개소 ?roster=13)만 신속 갱신
+  // 경량 3시간 주기 모드: public/api/short-term-12.json(15개소 ?roster=15)만 신속 갱신
   if (shortTermOnly) {
     let serverRef = null;
     let base = origin;
@@ -137,7 +138,7 @@ async function main(argv = process.argv.slice(2)) {
           });
           const edgeShortMs = Date.parse(edgeSnap?.sources?.shortBase || '');
           const edgeComplete = (edgeSnap?.regions || []).filter(r => Array.isArray(r?.hours) && r.hours.length >= 6).length;
-          if (edgeComplete >= 13) {
+          if (edgeComplete >= 15) {
             short12 = edgeSnap;
             if (Number.isFinite(edgeShortMs) && edgeShortMs >= expectedShortMs && !edgeSnap?.sources?.servedFromLastGood) {
               console.log(`[스냅샷 적중] Edge 최신 발표회차(${edgeSnap.sources.shortBase}) 즉시 확보`);
@@ -154,7 +155,7 @@ async function main(argv = process.argv.slice(2)) {
                     timeoutMs: 15000,
                     headers: { 'User-Agent': 'Bionda-Snapshot-Check/1.0' }
                   });
-                  if ((recheck?.regions || []).filter(r => r?.hours?.length >= 6).length >= 13) {
+                  if ((recheck?.regions || []).filter(r => r?.hours?.length >= 6).length >= 15) {
                     short12 = recheck;
                   }
                 } catch {}
@@ -167,7 +168,7 @@ async function main(argv = process.argv.slice(2)) {
       }
 
       if (!short12) {
-        console.log(`[스냅샷 갱신] 13개소 단기예보 조회: ${forcedUrl}`);
+        console.log(`[스냅샷 갱신] 15개소 단기예보 조회: ${forcedUrl}`);
         short12 = await fetchJsonWithRetry(forcedUrl, { retries: 2, timeoutMs: 30000 });
       }
       const { clean, jsonStr, completeRegions } = sanitizeShortTermSnapshot(short12, secrets);
@@ -183,7 +184,7 @@ async function main(argv = process.argv.slice(2)) {
       if (unchanged || freshness.status !== 'fresh' || freshness.servedFromLastGood ||
           !canPromoteForecastSnapshot(clean, previous)) {
         const reason = unchanged ? '동일 회차' : '최신 완전 회차 미확보';
-        console.warn(`[스냅샷 유지] ${reason} (${completeRegions}/13곳, ` +
+        console.warn(`[스냅샷 유지] ${reason} (${completeRegions}/15곳, ` +
           `shortBase=${clean.sources?.shortBase || '—'}, ultraBase=${clean.sources?.ultraBase || '—'}, ` +
           `freshness=${freshness.status}, 저장=아니오)`);
         return;
@@ -191,7 +192,7 @@ async function main(argv = process.argv.slice(2)) {
       await fs.writeFile(outPath, jsonStr + '\n', 'utf8');
       const k12 = clean.windowKPIs?.h12 || {};
       console.log(
-        `[검증완료] public/api/short-term-12.json 갱신 완료 (${completeRegions}/13곳, ` +
+        `[검증완료] public/api/short-term-12.json 갱신 완료 (${completeRegions}/15곳, ` +
         `shortBase=${clean.sources?.shortBase || '—'}, ultraBase=${clean.sources?.ultraBase || '—'}, ` +
         `12h 강수=${k12.wetRegions ?? 0}곳, 영하=${k12.freezingRegions ?? 0}곳, 겹침=${k12.overlapRegions ?? 0}곳)`
       );
@@ -225,7 +226,7 @@ async function main(argv = process.argv.slice(2)) {
       const { clean, jsonStr, completeRegions } = sanitizeShortTermSnapshot(short12, secrets);
       await fs.writeFile(path.join(outDir, 'short-term-12.json'), jsonStr + '\n', 'utf8');
       const k12 = clean.windowKPIs?.h12 || {};
-      console.log(`[검증완료] 1시간 단기예보 저장 완료 (${completeRegions}/13곳, 12h 강수=${k12.wetRegions ?? 0}곳, 영하=${k12.freezingRegions ?? 0}곳, 겹침=${k12.overlapRegions ?? 0}곳)`);
+      console.log(`[검증완료] 1시간 단기예보 저장 완료 (${completeRegions}/15곳, 12h 강수=${k12.wetRegions ?? 0}곳, 영하=${k12.freezingRegions ?? 0}곳, 겹침=${k12.overlapRegions ?? 0}곳)`);
     }
 
     const observations = {};

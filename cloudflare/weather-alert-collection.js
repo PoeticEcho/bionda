@@ -202,7 +202,10 @@ function alertDashboard(heads, now) {
     const complete = frg ? Boolean(frg.current && frg.complete)
       : Boolean(east?.current && south?.current && east.complete && south.complete);
     const reason = frg ? 'fsm_both_unavailable' : 'fsm_preferred';
-    return [zone, { ...state, complete, receivedAt, routeId: '012', directionScope: 'both',
+    // A projected FRG increase during the normal FSM publication wait is display-only.
+    const referenceOnly = Boolean(frg && summaries.fsm.awaitingPublication);
+    return [zone, { ...state, referenceOnly, notifiable: state.notifiable && !referenceOnly,
+      complete, receivedAt, routeId: '012', directionScope: 'both',
       quality: state.held ? 'held' : complete ? 'complete' : 'partial', reason, sourceRevision: null,
       snapshotId: `${state.source}:${zone}:${state.slot}`, policyVersion: ROAD_PUSH_POLICY,
       frgLevel: analysis?.level ?? null, frgSlot: analysis?.slot ?? null }];
