@@ -1118,3 +1118,85 @@ test('통보문 429 또는 다음 회차가 임박한 경우 즉시 재시도하
   await c.collectWarningNotices(now);
   assert.equal(calls, 2);
 });
+
+test('170 발표 경계에서 먼저 들어온 FRG가 FSM 격상 기준과 eventId를 덮지 않는다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { RoadPushStore } = await import('../cloudflare/road-push-store.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const slot = Date.parse('2026-12-20T18:15:00+09:00');
+  const minute = 60000;
+  let now = slot + 5 * minute + 38000;
+  t.mock.method(Date, 'now', () => now);
+  const c = new AlertCollection(sqliteContext(), {
+    fsm(at) {
+      if (at === slot && now < slot + 11 * minute) {
+        throw Object.assign(new Error('대기'), { code: 'RWIS_NOT_PUBLISHED' });
+      }
+      return Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir => ({
+        suffix, dir, fsm: { level: suffix === '170' ? (at < slot ? 1 : 2) : 0, knownLinks: 1, totalLinks: 1 }
+      })));
+    },
+    frg: () => Object.values(ZONE_INTEGRATION_MAP).flatMap(({ stnIds }) =>
+      stnIds.map(stnId => ({ stnId, iceLevel: 1 })))
+  });
+  c.roadPush = new RoadPushStore(c.storage, {
+    ROAD_WEB_PUSH: 'live', ALERT_COLLECTION_READS: '1', ROAD_WEB_PUSH_ORIGIN: 'https://test.invalid'
+  }, () => c.dashboardHeads(now).zones, () => assert.fail('no transport'));
+  await c.collect('fsm', now);
+  now = slot + 9 * minute + 34000;
+  await c.collect('frg', now);
+  const boundary = c.dashboardHeads(now);
+  await c.collect('fsm', now);
+  now += minute;
+  await c.collect('fsm', now);
+  now = slot + 11 * minute + 38000;
+  await c.collect('fsm', now);
+  const report = (await c.dashboardSnapshot(now)).body;
+  const raised = report.zones['170'];
+  assert.equal(raised.notifiable, true);
+  assert.equal(raised.eventId, '012-ice-both-v1-170-1-2-FSM-' + slot);
+  assert.equal(boundary.zones['170'].held, true);
+  assert.equal(boundary.zones['180'].held, true);
+  assert.equal(boundary.zones['180'].notifiable, false);
+  assert.equal(boundary.zones['180'].complete, false);
+  assert.equal(boundary.zones['180'].slot, slot - 5 * minute);
+  now = slot + 15 * minute + 38000;
+  await c.collect('fsm', now);
+  const events = [...c.sql.exec("SELECT id FROM road_push_events WHERE section = '170'")];
+  assert.deepEqual(events.map(e => e.id), [raised.eventId]);
+});
+
+test('통보문 헤더 시간 초과 두 번 뒤 남은 시간만 재시도하고 회차와 조회 범위를 유지한다', { skip: !DatabaseSync }, async t => {
+  const { WeatherAlertCollection } = await import('../cloudflare/worker.js');
+  const start = Date.UTC(2026, 11, 20, 6, 4);
+  let now = start + 34500;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { now += ms; fn(); });
+  const limits = [];
+  t.mock.method(AbortSignal, 'timeout', ms => { limits.push(ms); return new AbortController().signal; });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    if (requests.length === 3) {
+      now += 800;
+      return new Response('#START7777\n# TM_FC, TM_EF, TM_IN, STN, REG_ID, WRN, LVL, CMD, GRD, CNT, RPT, =\n#7777END');
+    }
+    now += limits.at(-1);
+    throw new DOMException('timeout', 'TimeoutError');
+  });
+  const c = new WeatherAlertCollection(sqliteContext(), { KMA_SERVICE_KEY: 'test' });
+  c.saveHead('official-warning-notices', { coveredUntil: start - 60000 });
+  await c.collectWarningNotices(now);
+  assert.deepEqual(limits, [10000, 10000, 2000]);
+  assert.equal(new Set(requests).size, 1);
+  assert.equal(c.head('official-warning-notices').status, 'complete');
+  assert.ok(now < start + 60000);
+  const {items} = await (await c.fetch(new Request('https://test/history?source=notices&type=attempt'))).json();
+  assert.deepEqual(items.map(r => [r.slot, r.data.status, r.data.quick, r.data.backfill]), [
+    [start, 'failed', false, false], [start, 'failed', true, false], [start, 'complete', true, false]
+  ]);
+  now = start + 120000 + 35500;
+  await c.collectWarningNotices(now);
+  assert.deepEqual(limits.slice(3), [10000, 10000], '남은 시간이 부족하면 세 번째 시도 금지');
+  assert.equal(c.head('official-warning-notices').status, 'failed');
+});

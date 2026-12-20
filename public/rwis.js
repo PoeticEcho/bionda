@@ -7,7 +7,7 @@ import { canReceiveRwisAlert, defaultAlertScope } from './rwis-browser-alerts.js
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
-import { fetchCctvDirectory, watchCameraProgress } from './cctv-request.js';
+import { cctvDirectoryAge, fetchCctvDirectory, watchCameraProgress } from './cctv-request.js?v=ttl2';
 import { cameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
 import {
   readPageCache,
@@ -80,7 +80,6 @@ const HOURLY_CACHE_KEY = 'weather-watch:cache:hourly:v4';
 const OVERVIEW_CACHE_KEY = 'weather-watch:cache:overview:v2';
 const WARN_HISTORY_KEY = 'weather-watch:rwis-warn-history:v1';
 const ZONE_HIGHLIGHT_MS = 5000;
-const CCTV_CLIENT_TTL_MS = 15 * 60 * 1000; // 서버 /api/cctv 15분 캐시와 정렬 (5분 루프 중복 호출 절감)
 const ROAD_TREND_CLIENT_TTL_MS = 10 * 60 * 1000; // 서버 /api/road-obs-trend 10분 Edge 캐시와 정렬
 const rwisCacheScope = () => getApiBase() || '__same_origin__';
 
@@ -223,7 +222,6 @@ const state = {
   warningHistory: readWarnHistory(),
   cctvError: '',
   cctvPayload: null,
-  cctvFetchedAt: 0,
   fromCache: false,
   lastSyncedAt: 0,
   lastSyncHourKey: null,
@@ -1995,7 +1993,7 @@ function renderShort6Tab(enriched) {
 
 /* ───────────────────── Tab 3: 메인페이지 기준(/api/cctv) CCTV 목록 & 모달 ───────────────────── */
 function getMainCctvEntries() {
-  if (state.cctvPayload?.cctvs?.length) {
+  if (state.cctvPayload?.cctvs?.length && !cctvDirectoryAge(state.cctvPayload).expired) {
     const live = cameraDirectory(state.cctvPayload);
     if (live.length) return live;
   }
@@ -2034,7 +2032,7 @@ async function loadCameraDirectory(refresh, onRetry = () => {}) {
   try {
     const res = await fetchCctvDirectory(apiUrl('/api/cctv' + (refresh ? '?refresh=1' : '')), {
       // ITS 18초와 캐시가 없을 때의 4초 재시도, 응답 전송 시간을 포함한다.
-      cache: refresh ? 'no-store' : 'default', signal: AbortSignal.timeout(26000), onRetry
+      cache: 'no-store', signal: AbortSignal.timeout(26000), onRetry
     });
     const value = await res.json().catch(() => null);
     if (!res.ok) {
@@ -2044,10 +2042,10 @@ async function loadCameraDirectory(refresh, onRetry = () => {}) {
       throw new Error(reason);
     }
     if (!value?.cctvs?.length || !cameraDirectory(value).length) throw new Error('관내 영상 없음');
+    if (cctvDirectoryAge(value).expired) throw new Error('ITS 목록 유효시간 초과');
     if (request !== cameraDirectoryRequest) return false;
     state.cctvError = '';
     state.cctvPayload = value;
-    state.cctvFetchedAt = Date.now();
     const active = state.activeCamera;
     if (active) {
       const refreshed = findActiveCamera(active);
@@ -2082,8 +2080,9 @@ function renderCctvList() {
   if (!listEl) return;
   const allEntries = getMainCctvEntries();
   const notice = $('cctvDirectoryNotice');
-  const cached = state.cctvPayload?.cache === 'STALE';
-  const mainList = Boolean(state.cctvPayload?.cctvs?.length);
+  const age = cctvDirectoryAge(state.cctvPayload);
+  const cached = Boolean(state.cctvPayload && age.stale);
+  const mainList = Boolean(state.cctvPayload?.cctvs?.length && !age.expired);
   const fallback = mainList ? '직전 수신 목록'
     : allEntries.some(entry => entry.camera.url) ? 'RWIS 연계 목록' : '등록 지점 목록';
   const reason = state.cctvError || (cached ? 'ITS 목록 갱신 지연' : '실시간 목록 확인 중');
@@ -2585,7 +2584,6 @@ function hydrateFromCache() {
     state.shortTerm13 = d.shortTerm13 || null;
     state.warningsPayload = d.warningsPayload || null;
     state.cctvPayload = d.cctvPayload || null;
-    state.cctvFetchedAt = Number.isFinite(d.cctvFetchedAt) ? d.cctvFetchedAt : (d.cctvPayload ? (rwisHit.entry.savedAt || 0) : 0);
     seedSharedCrossTabCaches(scope);
     state.fromCache = true;
     state.lastSyncedAt = rwisHit.entry.savedAt || 0;
@@ -2598,7 +2596,7 @@ function hydrateFromCache() {
       getRoadObsAgeMs() >= 3 * 60000 ||
       countCompleteShort13Regions() < 15 ||
       !state.warningsPayload?.ok ||
-      !state.cctvPayload?.cctvs?.length
+      cctvDirectoryAge(state.cctvPayload).refreshDue
     ) {
       return { ...policy, shouldFetchNow: true };
     }
@@ -2625,7 +2623,6 @@ function persistCache() {
       shortTerm13: state.shortTerm13,
       warningsPayload: state.warningsPayload,
       cctvPayload: state.cctvPayload,
-      cctvFetchedAt: state.cctvFetchedAt
     }
   });
 }
@@ -2761,7 +2758,7 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
     };
 
     const warnQuery = encodeURIComponent(buildFiveCountyWarningsQuery());
-    const needCctv = hard || force || !state.cctvPayload?.cctvs?.length || (Date.now() - state.cctvFetchedAt >= CCTV_CLIENT_TTL_MS);
+    const needCctv = hard || force || cctvDirectoryAge(state.cctvPayload).refreshDue;
     const needTrend = hard || force || !state.roadTrend?.times?.length || (Date.now() - state.roadTrendFetchedAt >= ROAD_TREND_CLIENT_TTL_MS);
     const staggerAux = Boolean(silent && !bypass);
 

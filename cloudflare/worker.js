@@ -1557,14 +1557,14 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
-async function fetchOfficialWarningNotices(env, from, until, backfill = false) {
+async function fetchOfficialWarningNotices(env, from, until, backfill = false, timeoutMs) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php');
   const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
   u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
     disp: '0', help: '2', authKey: deEncodedKey(key) });
-  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices);
+  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices, timeoutMs);
 }
 
 function collectionSources(env) {
@@ -1576,7 +1576,7 @@ function collectionSources(env) {
     // first response, one quick retry and (after live success) one gap.
     warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
       late ? 15000 : attempt === 1 ? 20000 : 10000),
-    officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
+    officialWarnings: (from, until, backfill, timeoutMs) => fetchOfficialWarningNotices(env, from, until, backfill, timeoutMs),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)
@@ -1786,7 +1786,8 @@ export default {
         if (cached?.ok && age >= 0 && left > 0) {
           setCached(cctvCacheKey, cached, left * 1000);
           setCached(cctvLastGoodKey, cached, (CCTV_STALE_MAX_SECONDS - age) * 1000);
-          if (left <= 120 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
+          // The dashboard checks every five minutes. Renew on the last poll before expiry.
+          if (left <= 300 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
             setCached('cctv-renew-after', true, 60000);
             ctx.waitUntil(renew().catch(() => {}));
           }

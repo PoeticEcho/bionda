@@ -361,3 +361,40 @@ test('CCTV cold ITS timeout retries once, caches the recovery and never promotes
   assert.equal((await get()).status, 502);
   assert.equal(upstream.mock.callCount(), 4, 'retry suppressed within a minute');
 });
+
+test('상황판은 원본 수신 시각으로 만료 5분 전부터 갱신하고 STALE 수신 시 유효시간을 연장하지 않는다', async t => {
+  const { cctvDirectoryAge } = await import('../public/cctv-request.js');
+  const { default: worker, __resetWorkerCaches } = await import('../cloudflare/worker.js');
+  __resetWorkerCaches();
+  t.after(__resetWorkerCaches);
+  const start = Date.parse('2026-12-20T18:15:11+09:00');
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  let hits = 0;
+  t.mock.method(globalThis, 'fetch', async () => Response.json([
+    { cctvname: '야로대교1', cctvurl: 'https://example.org/' + (++hits) + '.m3u8' }
+  ]));
+  const pending = [];
+  const get = async () => (await worker.fetch(new Request('https://bionda.pages.dev/api/cctv'),
+    { ITS_API_KEY: 'test' }, { waitUntil: task => pending.push(task) })).json();
+  const initial = await get();
+  now += 10 * 60000 - 1;
+  assert.equal(cctvDirectoryAge(initial).refreshDue, false);
+  now++;
+  assert.equal(cctvDirectoryAge(initial).refreshDue, true);
+  const hit = await get();
+  assert.equal(hit.cache, 'HIT');
+  assert.equal(hit.fetchedAt, initial.fetchedAt);
+  assert.equal(pending.length, 1);
+  await Promise.all(pending);
+  assert.equal(hits, 2);
+  now = start + 16.5 * 60000;
+  const fresh = await get();
+  assert.equal(cctvDirectoryAge(fresh).refreshDue, false);
+  assert.notEqual(fresh.fetchedAt, initial.fetchedAt);
+  const stale = { ...initial, cache: 'STALE' };
+  assert.deepEqual(cctvDirectoryAge(stale), { refreshDue: true, stale: true, expired: false });
+  now = start + 30 * 60000;
+  assert.equal(cctvDirectoryAge(stale).expired, true);
+  assert.equal(cctvDirectoryAge({ ...initial, fetchedAt: null }).expired, true);
+});

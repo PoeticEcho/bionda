@@ -5889,10 +5889,16 @@ function alertDashboard(heads, now) {
     const grace = 60 * 1000;
     const due = slot + SCHEDULE[source].delay * MINUTE;
     const failed = head.lastAttemptedSlot === slot && head.status === 'failed';
+    // FRG may arrive between the FSM slot boundary and its first result.
+    // Keep the previous confirmed FSM baseline through this short race.
+    const previousSlot = slot - SCHEDULE[source].interval * MINUTE;
+    const beforeFirstResult = source === 'fsm' && now < due + grace &&
+      head.lastAttemptedSlot === previousSlot && head.lastReceivedSlot === previousSlot &&
+      head.status === 'complete';
     const awaitingPublication = (source === 'fsm' || source === 'vir') &&
-      head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
-      head.lastCompleteSlot === slot - SCHEDULE[source].interval * MINUTE &&
-      now < due + SCHEDULE[source].regularAttempts * MINUTE;
+      head.lastCompleteSlot === previousSlot &&
+      (beforeFirstResult || (head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
+        now < due + SCHEDULE[source].regularAttempts * MINUTE));
     const stale = source === 'warnings' ? warningIsDelayed(head, slot, now)
       : failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
     return [source, {
@@ -6400,9 +6406,9 @@ class AlertCollection {
     }
     let events, failure;
     let quick = false, firstLogged = false;
-    const read = async () => {
+    const read = async (timeoutMs = 10000) => {
       try {
-        events = await this.sources.officialWarnings(claim.from, now);
+        events = await this.sources.officialWarnings(claim.from, now, undefined, timeoutMs);
         failure = null;
       } catch (error) {
         failure = error;
@@ -6410,18 +6416,33 @@ class AlertCollection {
     };
     await read();
     const timing = failure?.warningTiming;
+    const headerTimeout = timing?.timeout && timing.phase === 'headers';
+    const retryDelay = headerTimeout ? 1000 : 2000;
     if ((timing?.timeout || timing?.status >= 500) && timing.status !== 429 &&
-        !failure.retryAt && Date.now() + 13000 < deadline && ownsMinute()) {
+        !failure.retryAt && Date.now() + retryDelay + 11000 < deadline && ownsMinute()) {
       firstLogged = true;
       this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
         status: 'failed', backfill: false, quick: false, timing, from: claim.from, until: now
       });
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
       if (!ownsMinute()) return;
       // A delayed timer must not consume the next scheduled minute.
       if (Date.now() + 10000 < deadline) {
         quick = true;
         await read();
+        // After two header timeouts, use only spare time in this minute.
+        // Keep the original range and log both failures before the last try.
+        const retry = failure?.warningTiming;
+        if (headerTimeout && retry?.timeout && retry.phase === 'headers' && retry.status !== 429 &&
+            !failure.retryAt && ownsMinute()) {
+          const budget = Math.min(4000, deadline - Date.now() - 500);
+          if (budget >= 1500) {
+            this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
+              status: 'failed', backfill: false, quick: true, timing: retry, from: claim.from, until: now
+            });
+            await read(budget);
+          }
+        }
       }
     }
     const receivedAt = Date.now();
@@ -8300,14 +8321,14 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
-async function fetchOfficialWarningNotices(env, from, until, backfill = false) {
+async function fetchOfficialWarningNotices(env, from, until, backfill = false, timeoutMs) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php');
   const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
   u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
     disp: '0', help: '2', authKey: deEncodedKey(key) });
-  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices);
+  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices, timeoutMs);
 }
 
 function collectionSources(env) {
@@ -8319,7 +8340,7 @@ function collectionSources(env) {
     // first response, one quick retry and (after live success) one gap.
     warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
       late ? 15000 : attempt === 1 ? 20000 : 10000),
-    officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
+    officialWarnings: (from, until, backfill, timeoutMs) => fetchOfficialWarningNotices(env, from, until, backfill, timeoutMs),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)
@@ -8529,7 +8550,8 @@ export default {
         if (cached?.ok && age >= 0 && left > 0) {
           setCached(cctvCacheKey, cached, left * 1000);
           setCached(cctvLastGoodKey, cached, (CCTV_STALE_MAX_SECONDS - age) * 1000);
-          if (left <= 120 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
+          // The dashboard checks every five minutes. Renew on the last poll before expiry.
+          if (left <= 300 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
             setCached('cctv-renew-after', true, 60000);
             ctx.waitUntil(renew().catch(() => {}));
           }
