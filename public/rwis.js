@@ -2033,7 +2033,8 @@ async function loadCameraDirectory(refresh, onRetry = () => {}) {
   retry.disabled = true;
   try {
     const res = await fetchCctvDirectory(apiUrl('/api/cctv' + (refresh ? '?refresh=1' : '')), {
-      cache: refresh ? 'no-store' : 'default', signal: AbortSignal.timeout(18000), onRetry
+      // ITS 18초와 캐시가 없을 때의 4초 재시도, 응답 전송 시간을 포함한다.
+      cache: refresh ? 'no-store' : 'default', signal: AbortSignal.timeout(26000), onRetry
     });
     const value = await res.json().catch(() => null);
     if (!res.ok) {

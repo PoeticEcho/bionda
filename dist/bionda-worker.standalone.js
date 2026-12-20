@@ -3189,7 +3189,7 @@ function isCctvConfigured(env = {}) {
   return Boolean(String(env.ITS_API_KEY || '').trim() || String(env.CCTV_SOURCE_URL || '').trim());
 }
 
-async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
+async function fetchItsCctvJson(env = {}, fetchImpl = fetch, timeoutMs = CCTV_UPSTREAM_TIMEOUT_MS) {
   const customSource = String(env.CCTV_SOURCE_URL || '').trim();
   const apiKey = String(env.ITS_API_KEY || '').trim();
 
@@ -3205,7 +3205,7 @@ async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
 
   const sourceUrl = customSource || buildItsCctvUrl(apiKey);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetchImpl(sourceUrl, {
@@ -3239,7 +3239,7 @@ async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
     throw cctvUpstreamError(
       aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNREACHABLE',
       aborted
-        ? `업스트림 응답이 ${CCTV_UPSTREAM_TIMEOUT_MS / 1000}초 안에 오지 않았습니다.`
+        ? `업스트림 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다.`
         : '업스트림에 연결하지 못했습니다.',
       { cause: String((err && err.message) || err) }
     );
@@ -3248,8 +3248,8 @@ async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
   }
 }
 
-async function readCctvPayload(env, fetchImpl) {
-  const { json, source } = await fetchItsCctvJson(env, fetchImpl);
+async function readCctvPayload(env, fetchImpl, timeoutMs) {
+  const { json, source } = await fetchItsCctvJson(env, fetchImpl, timeoutMs);
 
   const rawItems = findCctvArray(json) || [];
   const cctvs = [];
@@ -3290,17 +3290,17 @@ async function readCctvPayload(env, fetchImpl) {
   };
 }
 
-async function buildCctvPayload(env = {}, fetchImpl = fetch) {
+async function buildCctvPayload(env = {}, fetchImpl = fetch, timeoutMs = CCTV_UPSTREAM_TIMEOUT_MS) {
   if (!String(env.CCTV_SOURCE_URL || '').trim() || !String(env.ITS_API_KEY || '').trim()) {
-    return readCctvPayload(env, fetchImpl);
+    return readCctvPayload(env, fetchImpl, timeoutMs);
   }
   try {
-    const mirror = await readCctvPayload(env, fetchImpl);
+    const mirror = await readCctvPayload(env, fetchImpl, timeoutMs);
     if (mirror.count) return mirror;
   } catch {
     // An unavailable mirror must not disable the configured ITS feed.
   }
-  return readCctvPayload({ ...env, CCTV_SOURCE_URL: '' }, fetchImpl);
+  return readCctvPayload({ ...env, CCTV_SOURCE_URL: '' }, fetchImpl, timeoutMs);
 }
 
 
@@ -8492,8 +8492,11 @@ export default {
       const cctvLastGoodEdgeReq = new Request('https://bionda-edge-cache.internal/__last_good/cctv');
       const edgeCache = globalThis.caches?.default || null;
 
-      const renew = () => withInFlight(cctvCacheKey, async () => {
-        const payload = await buildCctvPayload(env);
+      const renew = (timeoutMs) => withInFlight(cctvCacheKey, async () => {
+        const payload = await buildCctvPayload(env, fetch, timeoutMs);
+        if (!payload.cctvs?.length) {
+          throw Object.assign(new Error('ITS CCTV 목록이 비어 있습니다.'), { code: 'UPSTREAM_EMPTY' });
+        }
         setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
         setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
         if (edgeCache) {
@@ -8557,6 +8560,17 @@ export default {
               'Cache-Control': 'no-store'
             });
           }
+        }
+        // 만료된 영상 주소를 재사용하지 않고, 직접 ITS 조회가 시간 초과된 경우에만 한 번 더 시도한다.
+        if (!refresh && code === 'UPSTREAM_TIMEOUT' && !String(env.CCTV_SOURCE_URL || '').trim()
+            && !getCached('cctv-retry-after')) {
+          setCached('cctv-retry-after', true, 60000);
+          try {
+            const recovered = await renew(4000);
+            return jsonResponse(request, env, 200, { ...recovered, cache: 'MISS' }, {
+              'X-Cache': 'MISS', 'X-CCTV-Retry': '1', 'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
+            });
+          } catch { /* 원래 시간 초과를 반환해 Pages의 동일 원천 재요청을 막는다. */ }
         }
         return jsonResponse(
           request,

@@ -1749,8 +1749,11 @@ export default {
       const cctvLastGoodEdgeReq = new Request('https://bionda-edge-cache.internal/__last_good/cctv');
       const edgeCache = globalThis.caches?.default || null;
 
-      const renew = () => withInFlight(cctvCacheKey, async () => {
-        const payload = await buildCctvPayload(env);
+      const renew = (timeoutMs) => withInFlight(cctvCacheKey, async () => {
+        const payload = await buildCctvPayload(env, fetch, timeoutMs);
+        if (!payload.cctvs?.length) {
+          throw Object.assign(new Error('ITS CCTV 목록이 비어 있습니다.'), { code: 'UPSTREAM_EMPTY' });
+        }
         setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
         setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
         if (edgeCache) {
@@ -1814,6 +1817,17 @@ export default {
               'Cache-Control': 'no-store'
             });
           }
+        }
+        // 만료된 영상 주소를 재사용하지 않고, 직접 ITS 조회가 시간 초과된 경우에만 한 번 더 시도한다.
+        if (!refresh && code === 'UPSTREAM_TIMEOUT' && !String(env.CCTV_SOURCE_URL || '').trim()
+            && !getCached('cctv-retry-after')) {
+          setCached('cctv-retry-after', true, 60000);
+          try {
+            const recovered = await renew(4000);
+            return jsonResponse(request, env, 200, { ...recovered, cache: 'MISS' }, {
+              'X-Cache': 'MISS', 'X-CCTV-Retry': '1', 'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
+            });
+          } catch { /* 원래 시간 초과를 반환해 Pages의 동일 원천 재요청을 막는다. */ }
         }
         return jsonResponse(
           request,

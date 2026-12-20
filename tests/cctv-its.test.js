@@ -330,3 +330,34 @@ test('CCTV 재생 정지 감시는 사용자 일시정지·백그라운드·종�
   cleanup();
   assert.equal(stopped, true);
 });
+
+test('CCTV cold ITS timeout retries once, caches the recovery and never promotes an empty directory', async t => {
+  const { default: worker, __resetWorkerCaches } = await import('../cloudflare/worker.js');
+  __resetWorkerCaches();
+  t.after(__resetWorkerCaches);
+  const get = (suffix = '') => worker.fetch(new Request('https://bionda.pages.dev/api/cctv' + suffix), { ITS_API_KEY: 'test' });
+  let calls = 0;
+  const timeout = () => { throw new DOMException('timeout', 'AbortError'); };
+  const upstream = t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) timeout();
+    return Response.json([{ cctvname: '야로대교1', cctvurl: 'https://example.org/test.m3u8' }]);
+  });
+  const retry = await get();
+  assert.equal(retry.headers.get('X-CCTV-Retry'), '1');
+  assert.equal((await retry.json()).count, 1);
+  assert.equal((await get()).headers.get('X-Cache'), 'HIT');
+  assert.equal(calls, 2);
+  upstream.mock.mockImplementation(async () => Response.json([]));
+  assert.equal((await get('?refresh=1')).headers.get('X-Cache'), 'STALE');
+  assert.equal((await (await get()).json()).count, 1);
+
+  __resetWorkerCaches();
+  upstream.mock.mockImplementation(async () => timeout());
+  upstream.mock.resetCalls();
+  assert.equal((await get('?refresh=1')).status, 502);
+  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal((await get()).status, 502);
+  assert.equal(upstream.mock.callCount(), 3);
+  assert.equal((await get()).status, 502);
+  assert.equal(upstream.mock.callCount(), 4, 'retry suppressed within a minute');
+});
