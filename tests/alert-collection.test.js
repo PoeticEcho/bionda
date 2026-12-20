@@ -1200,3 +1200,39 @@ test('통보문 헤더 시간 초과 두 번 뒤 남은 시간만 재시도하�
   assert.deepEqual(limits.slice(3), [10000, 10000], '남은 시간이 부족하면 세 번째 시도 금지');
   assert.equal(c.head('official-warning-notices').status, 'failed');
 });
+
+test('기간 지정 이력 첫 페이지는 슬롯 인덱스를 쓰고 늦게 복구한 회차까지 ID 순으로 넘긴다', { skip: !DatabaseSync }, async () => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const ctx = sqliteContext();
+  const collector = new AlertCollection(ctx, {});
+  const from = Date.UTC(2026, 11, 20);
+  const to = from + 86400000 - 1;
+  collector.history('warnings', from - 1, from, 'attempt', {});
+  collector.history('warnings', to, to, 'attempt', { status: 'complete' });
+  collector.history('notices', from, to, 'attempt', {});
+  collector.history('warnings', from, to, 'reduced', {});
+  collector.history('warnings', from, to, 'attempt', { status: 'failed' });
+  collector.history('warnings', to + 1, to + 1, 'attempt', {});
+  collector.history('warnings', from, to + 2, 'attempt', { backfill: true });
+
+  const queries = [];
+  const exec = ctx.storage.sql.exec;
+  ctx.storage.sql.exec = (query, ...args) => {
+    queries.push(query);
+    return exec(query, ...args);
+  };
+  const page = async after => (await collector.fetch(new Request(
+    'https://test/history?source=warnings&type=attempt&limit=2&from=' + from + '&to=' + to + '&after=' + after
+  ))).json();
+  const first = await page(0);
+  assert.match(queries[0], /INDEXED BY alert_history_source_slot/);
+  assert.deepEqual(first.items.map(item => item.id), [2, 5]);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.cursor, 5);
+  const last = await page(first.cursor);
+  assert.doesNotMatch(queries[1], /alert_history_source_slot/);
+  assert.deepEqual(last.items.map(item => item.id), [7]);
+  assert.equal(last.items[0].data.backfill, true);
+  assert.equal(last.hasMore, false);
+  assert.equal(last.cursor, 7);
+});

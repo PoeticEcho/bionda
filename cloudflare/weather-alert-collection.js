@@ -913,9 +913,19 @@ export class AlertCollection {
       if (type === 'attempt') conditions.push("kind = 'attempt'");
       if (type === 'gap') conditions.push("kind IN ('gap', 'gap_recovered')");
       if (type === 'event') conditions.push("kind NOT IN ('attempt', 'gap', 'gap_recovered')");
-      const records = [...this.sql.exec(
-        `SELECT * FROM alert_history WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT ?`, ...parameters, limit + 1
-      )];
+      // For a short window starting at cursor zero, the source/id index can
+      // walk weeks of unrelated rows. Sort only matching IDs in the covering
+      // slot index, then fetch one page of payloads. Backfills can arrive out
+      // of slot order, so both the page boundary and the response use id.
+      const where = conditions.join(' AND ');
+      const bySlot = source && after === 0 && from > 0 && to - from <= NOTICE_HISTORY_MS && type !== 'gap';
+      const query = bySlot
+        ? `SELECT * FROM alert_history WHERE id IN (
+             SELECT id FROM alert_history INDEXED BY alert_history_source_slot
+             WHERE ${where} ORDER BY id LIMIT ?
+           ) ORDER BY id`
+        : `SELECT * FROM alert_history WHERE ${where} ORDER BY id LIMIT ?`;
+      const records = [...this.sql.exec(query, ...parameters, limit + 1)];
       const items = records.slice(0, limit).map(row => ({ ...row, data: JSON.parse(row.data) }));
       return Response.json({ ok: true, items, cursor: items.at(-1)?.id ?? after, hasMore: records.length > limit });
     }
