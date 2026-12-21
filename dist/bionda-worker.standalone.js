@@ -6566,7 +6566,7 @@ class AlertCollection {
   warningRecovery(now) {
     const warnings = this.head('warnings');
     const notices = this.head(WARNING_NOTICE_SOURCE);
-    const [{ oldest }] = this.sql.exec(`SELECT MIN(slot) AS oldest FROM alert_slots
+    const [{ oldest }] = this.sql.exec(`SELECT MIN(slot) AS oldest FROM alert_slots INDEXED BY alert_slots_unfinished
       WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status <> 'complete'`,
       now - NOTICE_HISTORY_MS, currentSlot('warnings', now));
     return {
@@ -6705,15 +6705,28 @@ class AlertCollection {
       // walk weeks of unrelated rows. Sort only matching IDs in the covering
       // slot index, then fetch one page of payloads. Backfills can arrive out
       // of slot order, so both the page boundary and the response use id.
+      const bySlot = after === 0 && from > 0 && to - from <= NOTICE_HISTORY_MS && type !== 'gap';
+      if (bySlot && !source) {
+        // The first column of the slot index must be constrained even on the combined feed.
+        const channels = [...Object.keys(SCHEDULE), 'notices'];
+        conditions.push(`source IN (${channels.map(() => '?').join(',')})`);
+        parameters.push(...channels);
+      }
       const where = conditions.join(' AND ');
-      const bySlot = source && after === 0 && from > 0 && to - from <= NOTICE_HISTORY_MS && type !== 'gap';
+      const gapIndex = type === 'gap' ? ' INDEXED BY alert_history_gaps' : '';
       const query = bySlot
         ? `SELECT * FROM alert_history WHERE id IN (
              SELECT id FROM alert_history INDEXED BY alert_history_source_slot
              WHERE ${where} ORDER BY id LIMIT ?
            ) ORDER BY id`
-        : `SELECT * FROM alert_history WHERE ${where} ORDER BY id LIMIT ?`;
-      const records = [...this.sql.exec(query, ...parameters, limit + 1)];
+        : `SELECT * FROM alert_history${gapIndex} WHERE ${where} ORDER BY id LIMIT ?`;
+      const result = this.sql.exec(query, ...parameters, limit + 1);
+      const records = [...result];
+      // Read the finished cursor, never re-run the query or log payloads.
+      if (result.rowsRead >= 1000) console.warn({
+        event: 'alert_history_rows_read', source: source || 'all', type: type || 'all',
+        path: bySlot ? 'slot' : gapIndex ? 'gap' : 'cursor', rowsRead: result.rowsRead
+      });
       const items = records.slice(0, limit).map(row => ({ ...row, data: JSON.parse(row.data) }));
       return Response.json({ ok: true, items, cursor: items.at(-1)?.id ?? after, hasMore: records.length > limit });
     }

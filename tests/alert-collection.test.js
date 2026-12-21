@@ -1331,3 +1331,35 @@ test('복구 직전 FSM 결측 시 이전 위험의 eventId와 시작시각을 �
   assert.equal(z.fromLevel, null);
   assert.equal(z.recoveryBaseline, true);
 });
+
+test('전체 채널 기간·공백 이력은 ID 순으로 유지하고 대량 읽기는 내용 없이 기록한다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const ctx = sqliteContext();
+  const c = new AlertCollection(ctx, {});
+  for (const source of ['warnings', 'notices', 'fsm', 'vir', 'frg']) {
+    c.history(source, 20, 20, 'attempt', { privateData: 'sensitive' });
+  }
+  c.history('warnings', 10, 23, 'gap', {});
+  c.history('fsm', 11, 25, 'gap_recovered', {});
+  c.history('fsm', 21, 26, 'attempt', {});
+  const queries = [];
+  const exec = ctx.storage.sql.exec;
+  ctx.storage.sql.exec = (query, ...args) => {
+    queries.push(query);
+    return Object.assign(exec(query, ...args), { rowsRead: queries.length === 1 ? 2300 : 3 });
+  };
+  const log = t.mock.method(console, 'warn', () => {});
+  const read = async query => (await c.fetch(new Request('https://test/history?from=10&to=20&' + query))).json();
+  const page = await read('limit=5');
+  assert.deepEqual(page.items.map(r => r.id), [1, 2, 3, 4, 5]);
+  assert.equal(page.hasMore, true);
+  assert.deepEqual((await read('after=' + page.cursor)).items.map(r => r.id), [6, 7]);
+  assert.deepEqual((await read('type=gap')).items.map(r => r.id), [6, 7]);
+  assert.deepEqual((await read('type=gap&source=fsm')).items.map(r => r.id), [7]);
+  assert.match(queries[0], /INDEXED BY alert_history_source_slot/);
+  assert.match(queries[2], /INDEXED BY alert_history_gaps/);
+  assert.equal(log.mock.callCount(), 1);
+  assert.deepEqual(log.mock.calls[0].arguments, [
+    { event: 'alert_history_rows_read', source: 'all', type: 'all', path: 'slot', rowsRead: 2300 }
+  ]);
+});
