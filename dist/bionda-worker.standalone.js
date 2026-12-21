@@ -1477,10 +1477,11 @@ function summarizeAwsHealth(result, now = Date.now()) {
   const preserved = new Set(payload?.preservedRegionIds || []);
   const preservedRegions = rows.filter(row => preserved.has(row.id)).map(row => row.id);
   return {
-    status: rows.length === expected && !payload?.servedFromLastGood && !preservedRegions.length ? 'healthy' : 'degraded',
+    status: rows.length === expected && !payload?.servedFromLastGood && !payload?.emergencyRead && !preservedRegions.length ? 'healthy' : 'degraded',
     received: rows.length, expected, source: payload?.source || null,
     latest: rows.map(row => row.obsTimeKst).sort().at(-1) || null,
     servedFromLastGood: Boolean(payload?.servedFromLastGood),
+    ...(payload?.emergencyRead ? { emergencyRead: true } : {}),
     ...(preservedRegions.length ? { preservedRegionIds: preservedRegions } : {}),
     error: payload?.sourceError?.error || payload?.error || result.reason?.message || null
   };
@@ -4759,7 +4760,8 @@ function summarizeRwisHealth(raw, nowMs = Date.now()) {
 }
 
 function summarizeAlertCollector(report, nowMs = Date.now()) {
-  if (!report?.ok) return { status: 'degraded', error: '예약 수집 상태 확인 불가' };
+  if (!report?.ok) return { status: 'critical', currentStatus: 'critical', backlogStatus: 'unknown',
+    reasonCodes: ['COLLECTOR_UNAVAILABLE'], error: '예약 수집 상태 확인 불가', impact: '상시 수집·알림 확인 불가' };
   const overdue = reference => !Number.isFinite(reference) || nowMs - reference > 180000;
   const sources = Object.fromEntries(Object.entries(report.sources || {}).map(([name, head]) => [
     name, { status: head.status, stale: Boolean(head.stale), expectedSlot: head.expectedSlot,
@@ -6040,7 +6042,7 @@ class AlertCollection {
   saveHead(source, head) {
     this.sql.exec('INSERT INTO alert_heads VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data',
       source, JSON.stringify(head));
-    if (Object.hasOwn(SCHEDULE, source)) this.dashboardCache = null;
+    if (Object.hasOwn(SCHEDULE, source) || source === 'scheduler') this.dashboardCache = null;
     if (source === 'warnings' || source === WARNING_NOTICE_SOURCE) this.noticeCache = null;
   }
 
@@ -6610,8 +6612,10 @@ class AlertCollection {
     const dashboard = this.dashboardHeads(now);
     this.roadPush?.attachEventIds(dashboard.zones);
     const fsmDisplay = this.fsmDisplay(now);
-    const report = { ok: true, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
-    const until = Math.min(ended.until, nextMinuteChange(now));
+    const scheduler = this.head('scheduler').lastRunAt ?? null;
+    const schedulerOverdue = !Number.isFinite(scheduler) || now - scheduler > 180000;
+    const report = { ok: true, scheduler, schedulerOverdue, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
+    const until = Math.min(ended.until, nextMinuteChange(now), schedulerOverdue ? Infinity : scheduler + 180001);
     const snapshot = crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report))).then(hash => {
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       return { etag: `"${version}"`, body: { ...report, version } };
@@ -7772,6 +7776,33 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
     : jsonResponse(request, env, 200, data, noStore);
 }
 
+// Isolate-local throttle plus an edge result shared only during coordinator outages.
+// Never share a pending fetch promise across Worker requests.
+async function emergencyAwsSnapshot(env, ctx) {
+  const path = '/__worker_aws/emergency/r15';
+  const hit = await readEdgeCachedJson(path);
+  const cached = getCached(path) || hit;
+  if (cached?.retryAt > Date.now()) return freshAwsSnapshot(cached.data);
+  const retryAt = Date.now() + 120000;
+  setCached(path, { retryAt }, 120000);
+  let data = null;
+  let until = retryAt;
+  try {
+    const latest = freshAwsSnapshot(await fetchAwsRegions(getServiceKey(env), {
+      getCached, setCached, force: true
+    }));
+    if (latest?.regions.some(row => Number.isFinite(row.obsTemp))) data = latest;
+  } catch (error) {
+    if (Number.isFinite(error.retryAt)) until = Math.max(until, error.retryAt);
+  }
+  const entry = { data, retryAt: until };
+  const ttl = Math.max(1, until - Date.now());
+  setCached(path, entry, ttl);
+  putEdgeCache(ctx, new Request('https://bionda-edge-cache.internal' + path),
+    Response.json(entry, { headers: { 'Cache-Control': 'public, s-maxage=' + Math.ceil(ttl / 1000) } }));
+  return freshAwsSnapshot(data);
+}
+
 async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitForRefresh) {
   let status = 503;
   let payload = { ok: false, code: 'AWS_REFRESH_UNAVAILABLE', error: 'AWS 공통 갱신 상태 확인 지연' };
@@ -7802,6 +7833,16 @@ async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitFo
     return jsonResponse(request, env, 200, {
       ...previous, servedFromLastGood: true, sourceError: { code, error, upstreamStatus }
     });
+  }
+  if (env.AWS_EMERGENCY_READS === '1' && request.method === 'GET' && !waitForRefresh &&
+      payload.code === 'AWS_REFRESH_UNAVAILABLE' && status === 503) {
+    const fallback = await emergencyAwsSnapshot(env, ctx);
+    if (fallback?.regions.some(row => Number.isFinite(row.obsTemp))) {
+      return jsonResponse(request, env, 200, {
+        ...fallback, emergencyRead: true,
+        sourceError: { code: payload.code, error: '공통 갱신 지연 · 기상청 직접 조회' }
+      });
+    }
   }
   return jsonResponse(request, env, status, payload);
 }
@@ -7943,6 +7984,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = {
       status: list._stale ? 'degraded' : 'healthy',
       confirmed: !list._stale,
+      checkedAt: list._checkedAt ?? null,
       nationalActiveCount: list.length,
       stale: Boolean(list._stale)
     };

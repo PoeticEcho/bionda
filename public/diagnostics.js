@@ -117,7 +117,7 @@ export function evaluateAwsHealth(payload, nowMs = Date.now()) {
     ? row.obsTimeKst : max, null);
   const hamyang = observations.get('hamyang')?.obsTemp;
   return {
-    status: temperatures.length === expected.size && !payload.servedFromLastGood && !preservedRegions.length ? 'healthy' : 'degraded',
+    status: temperatures.length === expected.size && !payload.servedFromLastGood && !payload.emergencyRead && !preservedRegions.length ? 'healthy' : 'degraded',
     ...(payload.source && { source: payload.source }),
     ...(missingRegions.length && { missingRegions }),
     ...(preservedRegions.length && { preservedRegions }),
@@ -145,7 +145,7 @@ export function evaluateWarningsHealth(healthPayload, wrnPayload) {
       runtime
     };
   }
-  const stale = Boolean(wrnPayload.stale);
+  const stale = Boolean(wrnPayload.stale || wrnPayload.warningsConfirmed === false);
   const count = typeof wrnPayload.totalNational === 'number'
     ? wrnPayload.totalNational
     : (Array.isArray(wrnPayload.warnings) ? wrnPayload.warnings.length : 0);
@@ -153,6 +153,7 @@ export function evaluateWarningsHealth(healthPayload, wrnPayload) {
     status: stale ? 'degraded' : 'healthy',
     confirmed: !stale,
     nationalActiveCount: count,
+    checkedAt: wrnPayload.updatedAt ?? null,
     stale,
     runtime
   };
@@ -309,7 +310,8 @@ if (typeof document !== 'undefined') {
         <article class="ops-card">
           <div class="ops-card-head"><h2>🚨 기상특보 · 백엔드 설정</h2>${pillHtml(wrn.status)}</div>
           <div class="ops-kv-list">
-            ${kvRow('특보 조회 상태', wrn.status === 'checking' ? '조회 중…' : (wrn.confirmed ? '✓ 실시간 확인됨' : (wrn.error || '보조 캐시')))}
+            ${kvRow('특보 개별 조회', wrn.status === 'checking' ? '조회 중…' : (wrn.confirmed ? '✓ 최신 조회 성공' : (wrn.error || '직전 자료 · 최신 확인 지연')))}
+            ${kvRow('개별 조회 기준', wrn.checkedAt ? fmtTime(wrn.checkedAt) : '—')}
             ${kvRow('전국 발효 특보 행수', wrn.nationalActiveCount != null ? `${wrn.nationalActiveCount}건` : '—')}
             ${kvRow('예보/도로/CCTV 키 구성', wrn.runtime ? `${wrn.runtime.forecastConfigured ? '예보✓' : '예보✗'} · ${wrn.runtime.roadConfigured ? '도로✓' : '도로✗'} · ${wrn.runtime.cctvConfigured ? 'CCTV✓' : 'CCTV✗'}` : '—')}
           </div>
@@ -410,7 +412,10 @@ if (typeof document !== 'undefined') {
           addLine(alertGaps, `${names[entry.source]} ${stamp(entry.slot)} · ${entry.kind === 'gap_recovered' ? '누락 회차 복구' : '수집 공백'}`);
         }
       } catch {
-        if (gen === activeRunGen) alertStatus.textContent = '수집 상태 확인 불가';
+        if (gen === activeRunGen) {
+          collectorHealth = 'critical';
+          alertStatus.textContent = '상시 수집·알림 확인 불가 · 기상청 특보 직접 확인';
+        }
       }
     };
 
@@ -505,6 +510,9 @@ if (typeof document !== 'undefined') {
       banner.className = `ops-banner is-${overallStatus}`;
       $('diagOverallText').textContent = warningBacklog && cardStatuses.every(status => status === 'healthy')
         ? `⚠️ 현재 수신 정상 · 특보 최근 24시간 미복구 ${warningBacklog}회`
+        : collectorHealth === 'healthy' && state.warnings.status === 'degraded'
+          && Object.entries(state).every(([k, v]) => ['warnings', 'staticForecast'].includes(k) || v.status === 'healthy')
+          ? '⚠️ 예약 수집 정상 · 특보 개별 조회 지연'
         : overallStatus === 'healthy'
           ? '✅ 현재 실시간 자료 수신 정상'
           : overallStatus === 'degraded'

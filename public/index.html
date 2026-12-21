@@ -16,7 +16,7 @@
   <meta name="twitter:description" content="비·눈 예측, 특보, 살얼음, 도로위험 한눈에 확인">
   <meta name="twitter:image" content="https://poeticecho.github.io/etc/bionda/og-image.jpg">
   <title>날씨봇 × 비온다? | 관심지역 상시 기상·도로살얼음 모니터</title>
-  <link rel="stylesheet" href="./styles.css?v=brief6">
+  <link rel="stylesheet" href="./styles.css?v=s3-ops">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./hero-scenes.css">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
@@ -61,6 +61,9 @@
       </div>
     </div>
   </header>
+  <a id="collectorNotice" class="collector-notice" href="./diagnostics.html" hidden>
+    <span role="status"></span><strong>진단 ›</strong>
+  </a>
   <div class="road-summary-bar" hidden>
     <button type="button" class="home-road-summary" aria-live="polite" id="rwisCompactSummary" aria-haspopup="dialog" aria-controls="rwisSummaryDetails"></button>
     <button type="button" class="road-summary-close" aria-label="요약 닫기" title="요약 닫기">×</button>
@@ -514,6 +517,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="./app.js?v=brief6"></script>
+  <script type="module" src="./app.js?v=s3-ops"></script>
 </body>
 </html>

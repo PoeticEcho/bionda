@@ -13,6 +13,7 @@ enabled = true
 [vars]
 ROAD_LINE_CODE = "14"
 ALERT_COLLECTION_READS = "1"
+AWS_EMERGENCY_READS = "1"
 # 유효한 운영 VAPID 키가 등록된 뒤 기기별 백그라운드 구독을 허용한다.
 ROAD_WEB_PUSH = "live"
 ROAD_WEB_PUSH_ORIGIN = "https://bionda.pages.dev"

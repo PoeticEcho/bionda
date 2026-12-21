@@ -1363,3 +1363,19 @@ test('전체 채널 기간·공백 이력은 ID 순으로 유지하고 대량 �
     { event: 'alert_history_rows_read', source: 'all', type: 'all', path: 'slot', rowsRead: 2300 }
   ]);
 });
+
+test('대시보드는 수집기 3분 경과와 재개 시 기존 ETag를 무효화한다', { skip: !DatabaseSync }, async () => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const c = new AlertCollection(sqliteContext(), {});
+  const run = Date.parse('2026-12-21T05:24:34+09:00');
+  c.saveHead('scheduler', { lastRunAt: run });
+  const first = await c.dashboardSnapshot(run + 180000);
+  assert.equal(first.body.schedulerOverdue, false);
+  const stopped = await c.dashboardSnapshot(run + 180001);
+  assert.notEqual(first.etag, stopped.etag);
+  assert.equal(stopped.body.schedulerOverdue, true);
+  c.saveHead('scheduler', { lastRunAt: run + 181000 });
+  const resumed = await c.dashboardSnapshot(run + 181000);
+  assert.equal(resumed.body.schedulerOverdue, false);
+  assert.notEqual(resumed.etag, stopped.etag);
+});

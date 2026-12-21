@@ -283,7 +283,7 @@ export class AlertCollection {
   saveHead(source, head) {
     this.sql.exec('INSERT INTO alert_heads VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data',
       source, JSON.stringify(head));
-    if (Object.hasOwn(SCHEDULE, source)) this.dashboardCache = null;
+    if (Object.hasOwn(SCHEDULE, source) || source === 'scheduler') this.dashboardCache = null;
     if (source === 'warnings' || source === WARNING_NOTICE_SOURCE) this.noticeCache = null;
   }
 
@@ -853,8 +853,10 @@ export class AlertCollection {
     const dashboard = this.dashboardHeads(now);
     this.roadPush?.attachEventIds(dashboard.zones);
     const fsmDisplay = this.fsmDisplay(now);
-    const report = { ok: true, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
-    const until = Math.min(ended.until, nextMinuteChange(now));
+    const scheduler = this.head('scheduler').lastRunAt ?? null;
+    const schedulerOverdue = !Number.isFinite(scheduler) || now - scheduler > 180000;
+    const report = { ok: true, scheduler, schedulerOverdue, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
+    const until = Math.min(ended.until, nextMinuteChange(now), schedulerOverdue ? Infinity : scheduler + 180001);
     const snapshot = crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report))).then(hash => {
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       return { etag: `"${version}"`, body: { ...report, version } };

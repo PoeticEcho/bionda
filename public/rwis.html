@@ -10,7 +10,7 @@
   <meta property="og:description" content="광주대구선 8개 구간 도로살얼음·가시거리, 실측 노면온도(TR1), 15개 읍면동 단기예보 및 62지점 CCTV 통합 관제">
   <meta property="og:image" content="https://bionda.pages.dev/og-image.jpg">
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 15개소 예보) | 날씨봇 × 비온다?</title>
-  <link rel="stylesheet" href="./styles.css?v=brief6">
+  <link rel="stylesheet" href="./styles.css?v=s3-ops">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./rwis.css?v=brief6">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
@@ -58,6 +58,9 @@
       </div>
     </div>
   </header>
+  <a id="collectorNotice" class="collector-notice" href="./diagnostics.html" hidden>
+    <span role="status"></span><strong>진단 ›</strong>
+  </a>
   <div id="mapForecastDetail" role="status"></div>
   <aside id="rwisIceHud" class="rwis-ice-hud" aria-label="정시 및 30분 도로살얼음 안내">
     <div id="branchIceSummary" hidden role="status"></div>
@@ -326,7 +329,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=brief7"></script>
+  <script type="module" src="./rwis.js?v=s3-ops"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>

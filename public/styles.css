@@ -3128,3 +3128,13 @@ body.dark-mode .src-micro-tag.is-model {
 @media (max-width: 360px) {
   #rwisCompactSummary .summary-line { gap: 3px; }
 }
+
+/* Collection outages remain visible independently of the dismissible road summary. */
+.collector-notice:not([hidden]) {
+  display: flex; align-items: center; justify-content: center; gap: .75rem;
+  flex: none; padding: .48rem .75rem; background: #482031; color: #fff0e7;
+  border-bottom: 1px solid #ce6877; font-weight: 700; font-size: .88rem;
+  line-height: 1.4; text-decoration: none; text-align: center; word-break: keep-all;
+}
+.collector-notice strong { color: #ffd889; white-space: nowrap; }
+.collector-notice:hover strong, .collector-notice:focus-visible strong { text-decoration: underline; }

@@ -949,6 +949,33 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
     : jsonResponse(request, env, 200, data, noStore);
 }
 
+// Isolate-local throttle plus an edge result shared only during coordinator outages.
+// Never share a pending fetch promise across Worker requests.
+async function emergencyAwsSnapshot(env, ctx) {
+  const path = '/__worker_aws/emergency/r15';
+  const hit = await readEdgeCachedJson(path);
+  const cached = getCached(path) || hit;
+  if (cached?.retryAt > Date.now()) return freshAwsSnapshot(cached.data);
+  const retryAt = Date.now() + 120000;
+  setCached(path, { retryAt }, 120000);
+  let data = null;
+  let until = retryAt;
+  try {
+    const latest = freshAwsSnapshot(await fetchAwsRegions(getServiceKey(env), {
+      getCached, setCached, force: true
+    }));
+    if (latest?.regions.some(row => Number.isFinite(row.obsTemp))) data = latest;
+  } catch (error) {
+    if (Number.isFinite(error.retryAt)) until = Math.max(until, error.retryAt);
+  }
+  const entry = { data, retryAt: until };
+  const ttl = Math.max(1, until - Date.now());
+  setCached(path, entry, ttl);
+  putEdgeCache(ctx, new Request('https://bionda-edge-cache.internal' + path),
+    Response.json(entry, { headers: { 'Cache-Control': 'public, s-maxage=' + Math.ceil(ttl / 1000) } }));
+  return freshAwsSnapshot(data);
+}
+
 async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitForRefresh) {
   let status = 503;
   let payload = { ok: false, code: 'AWS_REFRESH_UNAVAILABLE', error: 'AWS 공통 갱신 상태 확인 지연' };
@@ -979,6 +1006,16 @@ async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitFo
     return jsonResponse(request, env, 200, {
       ...previous, servedFromLastGood: true, sourceError: { code, error, upstreamStatus }
     });
+  }
+  if (env.AWS_EMERGENCY_READS === '1' && request.method === 'GET' && !waitForRefresh &&
+      payload.code === 'AWS_REFRESH_UNAVAILABLE' && status === 503) {
+    const fallback = await emergencyAwsSnapshot(env, ctx);
+    if (fallback?.regions.some(row => Number.isFinite(row.obsTemp))) {
+      return jsonResponse(request, env, 200, {
+        ...fallback, emergencyRead: true,
+        sourceError: { code: payload.code, error: '공통 갱신 지연 · 기상청 직접 조회' }
+      });
+    }
   }
   return jsonResponse(request, env, status, payload);
 }
@@ -1120,6 +1157,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = {
       status: list._stale ? 'degraded' : 'healthy',
       confirmed: !list._stale,
+      checkedAt: list._checkedAt ?? null,
       nationalActiveCount: list.length,
       stale: Boolean(list._stale)
     };

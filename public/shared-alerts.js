@@ -118,7 +118,17 @@ export function startSharedAlertFeed(onChange) {
   let running = false;
   let timer;
   let lastCursor = -1;
-  const publish = () => onChange({ report, mode, delayed });
+  const publish = () => {
+    const notice = document.getElementById('collectorNotice');
+    if (notice) {
+      const message = delayed
+        ? report?.schedulerOverdue && report.scheduler ? '경보 수집 3분 초과 지연 · 기상청 특보 직접 확인' : '경보 수집 확인 불가 · 기상청 특보 직접 확인'
+        : report?.sources.warnings.stale ? '기상특보 수신 지연 · 기상청 특보 직접 확인' : '';
+      notice.hidden = !message;
+      notice.querySelector('span').textContent = message;
+    }
+    onChange({ report, mode, delayed });
+  };
   const refresh = async () => {
     if (document.hidden || running) return;
     running = true;
@@ -131,15 +141,15 @@ export function startSharedAlertFeed(onChange) {
         signal: AbortSignal.timeout(5000)
       });
       if (response.status === 204) {
-        const changed = mode !== 'legacy';
+        const changed = mode !== 'legacy' || delayed;
         mode = 'legacy';
         report = null;
         delayed = false;
         lastCursor = -1;
         if (changed) publish();
       } else if (response.status === 304 && report) {
-        if (delayed) {
-          delayed = false;
+        if (delayed !== Boolean(report.schedulerOverdue)) {
+          delayed = Boolean(report.schedulerOverdue);
           publish();
         }
       } else {
@@ -150,7 +160,7 @@ export function startSharedAlertFeed(onChange) {
           && Number.isSafeInteger(next.cursor) && next.cursor >= lastCursor)) throw new Error('invalid alert snapshot');
         lastCursor = next.cursor;
         mode = 'shared';
-        delayed = false;
+        delayed = Boolean(next.schedulerOverdue);
         report = next;
         publish();
       }
@@ -160,8 +170,9 @@ export function startSharedAlertFeed(onChange) {
           delayed = true;
           publish();
         }
-      } else if (mode !== 'legacy') {
+      } else if (mode !== 'legacy' || !delayed) {
         mode = 'legacy';
+        delayed = true;
         publish();
       }
     } finally {
