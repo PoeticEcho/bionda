@@ -707,17 +707,46 @@ function parseWrnNowSnapshot(rawText, referenceMs) {
   const header = lines.findIndex(line => /^#\s*REG_UP\b.*\bREG_UP_KO\b.*\bREG_ID\b.*\bTM_FC\b.*\bTM_EF\b.*\bWRN\b.*\bLVL\b.*\bCMD\b/.test(line));
   const ended = /^#\s*7777END$/.test(lines.at(-1) || '');
   const rows = lines.slice(header + 1, ended ? -1 : lines.length);
-  const complete = lines[0] === '#START7777' && header > 0
-    && lines.slice(1, header).every(line => line.startsWith('#'))
-    && (rows.length > 0 || ended)
+  const validHeader = lines[0] === '#START7777' && header > 0
+    && lines.slice(1, header).every(line => line.startsWith('#'));
+  const complete = validHeader && (rows.length > 0 || ended)
     && rows.every(line => {
       const [parent, parentName, id, name, announced, effective, kind, level, command] = line.split(',').map(field => field.trim());
       return /^[A-Z]\d{7}$/.test(parent) && /^[A-Z]\d{7}$/.test(id)
         && parentName && name && /^\d{12}$/.test(announced) && /^\d{12}$/.test(effective)
         && kind && level && command && /,=$/.test(line) && !line.includes('\ufffd');
     });
-  if (!complete) throw new Error('기상청 특보 현황 응답 형식 또는 완결성 확인 불가');
+  if (!complete) {
+    const error = new Error('기상청 특보 현황 응답 형식 또는 완결성 확인 불가');
+    // APIHub can omit #7777END when the national list is empty. The full
+    // heading alone is ambiguous, so it only qualifies for a second check.
+    if (validHeader && !ended && !rows.length && !lines.some(line => line.includes('\ufffd')) &&
+        lines[header].slice(1).trim().replace(/[-\s]+/g, ' ') ===
+          'REG_UP REG_UP_KO REG_ID REG_KO TM_FC TM_EF WRN LVL CMD ED_TM') {
+      error.code = 'WRN_EMPTY_UNCONFIRMED';
+    }
+    throw error;
+  }
   return parseWrnNow(rows.join('\n'), referenceMs);
+}
+
+async function readWrnNowSnapshot(text, referenceMs, url, signal, httpError, timing) {
+  try {
+    return parseWrnNowSnapshot(text, referenceMs);
+  } catch (error) {
+    if (error.code !== 'WRN_EMPTY_UNCONFIRMED') throw error;
+    // Preserve fe, tm (including historical slots) and the original deadline.
+    const jsonUrl = new URL(url);
+    jsonUrl.searchParams.set('disp', '1');
+    if (timing) timing.phase = 'confirm-empty';
+    const response = await fetch(jsonUrl.toString(), { signal });
+    if (timing) timing.confirmStatus = response.status;
+    if (response.status !== 200) throw httpError(response);
+    // Reject non-empty lists, truncated JSON, error objects and HTML without
+    // copying any upstream response contents into public diagnostics.
+    if (!/^\s*\[\s*\]\s*$/.test(await response.text())) throw error;
+    return [];
+  }
 }
 
 // KMA wrn_reg.php 기준 고령지사 감시 5개 특보구역 (상위 군 전체 발표 시 해당 관할 특보구역으로 귀속, 비관할 인접 특보구역 제외)
@@ -8279,7 +8308,8 @@ async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
   const start = performance.now();
   const timing = { channel, timeoutMs, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
   try {
-    const response = await fetchWithTimeout(url.toString(), {}, timeoutMs);
+    const signal = AbortSignal.timeout(timeoutMs);
+    const response = await fetch(url.toString(), { signal });
     timing.headersMs = Math.round(performance.now() - start);
     timing.status = response.status;
     timing.phase = 'http';
@@ -8288,7 +8318,7 @@ async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
     const bytes = await response.arrayBuffer();
     timing.bodyMs = Math.max(0, Math.round(performance.now() - start) - timing.headersMs);
     timing.phase = 'parse';
-    const rows = parse(new TextDecoder('euc-kr').decode(bytes));
+    const rows = await parse(new TextDecoder('euc-kr').decode(bytes), signal, timing);
     timing.phase = 'complete';
     Object.defineProperty(rows, 'warningTiming', { value: timing });
     return rows;
@@ -8311,8 +8341,9 @@ async function fetchWarningCollectionSnapshot(env, historicalSlot, timeoutMs) {
   u.searchParams.set('disp', '0');
   u.searchParams.set('help', '2');
   u.searchParams.set('authKey', deEncodedKey(key));
-  const parsed = await readWarningRows(u, tm ? 'warnings-backfill' : 'warnings-current', text => {
-    const rows = parseWrnNowSnapshot(text, historicalSlot);
+  const parsed = await readWarningRows(u, tm ? 'warnings-backfill' : 'warnings-current', async (text, signal, timing) => {
+    const rows = await readWrnNowSnapshot(text, historicalSlot, u, signal,
+      response => upstreamAlertError(response, timing.channel + '-confirm'), timing);
     if (tm && rows.some(row => row.tmFc > tm)) throw new Error('대상 회차 이후의 특보 발표 수신');
     return rows;
   }, timeoutMs);

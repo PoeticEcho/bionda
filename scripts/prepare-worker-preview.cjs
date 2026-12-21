@@ -7,7 +7,7 @@ const { join } = require('node:path');
 
 function usePreviewConfig(env) {
   return ['1', 'true'].includes(env.WORKERS_CI) && !env.CF_PAGES &&
-    /^codex\/bionda-(safety|consistency|operations|warning-reliability|warning-freshness-15|stage2-p2|rwis-hud|stage3-hotfix)$/.test(env.WORKERS_CI_BRANCH);
+    /^codex\/bionda-(safety|consistency|operations|warning-reliability|warning-freshness-15|stage2-p2|rwis-hud|stage3-hotfix|warning-empty-confirmation)$/.test(env.WORKERS_CI_BRANCH);
 }
 
 if (require.main === module && usePreviewConfig(process.env)) {

@@ -37,7 +37,7 @@ const {
   parseNcstValues,
   mergeObservationResult,
   parseWrnNow,
-  parseWrnNowSnapshot,
+  readWrnNowSnapshot,
   sortWarnings,
   inPolygon,
   extractCapLinksFromRss,
@@ -914,11 +914,13 @@ async function fetchWrnNowList() {
       u.searchParams.set('disp', '0');
       u.searchParams.set('help', '2');
       u.searchParams.set('authKey', deEncodedKey(key));
-      const r = await fetch(u, { signal: AbortSignal.timeout(10000) });
+      const signal = AbortSignal.timeout(10000);
+      const r = await fetch(u, { signal });
       if (!r.ok) throw new Error(`KMA 특보 응답 오류 HTTP ${r.status}`);
       const buf = Buffer.from(await r.arrayBuffer());
       const text = new TextDecoder('euc-kr').decode(buf);
-      const parsed = parseWrnNowSnapshot(text);
+      const parsed = await readWrnNowSnapshot(text, undefined, u, signal,
+        response => new Error(`KMA 특보 재확인 오류 HTTP ${response.status}`));
       Object.defineProperty(parsed, '_checkedAt', { value: new Date().toISOString() });
       setCached(cacheKey, parsed, 90000);
       setCached(staleKey, parsed, 20 * 60000);

@@ -31,7 +31,7 @@ import {
   matchRoadStation,
   parseNcstValues,
   mergeObservationResult,
-  parseWrnNowSnapshot,
+  readWrnNowSnapshot,
   parseWarningNotices,
   sortWarnings,
   extractCapLinksFromRss,
@@ -1452,7 +1452,8 @@ async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
   const start = performance.now();
   const timing = { channel, timeoutMs, status: null, headersMs: null, bodyMs: null, phase: 'headers' };
   try {
-    const response = await fetchWithTimeout(url.toString(), {}, timeoutMs);
+    const signal = AbortSignal.timeout(timeoutMs);
+    const response = await fetch(url.toString(), { signal });
     timing.headersMs = Math.round(performance.now() - start);
     timing.status = response.status;
     timing.phase = 'http';
@@ -1461,7 +1462,7 @@ async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
     const bytes = await response.arrayBuffer();
     timing.bodyMs = Math.max(0, Math.round(performance.now() - start) - timing.headersMs);
     timing.phase = 'parse';
-    const rows = parse(new TextDecoder('euc-kr').decode(bytes));
+    const rows = await parse(new TextDecoder('euc-kr').decode(bytes), signal, timing);
     timing.phase = 'complete';
     Object.defineProperty(rows, 'warningTiming', { value: timing });
     return rows;
@@ -1484,8 +1485,9 @@ async function fetchWarningCollectionSnapshot(env, historicalSlot, timeoutMs) {
   u.searchParams.set('disp', '0');
   u.searchParams.set('help', '2');
   u.searchParams.set('authKey', deEncodedKey(key));
-  const parsed = await readWarningRows(u, tm ? 'warnings-backfill' : 'warnings-current', text => {
-    const rows = parseWrnNowSnapshot(text, historicalSlot);
+  const parsed = await readWarningRows(u, tm ? 'warnings-backfill' : 'warnings-current', async (text, signal, timing) => {
+    const rows = await readWrnNowSnapshot(text, historicalSlot, u, signal,
+      response => upstreamAlertError(response, timing.channel + '-confirm'), timing);
     if (tm && rows.some(row => row.tmFc > tm)) throw new Error('대상 회차 이후의 특보 발표 수신');
     return rows;
   }, timeoutMs);
