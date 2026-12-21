@@ -16,13 +16,14 @@ export function sharedIceAlertItems(zones, report, delayed = false) {
     if (zone?.referenceOnly && !delayed && !zone.held) {
       return { ...item, iceLevel: null, referenceLevel: zone.level };
     }
-    if (!zone || delayed || zone.held || (zone.level >= 2 ? !zone.notifiable : zone.complete === false)) {
+    if (!zone || delayed || zone.held || (zone.level >= 2 ? !zone.notifiable && !zone.recoveryBaseline : zone.complete === false)) {
       return { ...item, iceLevel: null, heldLevel: zone?.level >= 2 ? zone.level : null };
     }
     return {
       ...item,
       referenceTime: Number.isFinite(zone.slot) ? new Date(zone.slot).toISOString() : '',
       escalatedAt: Number.isFinite(zone.since) ? new Date(zone.since).toISOString() : '',
+      recoveryBaseline: zone.recoveryBaseline === true,
       episodeId: zone.episodeId,
       eventId: zone.eventId,
       episodeFromLevel: zone.fromLevel

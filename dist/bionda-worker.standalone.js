@@ -5012,9 +5012,10 @@ function roadPushObservation(zone, section, now) {
   if (!Number.isInteger(zone?.level) || zone.level < 0 || zone.level > 3 ||
       !Object.hasOwn(sourceWindow, zone.source) || !Number.isFinite(zone.slot) ||
       !Number.isFinite(zone.receivedAt) || zone.slot > now || zone.receivedAt > now ||
-      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false) || now - zone.slot >= sourceWindow[zone.source] ||
+      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false && !zone.recoveryBaseline) || now - zone.slot >= sourceWindow[zone.source] ||
       (zone.level < 2 && !zone.complete)) return null;
   return {
+    ...(zone.recoveryBaseline ? { recoveryBaseline: true } : {}),
     section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,
     expiresAt: Math.min(zone.slot + sourceWindow[zone.source], zone.receivedAt + 10 * pushMinute),
     snapshotId: zone.snapshotId, complete: zone.complete, routeId: zone.routeId ?? '012', directionScope: 'both',
@@ -5037,7 +5038,7 @@ function roadPushTransition(previous, observation, now) {
   const raised = to >= 2 && to > from;
   const reduced = from === 3 && to === 2 && observation.complete;
   const cleared = from >= 2 && to < 2 && observation.complete;
-  const event = trusted && (raised || reduced || cleared) && observation.expiresAt > now;
+  const event = trusted && !observation.recoveryBaseline && (raised || reduced || cleared) && observation.expiresAt > now;
   const episodeId = trusted && previous.episodeId && (from >= 2 || to < 2) ? previous.episodeId
     : to >= 2 ? `${ROAD_PUSH_POLICY}-${observation.section}-${observation.slot}` : null;
   const detail = event ? {
@@ -5106,7 +5107,8 @@ function branchTransition(previous, snapshot) {
   }
   const highest = Math.max(0, ...Object.values(grades).map(row => row.level));
   const peak = highest >= 2 ? Math.max(previous?.peak ?? 0, highest) : highest;
-  const raised = snapshot.peak >= 2 && snapshot.peak === peak && peak > (previous?.peak ?? 0);
+  const raised = snapshot.peak >= 2 && snapshot.peak === peak && peak > (previous?.peak ?? 0)
+    && snapshot.rows.some(row => row.level === peak && !row.recoveryBaseline);
   return { grades, peak, raised };
 }
 
@@ -5348,6 +5350,9 @@ class RoadPushStore {
       const rows = legacy.map(row => JSON.parse(row.data)).filter(row => !row.uncertain && row.expiresAt > now);
       if (rows.length) previous = { ...branchTransition(null, { rows, peak: Math.max(...rows.map(row => row.level)) }), since: now };
     }
+    // Drop the old branch peak only when all sections have fresh post-gap evidence.
+    if (previous && !snapshot.missing.length && snapshot.rows.every(row => row.recoveryBaseline &&
+        row.slot - (previous.grades[row.section]?.slot ?? 0) > PUSH_FAILURE_GAP)) previous = null;
     const { grades, peak, raised } = branchTransition(previous, snapshot);
     const since = peak === previous?.peak ? previous.since : now;
     const eventId = raised ? 'branch-' + snapshot.slot + '-' + peak : peak >= 2 ? previous?.eventId ?? null : null;
@@ -5409,7 +5414,7 @@ class RoadPushStore {
     for (const row of this.sql.exec('SELECT section, data FROM road_push_baseline')) {
       const zone = zones[row.section];
       const state = JSON.parse(row.data);
-      if (zone?.level >= 2 && zone.level === state.level && zone.source === state.source && state.lastEventId) {
+      if (zone?.level >= 2 && !zone.recoveryBaseline && zone.level === state.level && zone.source === state.source && state.lastEventId) {
         zone.eventId = state.lastEventId;
       }
     }
@@ -5835,7 +5840,9 @@ function reconcile(source, snapshot, head, slot, checkedAt) {
     const changed = !previous || row.level !== previous.level
       || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));
     if (changed) {
-      const kind = firstSnapshot ? 'baseline' : !previous ? 'first_seen'
+      const discontinuity = source !== 'warnings' && previous &&
+        (slot - previous.slot > PUSH_FAILURE_GAP || checkedAt - previous.checkedAt > PUSH_FAILURE_GAP);
+      const kind = firstSnapshot || discontinuity ? 'baseline' : !previous ? 'first_seen'
         : source !== 'warnings' && row.level > previous.level ? 'escalated'
           : source !== 'warnings' && row.level < previous.level ? 'reduced' : 'changed';
       events.push({ key, kind, previous: previous ?? null, value: row });
@@ -5862,14 +5869,23 @@ function zoneRows(head, zone) {
   return Object.values(head.active).filter(row => row.zone === zone);
 }
 
-function updateIceEpisodes(head, previousActive, slot) {
+function updateIceEpisodes(head, previousActive, slot, checkedAt) {
   const episodes = { ...head.episodes };
   for (const [zone] of ZONES) {
     const rows = zoneRows(head, zone);
     if (!rows.length) continue;
     const level = Math.max(...rows.map(row => row.level));
-    if (episodes[zone]?.level === level) continue;
     const previous = Object.values(previousActive).filter(row => row.zone === zone);
+    // A gap breaks continuity even when the two observed grades are equal.
+    // Never re-date a held high grade using only a newer, lower direction.
+    if (!rows.some(row => row.slot === slot && row.level === level)) continue;
+    const interrupted = previous.length && previous.every(row =>
+      slot - row.slot > PUSH_FAILURE_GAP || checkedAt - row.checkedAt > PUSH_FAILURE_GAP);
+    if (interrupted) {
+      episodes[zone] = { level, since: slot, fromLevel: null, recoveryBaseline: true };
+      continue;
+    }
+    if (episodes[zone]?.level === level) continue;
     const fromLevel = previous.length ? Math.max(...previous.map(row => row.level)) : null;
     episodes[zone] = { level, fromLevel, since: slot };
   }
@@ -5931,6 +5947,7 @@ function alertDashboard(heads, now) {
     const latest = Math.max(...controlling.map(row => row.slot));
     const episode = heads[source].episodes?.[zone];
     const since = episode?.level === level ? episode.since : null;
+    const recoveryBaseline = Boolean(since != null && episode.recoveryBaseline);
     const held = !controlling.some(row => row.current) || summaries[source].stale || summaries[source].awaitingPublication
       || (source === 'vir' && heads.vir.lastReceivedWasLate === true);
     return {
@@ -5943,7 +5960,8 @@ function alertDashboard(heads, now) {
       fromLevel: episode?.level === level ? episode.fromLevel : null,
       episodeId: since == null ? null : `${source}:${zone}:${level}:${since}`,
       held,
-      notifiable: level >= 2 && !held
+      ...(recoveryBaseline ? { recoveryBaseline, eventId: episode.eventId ?? null } : {}),
+      notifiable: level >= 2 && !held && !recoveryBaseline
     };
   };
   const zones = Object.fromEntries(ZONES.map(([zone]) => {
@@ -6033,12 +6051,26 @@ class AlertCollection {
     if (kind === 'no_longer_listed' || kind === 'reduced') this.endedHistoryCache = null;
   }
 
-  recordFsmTransition(slot, recordedAt) {
+  recordFsmTransition(slot, recordedAt, head) {
     const previousSlot = slot - SCHEDULE.fsm.interval * MINUTE;
     const pair = [...this.sql.exec(`SELECT data FROM alert_slots WHERE source = 'fsm' AND status = 'complete'
       AND slot IN (?, ?) ORDER BY slot`, previousSlot, slot)];
     if (pair.length !== 2) return;
     const [before, after] = pair.map(row => JSON.parse(row.data).rows);
+    // Only two complete, adjacent official snapshots can establish a transition.
+    // The history ID is not a push receipt. Never enqueue a replay here.
+    for (const [zone, episode] of Object.entries(head?.episodes ?? {})) {
+      if (!episode.recoveryBaseline || episode.since !== slot || episode.eventId) continue;
+      const peak = rows => Math.max(rows[zone + ':E'].level, rows[zone + ':S'].level);
+      const from = peak(before);
+      const level = peak(after);
+      if (level !== episode.level || from === level || level < 2) continue;
+      episode.fromLevel = from;
+      episode.eventId = `history-fsm-${zone}-${from}-${level}-${slot}`;
+      this.history('fsm', slot, recordedAt, 'recovered_episode', {
+        zone, previousSlot, fromLevel: from, level, episodeId: `fsm:${zone}:${level}:${slot}`, eventId: episode.eventId, notifiable: false
+      });
+    }
     const changes = Object.entries(after).filter(([key, row]) =>
       row.complete && before[key]?.complete && before[key].level !== row.level);
     if (!changes.length) return;
@@ -6208,16 +6240,20 @@ class AlertCollection {
       const head = this.head('fsm');
       if (head.retryAt > now || head.nextFsmRecovery > now) return null;
       const minute = Math.floor(now / MINUTE);
+      // Spend the existing recovery allowance on the exact predecessor first.
+      const adjacent = Object.values(head.episodes || {}).some(e => e.recoveryBaseline && e.since === head.lastReceivedSlot)
+        ? head.lastReceivedSlot - SCHEDULE.fsm.interval * MINUTE : -1;
       const rows = [...this.sql.exec(`SELECT slot, attempt_minute FROM alert_slots
-        WHERE source = 'fsm' AND status <> 'complete' AND slot > ? AND slot <= ?
+        WHERE source = 'fsm' AND status <> 'complete' AND slot > ? AND (slot <= ? OR slot = ?)
         AND COALESCE(lease_until,0) <= ? ORDER BY slot`,
-        now - FSM_RECOVERY_WINDOW, now - FSM_RECOVERY_OFFSETS[0] * MINUTE, now)];
+        now - FSM_RECOVERY_WINDOW, now - FSM_RECOVERY_OFFSETS[0] * MINUTE, adjacent, now)];
       // A missed opportunity is superseded by the latest eligible offset, never replayed in a burst.
       const eligible = rows.filter(row => {
         const due = FSM_RECOVERY_OFFSETS.findLast(offset => row.slot + offset * MINUTE <= now);
-        return (row.attempt_minute ?? -1) < row.slot / MINUTE + due;
+        return due != null && (row.attempt_minute ?? -1) < row.slot / MINUTE + due;
       });
-      const row = head.recoverFsmOldest ? eligible[0] : eligible.at(-1);
+      const row = rows.find(r => r.slot === adjacent && r.attempt_minute == null)
+        ?? (head.recoverFsmOldest ? eligible[0] : eligible.at(-1));
       if (!row) return null;
       const token = crypto.randomUUID();
       this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
@@ -6333,7 +6369,7 @@ class AlertCollection {
         const result = reconcile(source, snapshot, head, slot, checkedAt);
         const previousActive = head.active;
         head.active = result.active;
-        if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot);
+        if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot, checkedAt);
         head.lastReceivedAt = checkedAt;
         head.lastReceivedSlot = slot;
         if (source === 'vir') head.lastReceivedWasLate = late;
@@ -6350,8 +6386,8 @@ class AlertCollection {
         this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
       }
       if (source === 'fsm' && snapshot?.complete) {
-        this.recordFsmTransition(slot, checkedAt);
-        if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt);
+        this.recordFsmTransition(slot, checkedAt, head);
+        if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt, head);
       }
       this.saveHead(source, head);
       if (snapshot && currentAttempt && (source === 'fsm' || source === 'frg') &&

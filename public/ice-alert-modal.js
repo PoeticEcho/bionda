@@ -375,7 +375,7 @@ export function evaluateBranchIceEscalations({
     const older = reference && previousState?.reference && reference < previousState.reference;
     const currLv = normalizeIceGrade(item.iceLevel == null ? null : older ? previousState.level : item.iceLevel);
     const announcedAt = item.escalatedAt ? formatAlertRefTime(item.escalatedAt, nowMs) : '';
-    const newEpisode = !older && item.episodeId && previousState
+    const newEpisode = !older && !item.recoveryBaseline && item.episodeId && previousState
       && item.episodeId !== previousState.episodeId && Number.isFinite(item.episodeFromLevel)
       && item.episodeFromLevel < currLv
       && announcedAt > (previousState.episodeId ? previousState.escalatedAt : previousState.reference || '');
@@ -445,7 +445,9 @@ export function evaluateBranchIceEscalations({
     activeAlertIds.push(id);
 
     const saved = nextStateMap[id];
-    if (newEpisode || !saved || !Number.isFinite(saved.level) || currLv > saved.level) {
+    if (item.recoveryBaseline && !older) {
+      nextStateMap[id] = { level: currLv, fromLevel: null, escalatedAt: announcedAt || reference, updatedAtMs: nowMs };
+    } else if (newEpisode || !saved || !Number.isFinite(saved.level) || currLv > saved.level) {
       const inferredFrom = newEpisode ? item.episodeFromLevel : prevLv !== null && prevLv < currLv
         ? prevLv
         : (saved && Number.isFinite(saved.level) && saved.level < currLv ? saved.level : prevLv);
@@ -488,7 +490,7 @@ export function evaluateBranchIceEscalations({
     const dismissedSame = isItemDismissedSameState(nextDismissMap, id, ackStnIds, currLv, activeMeta.escalatedAt);
     // 다른 탭/페이지에서 이미 확인(Ack)되었거나 동일 격상 상태가 자동 닫힘 처리된 경우 jumpedUp에서도 중복 팝업 차단
     // A live baseline is per zone. Restored state and a first reading cannot create a new alert.
-    const isTriggered = initialized && prevLv !== null && !older && unackedActive && !dismissedSame
+    const isTriggered = initialized && !item.recoveryBaseline && prevLv !== null && !older && unackedActive && !dismissedSame
       && Boolean(newEpisode || jumpedUp || newEscalation);
     if (isTriggered) escalatedIds.push(id);
 

@@ -1236,3 +1236,98 @@ test('기간 지정 이력 첫 페이지는 슬롯 인덱스를 쓰고 늦게 �
   assert.equal(last.hasMore, false);
   assert.equal(last.cursor, 7);
 });
+
+test('장시간 장애 뒤 09:20 재격상은 인접 실측으로만 보정하고 과거 푸시나 팝업을 재생하지 않는다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { RoadPushStore } = await import('../cloudflare/road-push-store.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const { evaluateBranchIceEscalations } = await import('../public/ice-alert-modal.js');
+  const { enrichZonesWithBionda } = await import('../public/rwis-data.js');
+  const { sharedIceAlertItems } = await import('../public/shared-alerts.js');
+  const minute = 60000;
+  const slot = Date.parse('2026-12-21T09:20:00+09:00');
+  const old = slot - 245 * minute;
+  const prior = slot - 5 * minute;
+  let now = old + 9 * minute;
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const ctx = sqliteContext();
+  const collector = new AlertCollection(ctx, {
+    fsm(at, late) {
+      calls.push([at, late]);
+      const level = suffix => {
+        if (suffix === '210' || suffix === '220') return at === prior ? 0 : 3;
+        if (suffix === '230') return at === prior ? 2 : 3;
+        if (suffix === '200') return 3;
+        if (suffix === '190') return at < slot ? 0 : at === slot ? 2 : 3;
+        return 0;
+      };
+      return Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir =>
+        ({ suffix, dir, fsm: { level: level(suffix), knownLinks: 1, totalLinks: 1 } })));
+    }
+  });
+  collector.roadPush = new RoadPushStore(ctx.storage, {
+    ROAD_WEB_PUSH: 'live', ALERT_COLLECTION_READS: '1', ROAD_WEB_PUSH_ORIGIN: 'https://test.invalid'
+  }, () => collector.dashboardHeads(now).zones, () => assert.fail('no transport'));
+  const evaluate = (report, previous = {}) => evaluateBranchIceEscalations({
+    nowMs: now, initialized: !!previous.nextLevels, prevLevels: previous.nextLevels, prevEscalations: previous.nextEscalations,
+    stateMap: previous.nextStateMap,
+    items: sharedIceAlertItems(enrichZonesWithBionda({ collectedZones: report.zones }).zones, report)
+  });
+  await collector.collect('fsm', now);
+  const initial = (await collector.dashboardSnapshot(now)).body;
+  const before = evaluate(initial);
+  now = slot + 13 * minute + 34000;
+  await collector.collect('fsm', now);
+  assert.deepEqual(calls, [[old, false], [slot, false], [prior, true]]);
+  const report = (await collector.dashboardSnapshot(now)).body;
+  for (const section of ['210', '220', '230']) {
+    const z = report.zones[section];
+    assert.equal(z.level, 3);
+    assert.equal(z.since, slot);
+    assert.notEqual(z.episodeId, initial.zones[section].episodeId);
+    assert.equal(z.fromLevel, section === '230' ? 2 : 0);
+    assert.equal(z.eventId, 'history-fsm-' + section + '-' + z.fromLevel + '-3-' + slot);
+    assert.equal(z.notifiable, false);
+    assert.equal(z.held, false);
+  }
+  assert.equal(report.zones['200'].eventId, null, '동일 위험의 격상을 추정하지 않는다');
+  assert.equal(report.zones['200'].fromLevel, null);
+  const resumed = evaluate(report, before);
+  assert.equal(resumed.shouldPopup, false);
+  assert.equal(resumed.nextLevels['zone:190'], 2);
+  assert.equal(resumed.nextLevels['zone:210'], 3);
+  assert.equal([...collector.sql.exec('SELECT * FROM road_push_events')].length, 0);
+  now = slot + 15 * minute;
+  await collector.collect('fsm', now);
+  const next = (await collector.dashboardSnapshot(now)).body;
+  assert.equal(next.zones['210'].eventId, report.zones['210'].eventId);
+  assert.equal(next.zones['190'].notifiable, true);
+  const push = [...collector.sql.exec("SELECT id FROM road_push_events WHERE section = '190'")];
+  assert.deepEqual(push.map(r => r.id), [next.zones['190'].eventId]);
+  assert.deepEqual(evaluate(next, resumed).triggeredItems.map(row => row.id), ['zone:190']);
+});
+
+test('복구 직전 FSM 결측 시 이전 위험의 eventId와 시작시각을 재사용하지 않는다', { skip: !DatabaseSync }, async t => {
+  const { AlertCollection } = await import('../cloudflare/weather-alert-collection.js');
+  const { ZONE_INTEGRATION_MAP } = await import('../public/rwis-scope.js');
+  const start = Date.parse('2026-12-21T05:15:00+09:00');
+  let now = start + 10 * 60000;
+  t.mock.method(Date, 'now', () => now);
+  const c = new AlertCollection(sqliteContext(), { fsm(at, late) {
+    if (late) throw new Error('missing');
+    return Object.keys(ZONE_INTEGRATION_MAP).flatMap(suffix => ['E', 'S'].map(dir => ({
+      suffix, dir, fsm: { level: 3, knownLinks: 1, totalLinks: 1 }
+    })));
+  }});
+  await c.collect('fsm', now);
+  now += 245 * 60000;
+  await c.collect('fsm', now);
+  const z = (await c.dashboardSnapshot(now)).body.zones['210'];
+  assert.equal(z.since, start + 245 * 60000);
+  assert.equal(z.level, 3);
+  assert.equal(z.notifiable, false);
+  assert.equal(z.eventId, null);
+  assert.equal(z.fromLevel, null);
+  assert.equal(z.recoveryBaseline, true);
+});

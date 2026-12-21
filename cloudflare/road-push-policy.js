@@ -12,9 +12,10 @@ export function roadPushObservation(zone, section, now) {
   if (!Number.isInteger(zone?.level) || zone.level < 0 || zone.level > 3 ||
       !Object.hasOwn(sourceWindow, zone.source) || !Number.isFinite(zone.slot) ||
       !Number.isFinite(zone.receivedAt) || zone.slot > now || zone.receivedAt > now ||
-      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false) || now - zone.slot >= sourceWindow[zone.source] ||
+      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false && !zone.recoveryBaseline) || now - zone.slot >= sourceWindow[zone.source] ||
       (zone.level < 2 && !zone.complete)) return null;
   return {
+    ...(zone.recoveryBaseline ? { recoveryBaseline: true } : {}),
     section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,
     expiresAt: Math.min(zone.slot + sourceWindow[zone.source], zone.receivedAt + 10 * pushMinute),
     snapshotId: zone.snapshotId, complete: zone.complete, routeId: zone.routeId ?? '012', directionScope: 'both',
@@ -37,7 +38,7 @@ export function roadPushTransition(previous, observation, now) {
   const raised = to >= 2 && to > from;
   const reduced = from === 3 && to === 2 && observation.complete;
   const cleared = from >= 2 && to < 2 && observation.complete;
-  const event = trusted && (raised || reduced || cleared) && observation.expiresAt > now;
+  const event = trusted && !observation.recoveryBaseline && (raised || reduced || cleared) && observation.expiresAt > now;
   const episodeId = trusted && previous.episodeId && (from >= 2 || to < 2) ? previous.episodeId
     : to >= 2 ? `${ROAD_PUSH_POLICY}-${observation.section}-${observation.slot}` : null;
   const detail = event ? {
