@@ -1379,3 +1379,72 @@ test('대시보드는 수집기 3분 경과와 재개 시 기존 ETag를 무효�
   assert.equal(resumed.body.schedulerOverdue, false);
   assert.notEqual(resumed.etag, stopped.etag);
 });
+
+const headingOnly = '#START7777\n# 10. ED_TM\n# REG_UP  REG_UP_KO------  REG_ID    REG_KO------  TM_FC   TM_EF   WRN   LVL   CMD   ED_TM\n';
+
+test('특보 열 제목만 오면 현재와 과거 각각 같은 tm의 JSON 빈 배열로만 0건을 확인한다', { skip: !DatabaseSync }, async t => {
+  const { WeatherAlertCollection } = await import('../cloudflare/worker.js');
+  const c = new WeatherAlertCollection(sqliteContext(), { KMA_SERVICE_KEY: 'test' });
+  const slot = Date.UTC(2026, 11, 21, 13);
+  const calls = [];
+  let primary = headingOnly;
+  let confirm = () => new Response('[]');
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const params = new URL(url).searchParams;
+    calls.push({ params, signal: options.signal });
+    return params.get('disp') === '1' ? confirm() : new Response(primary);
+  });
+  for (const late of [false, true]) {
+    const rows = await c.sources.warnings(slot, late, 1);
+    assert.equal(rows.length, 0);
+    assert.equal(rows.warningTiming.phase, 'complete');
+    assert.equal(rows.warningTiming.confirmStatus, 200);
+    const [first, second] = calls.splice(0);
+    assert.equal(first.params.get('tm'), late ? '202612212200' : '');
+    assert.equal(first.params.get('fe'), 'f');
+    assert.equal(first.params.get('disp'), '0');
+    first.params.set('disp', '1');
+    assert.equal(first.params.toString(), second.params.toString());
+    assert.ok(first.signal && first.signal === second.signal);
+  }
+  for (const body of ['[{}]', '{}', 'null', '[', '', '<html>error</html>']) {
+    confirm = () => new Response(body);
+    await assert.rejects(c.sources.warnings(slot, false, 1), e =>
+      e.code === 'WRN_EMPTY_UNCONFIRMED' && e.warningTiming.phase === 'confirm-empty');
+  }
+  confirm = () => new Response('[]', {status: 429, headers: {'Retry-After': '60'}});
+  await assert.rejects(c.sources.warnings(slot, false, 1), e =>
+    e.retryAt > Date.now() && e.warningTiming.confirmStatus === 429);
+  confirm = () => { throw new DOMException('timeout', 'TimeoutError'); };
+  await assert.rejects(c.sources.warnings(slot, false, 1), e => e.warningTiming.timeout === true);
+  confirm = () => new Response('[]');
+  for (primary of [emptyWarnings, headingOnly + 'L1080000,half', headingOnly.trim().slice(0, -2), 'error']) {
+    calls.length = 0;
+    if (primary === emptyWarnings) assert.equal((await c.sources.warnings(slot, false, 1)).length, 0);
+    else await assert.rejects(c.sources.warnings(slot, false, 1), /완결성/);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('특보 재확인 불일치 시 기존 경보를 보존하고 연속 두 회차 0건 확인 뒤 해제한다', { skip: !DatabaseSync }, async t => {
+  const { WeatherAlertCollection } = await import('../cloudflare/worker.js');
+  const c = new WeatherAlertCollection(sqliteContext(), { KMA_SERVICE_KEY: 'test' });
+  const start = Date.UTC(2026, 11, 21, 13);
+  let now = start + 34000;
+  t.mock.method(Date, 'now', () => now);
+  const key = 'L1083400|호우';
+  c.saveHead('warnings', { active: { [key]: parseWrnNowSnapshot(header + warningRow)[0] },
+    lastReceivedAt: now - 120000, lastReceivedSlot: start - 120000, firstExpectedSlot: start });
+  t.mock.method(globalThis, 'fetch', async url => new Response(
+    new URL(url).searchParams.get('disp') === '0' ? headingOnly : now < start + 120000 ? '[{}]' : '[]'
+  ));
+  await c.collect('warnings', now);
+  assert.equal(c.head('warnings').status, 'failed');
+  assert.equal(c.head('warnings').active[key].missingSlot, undefined);
+  now += 120000;
+  await c.collect('warnings', now);
+  assert.equal(c.head('warnings').active[key].missingSlot, start + 120000);
+  now += 120000;
+  await c.collect('warnings', now);
+  assert.deepEqual(c.head('warnings').active, {});
+});
