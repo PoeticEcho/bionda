@@ -2,7 +2,7 @@ import { bindTestHint, selectedDuration, setDurationPicker, mountPermissionGuide
 import {
   acceptRiskSnapshot, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
 } from './rwis-map-risk.js?v=notification-sections';
-import { placeRoadLabel, roadLabelCollisions } from './rwis-map-labels.js?v=station-status';
+import { placeRoadLabel, roadLabelCollisions, showStationLayer } from './rwis-map-labels.js?v=branch-zoom';
 import {
   browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, deliverRwisTestAlert, fetchRwisAlertObservations,
   notifyRwisWatch, readRwisAlertSettings, requestRwisAlertPermission, saveRwisAlertSettings, watchRwisAlertSettings,
@@ -115,6 +115,8 @@ let branches = [];
 let detail = null;
 let junctionLabels = [];
 let stationLabels = [];
+let stationsVisible = false;
+let stationPopup = null;
 let stationData = null;
 let stationRequest;
 let stationReceived = 0;
@@ -144,12 +146,27 @@ async function load(filename) {
   return response.json();
 }
 
-function fit(bounds) {
-  if (bounds.isValid()) map.fitBounds(bounds, {
-    paddingTopLeft: [30, Math.min(110, map.getSize().y / 4)],
-    paddingBottomRight: [30, Math.min(145, map.getSize().y / 3)],
+function fitOptions() {
+  const height = map.getSize().y;
+  return {
+    paddingTopLeft: [30, Math.min(110, height / 4)],
+    paddingBottomRight: [30, Math.min(145, height / 3)],
     maxZoom: 14,
-  });
+  };
+}
+
+function fit(bounds) {
+  if (bounds.isValid()) map.fitBounds(bounds, fitOptions());
+}
+
+function stationLayerVisible() {
+  if (!scope || !weatherEnabled()) return false;
+  const bounds = lines.getBounds();
+  if (!bounds.isValid()) return false;
+  const { paddingTopLeft, paddingBottomRight, maxZoom } = fitOptions();
+  const padding = L.point(paddingTopLeft).add(paddingBottomRight);
+  const scopeZoom = Math.min(maxZoom, map.getBoundsZoom(bounds, false, padding));
+  return showStationLayer(map.getZoom(), scopeZoom, Boolean(visibleBranch), map.getSize());
 }
 
 function visibleRoadSegments(viewport) {
@@ -188,8 +205,9 @@ function detailMarker(coords, options, content) {
   marker.on('click keypress', event => {
     if (event.type === 'keypress' && event.originalEvent.key !== 'Enter') return;
     // Keep the popup anchored after the labels are repositioned by Leaflet's auto-pan.
-    L.popup({ autoPanPaddingTopLeft: [12, 70], autoPanPaddingBottomRight: [12, 28] })
+    const popup = L.popup({ autoPanPaddingTopLeft: [12, 70], autoPanPaddingBottomRight: [12, 28] })
       .setLatLng(marker.getLatLng()).setContent(content).openOn(map);
+    if (stationMarkers.hasLayer(marker)) stationPopup = popup;
   });
   return marker;
 }
@@ -214,6 +232,7 @@ function drawJunctions() {
 }
 
 function drawMarks() {
+  if (stationLayerVisible() !== stationsVisible) setStationLabels();
   marks.clearLayers();
   junctionLeaders.clearLayers();
   if (!detail && !stationLabels.length) {
@@ -723,8 +742,12 @@ coldOverflowLink.addEventListener('click', () => {
 function setStationLabels() {
   stationMarkers.clearLayers();
   stationLabels = [];
-  if (!scope || !weatherEnabled()) {
-    observationsStatus.textContent = '';
+  stationsVisible = stationLayerVisible();
+  if (!stationsVisible) {
+    stationPopup?.remove();
+    stationPopup = null;
+    showColdOverflow([]);
+    observationsStatus.textContent = weatherEnabled() ? '지사 범위로 확대하면 관측소가 표시됩니다.' : '';
     return;
   }
   const roads = scope.id === 'all' ? null : readSections(network, scope.branchIds, null);

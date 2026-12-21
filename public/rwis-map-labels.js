@@ -1,3 +1,13 @@
+// A long branch may fit below zoom 10 on a phone. Never show stations
+// in a whole-country or headquarters overview, even on a large display.
+export function showStationLayer(zoom, scopeZoom, isBranch, viewport) {
+  // At Korean latitudes, 960 CSS pixels at zoom 10 span about 120 km.
+  const longSide = Math.max(viewport.x, viewport.y);
+  const detailZoom = 10 + Math.ceil(Math.log2(Math.max(1, longSide / 960)));
+  const threshold = isBranch ? Math.min(detailZoom, scopeZoom) : Math.max(detailZoom, scopeZoom + 1);
+  return zoom >= threshold;
+}
+
 const roadClearance = 7;
 const labelGap = 6;
 

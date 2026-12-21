@@ -165,7 +165,7 @@ test('Fix 2 (ICON 앙상블 6h 기온 정합성): Open-Meteo 광역 기온(7.6~7
   }
 });
 
-test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 성공 스냅샷을 즉시 반환하고 백그라운드에서 최신화한다', async () => {
+test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 늦은 갱신은 직전 발표로 보호하고 빠른 갱신은 첫 응답에 반영한다', { timeout: 6000 }, async () => {
   const { onRequest } = await import(pathToFileURL(path.join(__dirname, '..', 'functions', 'api', '[[path]].js')).href);
   const { __resetPagesHourlyState } = await import(pathToFileURL(path.join(__dirname, '..', 'lib', 'hourly-roster.mjs')).href);
   const { alignClientHourlyPayload } = await import(pathToFileURL(path.join(__dirname, '..', 'public', 'hourly.js')).href);
@@ -255,8 +255,15 @@ test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 �
     dropFresh = true;
     simulatedNow = Date.parse(firstEdition) + 3 * 3600000 + 12 * 60000;
     currentShortBase = editionAt(simulatedNow);
-    const res3 = await onRequest(makeCtx('https://bionda.pages.dev/api/short-term-12?roster=13'));
-    assert.equal(res3.headers.get('x-bionda-cache'), 'HIT-LAST-GOOD-SWR', 'Fresh 만료 시에도 대기 없이 공유 Last-Good 스냅샷 즉시 반환');
+    const slowCtx = makeCtx('https://bionda.pages.dev/api/short-term-12?roster=15');
+    const fetchUpdated = slowCtx.env.API_WORKER.fetch;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    slowCtx.env.API_WORKER.fetch = () => gate.then(fetchUpdated);
+    const res3 = await onRequest(slowCtx);
+    release();
+    assert.equal(res3.headers.get('cache-control'), 'no-store');
+    assert.equal(res3.headers.get('x-bionda-cache'), 'HIT-LAST-GOOD-SWR', '응답 기한 초과 시 직전 발표 반환');
     const body3 = await res3.json();
     assert.equal(body3.sources.servedFromLastGood, true);
     assert.equal(body3.sources.shortBase, firstEdition);
@@ -270,6 +277,32 @@ test('Fix 3 (/hourly 공유 Last-Good 스냅샷 SWR): 콜드 만료 시 직전 �
     const body4 = await res4.json();
     assert.equal(body4.sources.shortBase, currentShortBase);
     assert.equal(body4.sources.servedFromLastGood, false);
+
+    // 같은 단기 발표 안에서도 초단기 회차가 바뀌면 첫 요청부터 새 값을 사용한다.
+    dropFresh = true;
+    simulatedNow += 20 * 60000;
+    const fast = await onRequest(makeCtx('https://bionda.pages.dev/api/short-term-12?roster=15'));
+    assert.equal(fast.headers.get('x-bionda-cache'), 'REVALIDATED');
+    const latest = await fast.json();
+    assert.equal(latest.sources.freshness.servedFromLastGood, false);
+    assert.ok(Date.parse(latest.sources.ultraBase) > Date.parse(body4.sources.ultraBase));
+    await Promise.all(waitUntilPromises.splice(0));
+
+    // 빠르더라도 역행·부분·오류 응답은 직전 정상본을 덮어쓸 수 없다.
+    for (const invalid of [
+      () => Response.json(body4),
+      () => Response.json({ ...latest, regions: latest.regions.slice(1) }),
+      () => Response.json({ ...latest, sources: { ...latest.sources, mixedGeneration: true } }),
+      () => Response.json({ ok: false }, { status: 502 })
+    ]) {
+      simulatedNow += 30000;
+      const bad = makeCtx('https://bionda.pages.dev/api/short-term-12?roster=15');
+      bad.env.API_WORKER.fetch = async () => invalid();
+      const kept = await (await onRequest(bad)).json();
+      assert.equal(kept.sources.servedFromLastGood, true);
+      assert.equal(kept.sources.ultraBase, latest.sources.ultraBase);
+      await Promise.all(waitUntilPromises.splice(0));
+    }
 
     // Step D: 야간 아카이브 봇(Bionda-Night-Weather)은 Fresh 만료 시 Last-Good 대신 실시간 원천을 직접 대기
     dropFresh = true;

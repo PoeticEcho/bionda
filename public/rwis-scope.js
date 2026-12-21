@@ -152,7 +152,8 @@ export function summarizeRwisHealth(raw, nowMs = Date.now()) {
 }
 
 export function summarizeAlertCollector(report, nowMs = Date.now()) {
-  if (!report?.ok) return { status: 'degraded', error: '예약 수집 상태 확인 불가' };
+  if (!report?.ok) return { status: 'critical', currentStatus: 'critical', backlogStatus: 'unknown',
+    reasonCodes: ['COLLECTOR_UNAVAILABLE'], error: '예약 수집 상태 확인 불가', impact: '상시 수집·알림 확인 불가' };
   const overdue = reference => !Number.isFinite(reference) || nowMs - reference > 180000;
   const sources = Object.fromEntries(Object.entries(report.sources || {}).map(([name, head]) => [
     name, { status: head.status, stale: Boolean(head.stale), expectedSlot: head.expectedSlot,

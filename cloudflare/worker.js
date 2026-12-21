@@ -949,6 +949,33 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
     : jsonResponse(request, env, 200, data, noStore);
 }
 
+// Isolate-local throttle plus an edge result shared only during coordinator outages.
+// Never share a pending fetch promise across Worker requests.
+async function emergencyAwsSnapshot(env, ctx) {
+  const path = '/__worker_aws/emergency/r15';
+  const hit = await readEdgeCachedJson(path);
+  const cached = getCached(path) || hit;
+  if (cached?.retryAt > Date.now()) return freshAwsSnapshot(cached.data);
+  const retryAt = Date.now() + 120000;
+  setCached(path, { retryAt }, 120000);
+  let data = null;
+  let until = retryAt;
+  try {
+    const latest = freshAwsSnapshot(await fetchAwsRegions(getServiceKey(env), {
+      getCached, setCached, force: true
+    }));
+    if (latest?.regions.some(row => Number.isFinite(row.obsTemp))) data = latest;
+  } catch (error) {
+    if (Number.isFinite(error.retryAt)) until = Math.max(until, error.retryAt);
+  }
+  const entry = { data, retryAt: until };
+  const ttl = Math.max(1, until - Date.now());
+  setCached(path, entry, ttl);
+  putEdgeCache(ctx, new Request('https://bionda-edge-cache.internal' + path),
+    Response.json(entry, { headers: { 'Cache-Control': 'public, s-maxage=' + Math.ceil(ttl / 1000) } }));
+  return freshAwsSnapshot(data);
+}
+
 async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitForRefresh) {
   let status = 503;
   let payload = { ok: false, code: 'AWS_REFRESH_UNAVAILABLE', error: 'AWS 공통 갱신 상태 확인 지연' };
@@ -979,6 +1006,16 @@ async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitFo
     return jsonResponse(request, env, 200, {
       ...previous, servedFromLastGood: true, sourceError: { code, error, upstreamStatus }
     });
+  }
+  if (env.AWS_EMERGENCY_READS === '1' && request.method === 'GET' && !waitForRefresh &&
+      payload.code === 'AWS_REFRESH_UNAVAILABLE' && status === 503) {
+    const fallback = await emergencyAwsSnapshot(env, ctx);
+    if (fallback?.regions.some(row => Number.isFinite(row.obsTemp))) {
+      return jsonResponse(request, env, 200, {
+        ...fallback, emergencyRead: true,
+        sourceError: { code: payload.code, error: '공통 갱신 지연 · 기상청 직접 조회' }
+      });
+    }
   }
   return jsonResponse(request, env, status, payload);
 }
@@ -1120,6 +1157,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = {
       status: list._stale ? 'degraded' : 'healthy',
       confirmed: !list._stale,
+      checkedAt: list._checkedAt ?? null,
       nationalActiveCount: list.length,
       stale: Boolean(list._stale)
     };
@@ -1557,14 +1595,14 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
-async function fetchOfficialWarningNotices(env, from, until, backfill = false) {
+async function fetchOfficialWarningNotices(env, from, until, backfill = false, timeoutMs) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php');
   const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
   u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
     disp: '0', help: '2', authKey: deEncodedKey(key) });
-  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices);
+  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices, timeoutMs);
 }
 
 function collectionSources(env) {
@@ -1576,7 +1614,7 @@ function collectionSources(env) {
     // first response, one quick retry and (after live success) one gap.
     warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
       late ? 15000 : attempt === 1 ? 20000 : 10000),
-    officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
+    officialWarnings: (from, until, backfill, timeoutMs) => fetchOfficialWarningNotices(env, from, until, backfill, timeoutMs),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)
@@ -1749,8 +1787,11 @@ export default {
       const cctvLastGoodEdgeReq = new Request('https://bionda-edge-cache.internal/__last_good/cctv');
       const edgeCache = globalThis.caches?.default || null;
 
-      const renew = () => withInFlight(cctvCacheKey, async () => {
-        const payload = await buildCctvPayload(env);
+      const renew = (timeoutMs) => withInFlight(cctvCacheKey, async () => {
+        const payload = await buildCctvPayload(env, fetch, timeoutMs);
+        if (!payload.cctvs?.length) {
+          throw Object.assign(new Error('ITS CCTV 목록이 비어 있습니다.'), { code: 'UPSTREAM_EMPTY' });
+        }
         setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
         setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
         if (edgeCache) {
@@ -1783,7 +1824,8 @@ export default {
         if (cached?.ok && age >= 0 && left > 0) {
           setCached(cctvCacheKey, cached, left * 1000);
           setCached(cctvLastGoodKey, cached, (CCTV_STALE_MAX_SECONDS - age) * 1000);
-          if (left <= 120 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
+          // The dashboard checks every five minutes. Renew on the last poll before expiry.
+          if (left <= 300 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
             setCached('cctv-renew-after', true, 60000);
             ctx.waitUntil(renew().catch(() => {}));
           }
@@ -1814,6 +1856,17 @@ export default {
               'Cache-Control': 'no-store'
             });
           }
+        }
+        // 만료된 영상 주소를 재사용하지 않고, 직접 ITS 조회가 시간 초과된 경우에만 한 번 더 시도한다.
+        if (!refresh && code === 'UPSTREAM_TIMEOUT' && !String(env.CCTV_SOURCE_URL || '').trim()
+            && !getCached('cctv-retry-after')) {
+          setCached('cctv-retry-after', true, 60000);
+          try {
+            const recovered = await renew(4000);
+            return jsonResponse(request, env, 200, { ...recovered, cache: 'MISS' }, {
+              'X-Cache': 'MISS', 'X-CCTV-Retry': '1', 'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
+            });
+          } catch { /* 원래 시간 초과를 반환해 Pages의 동일 원천 재요청을 막는다. */ }
         }
         return jsonResponse(
           request,

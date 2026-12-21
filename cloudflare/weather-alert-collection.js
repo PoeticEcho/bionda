@@ -1,5 +1,5 @@
 import { isReplacedWarningNotice, matchWatchedWarningZone, ZONE_INTEGRATION_MAP } from '../public/rwis-scope.js';
-import { ROAD_PUSH_POLICY } from './road-push-policy.js';
+import { ROAD_PUSH_POLICY, PUSH_FAILURE_GAP } from './road-push-policy.js';
 
 export const WEATHER_ALERT_COLLECTION_NAME = 'goryeong-012';
 const MINUTE = 60000;
@@ -83,7 +83,9 @@ function reconcile(source, snapshot, head, slot, checkedAt) {
     const changed = !previous || row.level !== previous.level
       || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));
     if (changed) {
-      const kind = firstSnapshot ? 'baseline' : !previous ? 'first_seen'
+      const discontinuity = source !== 'warnings' && previous &&
+        (slot - previous.slot > PUSH_FAILURE_GAP || checkedAt - previous.checkedAt > PUSH_FAILURE_GAP);
+      const kind = firstSnapshot || discontinuity ? 'baseline' : !previous ? 'first_seen'
         : source !== 'warnings' && row.level > previous.level ? 'escalated'
           : source !== 'warnings' && row.level < previous.level ? 'reduced' : 'changed';
       events.push({ key, kind, previous: previous ?? null, value: row });
@@ -110,14 +112,23 @@ function zoneRows(head, zone) {
   return Object.values(head.active).filter(row => row.zone === zone);
 }
 
-function updateIceEpisodes(head, previousActive, slot) {
+function updateIceEpisodes(head, previousActive, slot, checkedAt) {
   const episodes = { ...head.episodes };
   for (const [zone] of ZONES) {
     const rows = zoneRows(head, zone);
     if (!rows.length) continue;
     const level = Math.max(...rows.map(row => row.level));
-    if (episodes[zone]?.level === level) continue;
     const previous = Object.values(previousActive).filter(row => row.zone === zone);
+    // A gap breaks continuity even when the two observed grades are equal.
+    // Never re-date a held high grade using only a newer, lower direction.
+    if (!rows.some(row => row.slot === slot && row.level === level)) continue;
+    const interrupted = previous.length && previous.every(row =>
+      slot - row.slot > PUSH_FAILURE_GAP || checkedAt - row.checkedAt > PUSH_FAILURE_GAP);
+    if (interrupted) {
+      episodes[zone] = { level, since: slot, fromLevel: null, recoveryBaseline: true };
+      continue;
+    }
+    if (episodes[zone]?.level === level) continue;
     const fromLevel = previous.length ? Math.max(...previous.map(row => row.level)) : null;
     episodes[zone] = { level, fromLevel, since: slot };
   }
@@ -137,10 +148,16 @@ function alertDashboard(heads, now) {
     const grace = 60 * 1000;
     const due = slot + SCHEDULE[source].delay * MINUTE;
     const failed = head.lastAttemptedSlot === slot && head.status === 'failed';
+    // FRG may arrive between the FSM slot boundary and its first result.
+    // Keep the previous confirmed FSM baseline through this short race.
+    const previousSlot = slot - SCHEDULE[source].interval * MINUTE;
+    const beforeFirstResult = source === 'fsm' && now < due + grace &&
+      head.lastAttemptedSlot === previousSlot && head.lastReceivedSlot === previousSlot &&
+      head.status === 'complete';
     const awaitingPublication = (source === 'fsm' || source === 'vir') &&
-      head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
-      head.lastCompleteSlot === slot - SCHEDULE[source].interval * MINUTE &&
-      now < due + SCHEDULE[source].regularAttempts * MINUTE;
+      head.lastCompleteSlot === previousSlot &&
+      (beforeFirstResult || (head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
+        now < due + SCHEDULE[source].regularAttempts * MINUTE));
     const stale = source === 'warnings' ? warningIsDelayed(head, slot, now)
       : failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
     return [source, {
@@ -173,6 +190,7 @@ function alertDashboard(heads, now) {
     const latest = Math.max(...controlling.map(row => row.slot));
     const episode = heads[source].episodes?.[zone];
     const since = episode?.level === level ? episode.since : null;
+    const recoveryBaseline = Boolean(since != null && episode.recoveryBaseline);
     const held = !controlling.some(row => row.current) || summaries[source].stale || summaries[source].awaitingPublication
       || (source === 'vir' && heads.vir.lastReceivedWasLate === true);
     return {
@@ -185,7 +203,8 @@ function alertDashboard(heads, now) {
       fromLevel: episode?.level === level ? episode.fromLevel : null,
       episodeId: since == null ? null : `${source}:${zone}:${level}:${since}`,
       held,
-      notifiable: level >= 2 && !held
+      ...(recoveryBaseline ? { recoveryBaseline, eventId: episode.eventId ?? null } : {}),
+      notifiable: level >= 2 && !held && !recoveryBaseline
     };
   };
   const zones = Object.fromEntries(ZONES.map(([zone]) => {
@@ -264,7 +283,7 @@ export class AlertCollection {
   saveHead(source, head) {
     this.sql.exec('INSERT INTO alert_heads VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data',
       source, JSON.stringify(head));
-    if (Object.hasOwn(SCHEDULE, source)) this.dashboardCache = null;
+    if (Object.hasOwn(SCHEDULE, source) || source === 'scheduler') this.dashboardCache = null;
     if (source === 'warnings' || source === WARNING_NOTICE_SOURCE) this.noticeCache = null;
   }
 
@@ -275,12 +294,26 @@ export class AlertCollection {
     if (kind === 'no_longer_listed' || kind === 'reduced') this.endedHistoryCache = null;
   }
 
-  recordFsmTransition(slot, recordedAt) {
+  recordFsmTransition(slot, recordedAt, head) {
     const previousSlot = slot - SCHEDULE.fsm.interval * MINUTE;
     const pair = [...this.sql.exec(`SELECT data FROM alert_slots WHERE source = 'fsm' AND status = 'complete'
       AND slot IN (?, ?) ORDER BY slot`, previousSlot, slot)];
     if (pair.length !== 2) return;
     const [before, after] = pair.map(row => JSON.parse(row.data).rows);
+    // Only two complete, adjacent official snapshots can establish a transition.
+    // The history ID is not a push receipt. Never enqueue a replay here.
+    for (const [zone, episode] of Object.entries(head?.episodes ?? {})) {
+      if (!episode.recoveryBaseline || episode.since !== slot || episode.eventId) continue;
+      const peak = rows => Math.max(rows[zone + ':E'].level, rows[zone + ':S'].level);
+      const from = peak(before);
+      const level = peak(after);
+      if (level !== episode.level || from === level || level < 2) continue;
+      episode.fromLevel = from;
+      episode.eventId = `history-fsm-${zone}-${from}-${level}-${slot}`;
+      this.history('fsm', slot, recordedAt, 'recovered_episode', {
+        zone, previousSlot, fromLevel: from, level, episodeId: `fsm:${zone}:${level}:${slot}`, eventId: episode.eventId, notifiable: false
+      });
+    }
     const changes = Object.entries(after).filter(([key, row]) =>
       row.complete && before[key]?.complete && before[key].level !== row.level);
     if (!changes.length) return;
@@ -450,16 +483,20 @@ export class AlertCollection {
       const head = this.head('fsm');
       if (head.retryAt > now || head.nextFsmRecovery > now) return null;
       const minute = Math.floor(now / MINUTE);
+      // Spend the existing recovery allowance on the exact predecessor first.
+      const adjacent = Object.values(head.episodes || {}).some(e => e.recoveryBaseline && e.since === head.lastReceivedSlot)
+        ? head.lastReceivedSlot - SCHEDULE.fsm.interval * MINUTE : -1;
       const rows = [...this.sql.exec(`SELECT slot, attempt_minute FROM alert_slots
-        WHERE source = 'fsm' AND status <> 'complete' AND slot > ? AND slot <= ?
+        WHERE source = 'fsm' AND status <> 'complete' AND slot > ? AND (slot <= ? OR slot = ?)
         AND COALESCE(lease_until,0) <= ? ORDER BY slot`,
-        now - FSM_RECOVERY_WINDOW, now - FSM_RECOVERY_OFFSETS[0] * MINUTE, now)];
+        now - FSM_RECOVERY_WINDOW, now - FSM_RECOVERY_OFFSETS[0] * MINUTE, adjacent, now)];
       // A missed opportunity is superseded by the latest eligible offset, never replayed in a burst.
       const eligible = rows.filter(row => {
         const due = FSM_RECOVERY_OFFSETS.findLast(offset => row.slot + offset * MINUTE <= now);
-        return (row.attempt_minute ?? -1) < row.slot / MINUTE + due;
+        return due != null && (row.attempt_minute ?? -1) < row.slot / MINUTE + due;
       });
-      const row = head.recoverFsmOldest ? eligible[0] : eligible.at(-1);
+      const row = rows.find(r => r.slot === adjacent && r.attempt_minute == null)
+        ?? (head.recoverFsmOldest ? eligible[0] : eligible.at(-1));
       if (!row) return null;
       const token = crypto.randomUUID();
       this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
@@ -575,7 +612,7 @@ export class AlertCollection {
         const result = reconcile(source, snapshot, head, slot, checkedAt);
         const previousActive = head.active;
         head.active = result.active;
-        if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot);
+        if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot, checkedAt);
         head.lastReceivedAt = checkedAt;
         head.lastReceivedSlot = slot;
         if (source === 'vir') head.lastReceivedWasLate = late;
@@ -592,8 +629,8 @@ export class AlertCollection {
         this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
       }
       if (source === 'fsm' && snapshot?.complete) {
-        this.recordFsmTransition(slot, checkedAt);
-        if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt);
+        this.recordFsmTransition(slot, checkedAt, head);
+        if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt, head);
       }
       this.saveHead(source, head);
       if (snapshot && currentAttempt && (source === 'fsm' || source === 'frg') &&
@@ -648,9 +685,9 @@ export class AlertCollection {
     }
     let events, failure;
     let quick = false, firstLogged = false;
-    const read = async () => {
+    const read = async (timeoutMs = 10000) => {
       try {
-        events = await this.sources.officialWarnings(claim.from, now);
+        events = await this.sources.officialWarnings(claim.from, now, undefined, timeoutMs);
         failure = null;
       } catch (error) {
         failure = error;
@@ -658,18 +695,33 @@ export class AlertCollection {
     };
     await read();
     const timing = failure?.warningTiming;
+    const headerTimeout = timing?.timeout && timing.phase === 'headers';
+    const retryDelay = headerTimeout ? 1000 : 2000;
     if ((timing?.timeout || timing?.status >= 500) && timing.status !== 429 &&
-        !failure.retryAt && Date.now() + 13000 < deadline && ownsMinute()) {
+        !failure.retryAt && Date.now() + retryDelay + 11000 < deadline && ownsMinute()) {
       firstLogged = true;
       this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
         status: 'failed', backfill: false, quick: false, timing, from: claim.from, until: now
       });
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
       if (!ownsMinute()) return;
       // A delayed timer must not consume the next scheduled minute.
       if (Date.now() + 10000 < deadline) {
         quick = true;
         await read();
+        // After two header timeouts, use only spare time in this minute.
+        // Keep the original range and log both failures before the last try.
+        const retry = failure?.warningTiming;
+        if (headerTimeout && retry?.timeout && retry.phase === 'headers' && retry.status !== 429 &&
+            !failure.retryAt && ownsMinute()) {
+          const budget = Math.min(4000, deadline - Date.now() - 500);
+          if (budget >= 1500) {
+            this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
+              status: 'failed', backfill: false, quick: true, timing: retry, from: claim.from, until: now
+            });
+            await read(budget);
+          }
+        }
       }
     }
     const receivedAt = Date.now();
@@ -757,7 +809,7 @@ export class AlertCollection {
   warningRecovery(now) {
     const warnings = this.head('warnings');
     const notices = this.head(WARNING_NOTICE_SOURCE);
-    const [{ oldest }] = this.sql.exec(`SELECT MIN(slot) AS oldest FROM alert_slots
+    const [{ oldest }] = this.sql.exec(`SELECT MIN(slot) AS oldest FROM alert_slots INDEXED BY alert_slots_unfinished
       WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status <> 'complete'`,
       now - NOTICE_HISTORY_MS, currentSlot('warnings', now));
     return {
@@ -801,8 +853,10 @@ export class AlertCollection {
     const dashboard = this.dashboardHeads(now);
     this.roadPush?.attachEventIds(dashboard.zones);
     const fsmDisplay = this.fsmDisplay(now);
-    const report = { ok: true, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
-    const until = Math.min(ended.until, nextMinuteChange(now));
+    const scheduler = this.head('scheduler').lastRunAt ?? null;
+    const schedulerOverdue = !Number.isFinite(scheduler) || now - scheduler > 180000;
+    const report = { ok: true, scheduler, schedulerOverdue, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
+    const until = Math.min(ended.until, nextMinuteChange(now), schedulerOverdue ? Infinity : scheduler + 180001);
     const snapshot = crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report))).then(hash => {
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       return { etag: `"${version}"`, body: { ...report, version } };
@@ -892,9 +946,32 @@ export class AlertCollection {
       if (type === 'attempt') conditions.push("kind = 'attempt'");
       if (type === 'gap') conditions.push("kind IN ('gap', 'gap_recovered')");
       if (type === 'event') conditions.push("kind NOT IN ('attempt', 'gap', 'gap_recovered')");
-      const records = [...this.sql.exec(
-        `SELECT * FROM alert_history WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT ?`, ...parameters, limit + 1
-      )];
+      // For a short window starting at cursor zero, the source/id index can
+      // walk weeks of unrelated rows. Sort only matching IDs in the covering
+      // slot index, then fetch one page of payloads. Backfills can arrive out
+      // of slot order, so both the page boundary and the response use id.
+      const bySlot = after === 0 && from > 0 && to - from <= NOTICE_HISTORY_MS && type !== 'gap';
+      if (bySlot && !source) {
+        // The first column of the slot index must be constrained even on the combined feed.
+        const channels = [...Object.keys(SCHEDULE), 'notices'];
+        conditions.push(`source IN (${channels.map(() => '?').join(',')})`);
+        parameters.push(...channels);
+      }
+      const where = conditions.join(' AND ');
+      const gapIndex = type === 'gap' ? ' INDEXED BY alert_history_gaps' : '';
+      const query = bySlot
+        ? `SELECT * FROM alert_history WHERE id IN (
+             SELECT id FROM alert_history INDEXED BY alert_history_source_slot
+             WHERE ${where} ORDER BY id LIMIT ?
+           ) ORDER BY id`
+        : `SELECT * FROM alert_history${gapIndex} WHERE ${where} ORDER BY id LIMIT ?`;
+      const result = this.sql.exec(query, ...parameters, limit + 1);
+      const records = [...result];
+      // Read the finished cursor, never re-run the query or log payloads.
+      if (result.rowsRead >= 1000) console.warn({
+        event: 'alert_history_rows_read', source: source || 'all', type: type || 'all',
+        path: bySlot ? 'slot' : gapIndex ? 'gap' : 'cursor', rowsRead: result.rowsRead
+      });
       const items = records.slice(0, limit).map(row => ({ ...row, data: JSON.parse(row.data) }));
       return Response.json({ ok: true, items, cursor: items.at(-1)?.id ?? after, hasMore: records.length > limit });
     }

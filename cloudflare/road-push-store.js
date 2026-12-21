@@ -1,6 +1,6 @@
 import { branchSnapshot, branchTransition, branchPayload, branchStationIds } from './branch-push.js';
 import { WEB_ALERT_CATEGORIES, groupBranchNotices } from '../public/rwis-scope.js';
-import { ROAD_PUSH_POLICY, PUSH_SECTIONS, roadPushObservation, roadPushTransition, roadPushPayload, warningPushEvent } from './road-push-policy.js';
+import { ROAD_PUSH_POLICY, PUSH_FAILURE_GAP, PUSH_SECTIONS, roadPushObservation, roadPushTransition, roadPushPayload, warningPushEvent } from './road-push-policy.js';
 import { loadVapid, sendWebPush, validatePushSubscription } from './web-push.js';
 
 const pushDay = 86400000;
@@ -150,6 +150,9 @@ export class RoadPushStore {
       const rows = legacy.map(row => JSON.parse(row.data)).filter(row => !row.uncertain && row.expiresAt > now);
       if (rows.length) previous = { ...branchTransition(null, { rows, peak: Math.max(...rows.map(row => row.level)) }), since: now };
     }
+    // Drop the old branch peak only when all sections have fresh post-gap evidence.
+    if (previous && !snapshot.missing.length && snapshot.rows.every(row => row.recoveryBaseline &&
+        row.slot - (previous.grades[row.section]?.slot ?? 0) > PUSH_FAILURE_GAP)) previous = null;
     const { grades, peak, raised } = branchTransition(previous, snapshot);
     const since = peak === previous?.peak ? previous.since : now;
     const eventId = raised ? 'branch-' + snapshot.slot + '-' + peak : peak >= 2 ? previous?.eventId ?? null : null;
@@ -211,7 +214,7 @@ export class RoadPushStore {
     for (const row of this.sql.exec('SELECT section, data FROM road_push_baseline')) {
       const zone = zones[row.section];
       const state = JSON.parse(row.data);
-      if (zone?.level >= 2 && zone.level === state.level && zone.source === state.source && state.lastEventId) {
+      if (zone?.level >= 2 && !zone.recoveryBaseline && zone.level === state.level && zone.source === state.source && state.lastEventId) {
         zone.eventId = state.lastEventId;
       }
     }

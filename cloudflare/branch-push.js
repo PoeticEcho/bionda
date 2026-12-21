@@ -29,7 +29,8 @@ export function branchTransition(previous, snapshot) {
   }
   const highest = Math.max(0, ...Object.values(grades).map(row => row.level));
   const peak = highest >= 2 ? Math.max(previous?.peak ?? 0, highest) : highest;
-  const raised = snapshot.peak >= 2 && snapshot.peak === peak && peak > (previous?.peak ?? 0);
+  const raised = snapshot.peak >= 2 && snapshot.peak === peak && peak > (previous?.peak ?? 0)
+    && snapshot.rows.some(row => row.level === peak && !row.recoveryBaseline);
   return { grades, peak, raised };
 }
 

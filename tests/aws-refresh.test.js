@@ -261,3 +261,30 @@ test('공유 AWS는 지역별로 이전 관측시각을 보존하고 15분이 �
   assert.equal(expired.preservedRegionIds, undefined);
   assert.equal(calls, 3);
 });
+
+test('공통 저장소만 장애일 때 실측을 제한 조회하고 강제·동시 요청과 자정 경계를 보호한다', async t => {
+  const { default: worker, __resetWorkerCaches } = await import('../cloudflare/worker.js');
+  const { evaluateAwsHealth } = await import('../public/diagnostics.js');
+  __resetWorkerCaches();
+  t.after(__resetWorkerCaches);
+  let now = Date.parse('2026-12-03T23:59:20+09:00');
+  t.mock.method(Date, 'now', () => now);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return awsTable('202612032359', 1.7); });
+  const env = { ...keyEnv, AWS_EMERGENCY_READS: '1',
+    AWS_REFRESH: { getByName() { throw new Error('storage unreachable'); } } };
+  const read = (suffix = '') => worker.fetch(new Request(endpoint + suffix), env);
+  assert.equal((await read('&force=1')).status, 503);
+  assert.equal(calls, 0);
+  await Promise.all(Array.from({ length: 25 }, () => read()));
+  const body = await (await read()).json();
+  assert.equal(calls, 1);
+  assert.equal(body.emergencyRead, true);
+  assert.equal(body.regions.find(row => row.id === 'hamyang').obsTemp, 1.7);
+  assert.equal(evaluateAwsHealth(body, now).status, 'degraded');
+  assert.equal(evaluateAwsHealth({ ...body, regions: body.regions.map(r =>
+    ({ ...r, obsTemp: 1, obsTimeKst: '2026-12-03T23:59:00+09:00' })) }, now).status, 'degraded');
+  now += minute;
+  assert.equal((await read()).status, 503);
+  assert.equal(calls, 1);
+});

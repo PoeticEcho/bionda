@@ -22,3 +22,20 @@ test('화면의 이용 가능한 공간 전체를 본선이 지나는 경우 라
   assert.equal(placeRoadLabel({ x: 55, y: 55 }, 40, 21, viewport, roadLabelCollisions(roads, viewport), occupied), null);
   assert.equal(occupied.length, 0);
 });
+
+test('전국·본부 전체에서는 관측을 숨기고 지사 배율에서만 표시한다', async () => {
+  const { showStationLayer } = await import('../public/rwis-map-labels.js');
+  const phone = { x: 390, y: 844 };
+  const desktop = { x: 1440, y: 900 };
+  assert.equal(showStationLayer(6, 6, false, phone), false);
+  assert.equal(showStationLayer(9, 6, false, phone), false);
+  assert.equal(showStationLayer(10, 6, false, phone), true);
+  assert.equal(showStationLayer(8, 8, true, phone), true);
+  assert.equal(showStationLayer(7, 8, true, phone), false);
+  assert.equal(showStationLayer(10, 7, false, desktop), false);
+  assert.equal(showStationLayer(11, 7, false, desktop), true);
+  assert.equal(showStationLayer(11, 11, false, desktop), false);
+  assert.equal(showStationLayer(12, 11, false, desktop), true);
+  assert.equal(showStationLayer(10, 11, true, desktop), false);
+  assert.equal(showStationLayer(11, 11, true, desktop), true);
+});

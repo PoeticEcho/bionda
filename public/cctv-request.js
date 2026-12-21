@@ -1,3 +1,15 @@
+// Use the ITS acquisition time, including after a page-cache restore.
+// A browser receiving HIT or STALE must not restart the token lifetime.
+export function cctvDirectoryAge(payload, now = Date.now()) {
+  const elapsed = now - Date.parse(payload?.fetchedAt);
+  const age = Number.isFinite(elapsed) ? Math.max(0, elapsed) : Infinity;
+  return {
+    refreshDue: !payload?.cctvs?.length || payload.cache === 'STALE' || age >= 10 * 60000 || elapsed < 0,
+    stale: payload?.cache === 'STALE' || age >= 15 * 60000,
+    expired: age >= 30 * 60000
+  };
+}
+
 // Retry short upstream interruptions only while opening a directory for the first time.
 export async function fetchCctvDirectory(url, { signal, onRetry, cache } = {}) {
   const options = { signal, headers: { Accept: 'application/json' }, cache };

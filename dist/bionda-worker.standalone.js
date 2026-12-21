@@ -1477,10 +1477,11 @@ function summarizeAwsHealth(result, now = Date.now()) {
   const preserved = new Set(payload?.preservedRegionIds || []);
   const preservedRegions = rows.filter(row => preserved.has(row.id)).map(row => row.id);
   return {
-    status: rows.length === expected && !payload?.servedFromLastGood && !preservedRegions.length ? 'healthy' : 'degraded',
+    status: rows.length === expected && !payload?.servedFromLastGood && !payload?.emergencyRead && !preservedRegions.length ? 'healthy' : 'degraded',
     received: rows.length, expected, source: payload?.source || null,
     latest: rows.map(row => row.obsTimeKst).sort().at(-1) || null,
     servedFromLastGood: Boolean(payload?.servedFromLastGood),
+    ...(payload?.emergencyRead ? { emergencyRead: true } : {}),
     ...(preservedRegions.length ? { preservedRegionIds: preservedRegions } : {}),
     error: payload?.sourceError?.error || payload?.error || result.reason?.message || null
   };
@@ -3189,7 +3190,7 @@ function isCctvConfigured(env = {}) {
   return Boolean(String(env.ITS_API_KEY || '').trim() || String(env.CCTV_SOURCE_URL || '').trim());
 }
 
-async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
+async function fetchItsCctvJson(env = {}, fetchImpl = fetch, timeoutMs = CCTV_UPSTREAM_TIMEOUT_MS) {
   const customSource = String(env.CCTV_SOURCE_URL || '').trim();
   const apiKey = String(env.ITS_API_KEY || '').trim();
 
@@ -3205,7 +3206,7 @@ async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
 
   const sourceUrl = customSource || buildItsCctvUrl(apiKey);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CCTV_UPSTREAM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetchImpl(sourceUrl, {
@@ -3239,7 +3240,7 @@ async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
     throw cctvUpstreamError(
       aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNREACHABLE',
       aborted
-        ? `업스트림 응답이 ${CCTV_UPSTREAM_TIMEOUT_MS / 1000}초 안에 오지 않았습니다.`
+        ? `업스트림 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다.`
         : '업스트림에 연결하지 못했습니다.',
       { cause: String((err && err.message) || err) }
     );
@@ -3248,8 +3249,8 @@ async function fetchItsCctvJson(env = {}, fetchImpl = fetch) {
   }
 }
 
-async function readCctvPayload(env, fetchImpl) {
-  const { json, source } = await fetchItsCctvJson(env, fetchImpl);
+async function readCctvPayload(env, fetchImpl, timeoutMs) {
+  const { json, source } = await fetchItsCctvJson(env, fetchImpl, timeoutMs);
 
   const rawItems = findCctvArray(json) || [];
   const cctvs = [];
@@ -3290,17 +3291,17 @@ async function readCctvPayload(env, fetchImpl) {
   };
 }
 
-async function buildCctvPayload(env = {}, fetchImpl = fetch) {
+async function buildCctvPayload(env = {}, fetchImpl = fetch, timeoutMs = CCTV_UPSTREAM_TIMEOUT_MS) {
   if (!String(env.CCTV_SOURCE_URL || '').trim() || !String(env.ITS_API_KEY || '').trim()) {
-    return readCctvPayload(env, fetchImpl);
+    return readCctvPayload(env, fetchImpl, timeoutMs);
   }
   try {
-    const mirror = await readCctvPayload(env, fetchImpl);
+    const mirror = await readCctvPayload(env, fetchImpl, timeoutMs);
     if (mirror.count) return mirror;
   } catch {
     // An unavailable mirror must not disable the configured ITS feed.
   }
-  return readCctvPayload({ ...env, CCTV_SOURCE_URL: '' }, fetchImpl);
+  return readCctvPayload({ ...env, CCTV_SOURCE_URL: '' }, fetchImpl, timeoutMs);
 }
 
 
@@ -4759,7 +4760,8 @@ function summarizeRwisHealth(raw, nowMs = Date.now()) {
 }
 
 function summarizeAlertCollector(report, nowMs = Date.now()) {
-  if (!report?.ok) return { status: 'degraded', error: '예약 수집 상태 확인 불가' };
+  if (!report?.ok) return { status: 'critical', currentStatus: 'critical', backlogStatus: 'unknown',
+    reasonCodes: ['COLLECTOR_UNAVAILABLE'], error: '예약 수집 상태 확인 불가', impact: '상시 수집·알림 확인 불가' };
   const overdue = reference => !Number.isFinite(reference) || nowMs - reference > 180000;
   const sources = Object.fromEntries(Object.entries(report.sources || {}).map(([name, head]) => [
     name, { status: head.status, stale: Boolean(head.stale), expectedSlot: head.expectedSlot,
@@ -5012,9 +5014,10 @@ function roadPushObservation(zone, section, now) {
   if (!Number.isInteger(zone?.level) || zone.level < 0 || zone.level > 3 ||
       !Object.hasOwn(sourceWindow, zone.source) || !Number.isFinite(zone.slot) ||
       !Number.isFinite(zone.receivedAt) || zone.slot > now || zone.receivedAt > now ||
-      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false) || now - zone.slot >= sourceWindow[zone.source] ||
+      zone.held || zone.referenceOnly || (zone.level >= 2 && zone.notifiable === false && !zone.recoveryBaseline) || now - zone.slot >= sourceWindow[zone.source] ||
       (zone.level < 2 && !zone.complete)) return null;
   return {
+    ...(zone.recoveryBaseline ? { recoveryBaseline: true } : {}),
     section, level: zone.level, slot: zone.slot, source: zone.source, receivedAt: zone.receivedAt,
     expiresAt: Math.min(zone.slot + sourceWindow[zone.source], zone.receivedAt + 10 * pushMinute),
     snapshotId: zone.snapshotId, complete: zone.complete, routeId: zone.routeId ?? '012', directionScope: 'both',
@@ -5037,7 +5040,7 @@ function roadPushTransition(previous, observation, now) {
   const raised = to >= 2 && to > from;
   const reduced = from === 3 && to === 2 && observation.complete;
   const cleared = from >= 2 && to < 2 && observation.complete;
-  const event = trusted && (raised || reduced || cleared) && observation.expiresAt > now;
+  const event = trusted && !observation.recoveryBaseline && (raised || reduced || cleared) && observation.expiresAt > now;
   const episodeId = trusted && previous.episodeId && (from >= 2 || to < 2) ? previous.episodeId
     : to >= 2 ? `${ROAD_PUSH_POLICY}-${observation.section}-${observation.slot}` : null;
   const detail = event ? {
@@ -5106,7 +5109,8 @@ function branchTransition(previous, snapshot) {
   }
   const highest = Math.max(0, ...Object.values(grades).map(row => row.level));
   const peak = highest >= 2 ? Math.max(previous?.peak ?? 0, highest) : highest;
-  const raised = snapshot.peak >= 2 && snapshot.peak === peak && peak > (previous?.peak ?? 0);
+  const raised = snapshot.peak >= 2 && snapshot.peak === peak && peak > (previous?.peak ?? 0)
+    && snapshot.rows.some(row => row.level === peak && !row.recoveryBaseline);
   return { grades, peak, raised };
 }
 
@@ -5348,6 +5352,9 @@ class RoadPushStore {
       const rows = legacy.map(row => JSON.parse(row.data)).filter(row => !row.uncertain && row.expiresAt > now);
       if (rows.length) previous = { ...branchTransition(null, { rows, peak: Math.max(...rows.map(row => row.level)) }), since: now };
     }
+    // Drop the old branch peak only when all sections have fresh post-gap evidence.
+    if (previous && !snapshot.missing.length && snapshot.rows.every(row => row.recoveryBaseline &&
+        row.slot - (previous.grades[row.section]?.slot ?? 0) > PUSH_FAILURE_GAP)) previous = null;
     const { grades, peak, raised } = branchTransition(previous, snapshot);
     const since = peak === previous?.peak ? previous.since : now;
     const eventId = raised ? 'branch-' + snapshot.slot + '-' + peak : peak >= 2 ? previous?.eventId ?? null : null;
@@ -5409,7 +5416,7 @@ class RoadPushStore {
     for (const row of this.sql.exec('SELECT section, data FROM road_push_baseline')) {
       const zone = zones[row.section];
       const state = JSON.parse(row.data);
-      if (zone?.level >= 2 && zone.level === state.level && zone.source === state.source && state.lastEventId) {
+      if (zone?.level >= 2 && !zone.recoveryBaseline && zone.level === state.level && zone.source === state.source && state.lastEventId) {
         zone.eventId = state.lastEventId;
       }
     }
@@ -5835,7 +5842,9 @@ function reconcile(source, snapshot, head, slot, checkedAt) {
     const changed = !previous || row.level !== previous.level
       || (source === 'warnings' && (row.tmFc !== previous.tmFc || row.tmEf !== previous.tmEf));
     if (changed) {
-      const kind = firstSnapshot ? 'baseline' : !previous ? 'first_seen'
+      const discontinuity = source !== 'warnings' && previous &&
+        (slot - previous.slot > PUSH_FAILURE_GAP || checkedAt - previous.checkedAt > PUSH_FAILURE_GAP);
+      const kind = firstSnapshot || discontinuity ? 'baseline' : !previous ? 'first_seen'
         : source !== 'warnings' && row.level > previous.level ? 'escalated'
           : source !== 'warnings' && row.level < previous.level ? 'reduced' : 'changed';
       events.push({ key, kind, previous: previous ?? null, value: row });
@@ -5862,14 +5871,23 @@ function zoneRows(head, zone) {
   return Object.values(head.active).filter(row => row.zone === zone);
 }
 
-function updateIceEpisodes(head, previousActive, slot) {
+function updateIceEpisodes(head, previousActive, slot, checkedAt) {
   const episodes = { ...head.episodes };
   for (const [zone] of ZONES) {
     const rows = zoneRows(head, zone);
     if (!rows.length) continue;
     const level = Math.max(...rows.map(row => row.level));
-    if (episodes[zone]?.level === level) continue;
     const previous = Object.values(previousActive).filter(row => row.zone === zone);
+    // A gap breaks continuity even when the two observed grades are equal.
+    // Never re-date a held high grade using only a newer, lower direction.
+    if (!rows.some(row => row.slot === slot && row.level === level)) continue;
+    const interrupted = previous.length && previous.every(row =>
+      slot - row.slot > PUSH_FAILURE_GAP || checkedAt - row.checkedAt > PUSH_FAILURE_GAP);
+    if (interrupted) {
+      episodes[zone] = { level, since: slot, fromLevel: null, recoveryBaseline: true };
+      continue;
+    }
+    if (episodes[zone]?.level === level) continue;
     const fromLevel = previous.length ? Math.max(...previous.map(row => row.level)) : null;
     episodes[zone] = { level, fromLevel, since: slot };
   }
@@ -5889,10 +5907,16 @@ function alertDashboard(heads, now) {
     const grace = 60 * 1000;
     const due = slot + SCHEDULE[source].delay * MINUTE;
     const failed = head.lastAttemptedSlot === slot && head.status === 'failed';
+    // FRG may arrive between the FSM slot boundary and its first result.
+    // Keep the previous confirmed FSM baseline through this short race.
+    const previousSlot = slot - SCHEDULE[source].interval * MINUTE;
+    const beforeFirstResult = source === 'fsm' && now < due + grace &&
+      head.lastAttemptedSlot === previousSlot && head.lastReceivedSlot === previousSlot &&
+      head.status === 'complete';
     const awaitingPublication = (source === 'fsm' || source === 'vir') &&
-      head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
-      head.lastCompleteSlot === slot - SCHEDULE[source].interval * MINUTE &&
-      now < due + SCHEDULE[source].regularAttempts * MINUTE;
+      head.lastCompleteSlot === previousSlot &&
+      (beforeFirstResult || (head.lastAttemptedSlot === slot && head.errorCode === 'RWIS_NOT_PUBLISHED' &&
+        now < due + SCHEDULE[source].regularAttempts * MINUTE));
     const stale = source === 'warnings' ? warningIsDelayed(head, slot, now)
       : failed || (head.lastReceivedSlot !== slot && (now > due + grace || !head.lastReceivedAt));
     return [source, {
@@ -5925,6 +5949,7 @@ function alertDashboard(heads, now) {
     const latest = Math.max(...controlling.map(row => row.slot));
     const episode = heads[source].episodes?.[zone];
     const since = episode?.level === level ? episode.since : null;
+    const recoveryBaseline = Boolean(since != null && episode.recoveryBaseline);
     const held = !controlling.some(row => row.current) || summaries[source].stale || summaries[source].awaitingPublication
       || (source === 'vir' && heads.vir.lastReceivedWasLate === true);
     return {
@@ -5937,7 +5962,8 @@ function alertDashboard(heads, now) {
       fromLevel: episode?.level === level ? episode.fromLevel : null,
       episodeId: since == null ? null : `${source}:${zone}:${level}:${since}`,
       held,
-      notifiable: level >= 2 && !held
+      ...(recoveryBaseline ? { recoveryBaseline, eventId: episode.eventId ?? null } : {}),
+      notifiable: level >= 2 && !held && !recoveryBaseline
     };
   };
   const zones = Object.fromEntries(ZONES.map(([zone]) => {
@@ -6016,7 +6042,7 @@ class AlertCollection {
   saveHead(source, head) {
     this.sql.exec('INSERT INTO alert_heads VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET data = excluded.data',
       source, JSON.stringify(head));
-    if (Object.hasOwn(SCHEDULE, source)) this.dashboardCache = null;
+    if (Object.hasOwn(SCHEDULE, source) || source === 'scheduler') this.dashboardCache = null;
     if (source === 'warnings' || source === WARNING_NOTICE_SOURCE) this.noticeCache = null;
   }
 
@@ -6027,12 +6053,26 @@ class AlertCollection {
     if (kind === 'no_longer_listed' || kind === 'reduced') this.endedHistoryCache = null;
   }
 
-  recordFsmTransition(slot, recordedAt) {
+  recordFsmTransition(slot, recordedAt, head) {
     const previousSlot = slot - SCHEDULE.fsm.interval * MINUTE;
     const pair = [...this.sql.exec(`SELECT data FROM alert_slots WHERE source = 'fsm' AND status = 'complete'
       AND slot IN (?, ?) ORDER BY slot`, previousSlot, slot)];
     if (pair.length !== 2) return;
     const [before, after] = pair.map(row => JSON.parse(row.data).rows);
+    // Only two complete, adjacent official snapshots can establish a transition.
+    // The history ID is not a push receipt. Never enqueue a replay here.
+    for (const [zone, episode] of Object.entries(head?.episodes ?? {})) {
+      if (!episode.recoveryBaseline || episode.since !== slot || episode.eventId) continue;
+      const peak = rows => Math.max(rows[zone + ':E'].level, rows[zone + ':S'].level);
+      const from = peak(before);
+      const level = peak(after);
+      if (level !== episode.level || from === level || level < 2) continue;
+      episode.fromLevel = from;
+      episode.eventId = `history-fsm-${zone}-${from}-${level}-${slot}`;
+      this.history('fsm', slot, recordedAt, 'recovered_episode', {
+        zone, previousSlot, fromLevel: from, level, episodeId: `fsm:${zone}:${level}:${slot}`, eventId: episode.eventId, notifiable: false
+      });
+    }
     const changes = Object.entries(after).filter(([key, row]) =>
       row.complete && before[key]?.complete && before[key].level !== row.level);
     if (!changes.length) return;
@@ -6202,16 +6242,20 @@ class AlertCollection {
       const head = this.head('fsm');
       if (head.retryAt > now || head.nextFsmRecovery > now) return null;
       const minute = Math.floor(now / MINUTE);
+      // Spend the existing recovery allowance on the exact predecessor first.
+      const adjacent = Object.values(head.episodes || {}).some(e => e.recoveryBaseline && e.since === head.lastReceivedSlot)
+        ? head.lastReceivedSlot - SCHEDULE.fsm.interval * MINUTE : -1;
       const rows = [...this.sql.exec(`SELECT slot, attempt_minute FROM alert_slots
-        WHERE source = 'fsm' AND status <> 'complete' AND slot > ? AND slot <= ?
+        WHERE source = 'fsm' AND status <> 'complete' AND slot > ? AND (slot <= ? OR slot = ?)
         AND COALESCE(lease_until,0) <= ? ORDER BY slot`,
-        now - FSM_RECOVERY_WINDOW, now - FSM_RECOVERY_OFFSETS[0] * MINUTE, now)];
+        now - FSM_RECOVERY_WINDOW, now - FSM_RECOVERY_OFFSETS[0] * MINUTE, adjacent, now)];
       // A missed opportunity is superseded by the latest eligible offset, never replayed in a burst.
       const eligible = rows.filter(row => {
         const due = FSM_RECOVERY_OFFSETS.findLast(offset => row.slot + offset * MINUTE <= now);
-        return (row.attempt_minute ?? -1) < row.slot / MINUTE + due;
+        return due != null && (row.attempt_minute ?? -1) < row.slot / MINUTE + due;
       });
-      const row = head.recoverFsmOldest ? eligible[0] : eligible.at(-1);
+      const row = rows.find(r => r.slot === adjacent && r.attempt_minute == null)
+        ?? (head.recoverFsmOldest ? eligible[0] : eligible.at(-1));
       if (!row) return null;
       const token = crypto.randomUUID();
       this.sql.exec(`UPDATE alert_slots SET attempts = attempts + 1, token = ?, lease_until = ?, attempt_minute = ?
@@ -6327,7 +6371,7 @@ class AlertCollection {
         const result = reconcile(source, snapshot, head, slot, checkedAt);
         const previousActive = head.active;
         head.active = result.active;
-        if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot);
+        if (source !== 'warnings') updateIceEpisodes(head, previousActive, slot, checkedAt);
         head.lastReceivedAt = checkedAt;
         head.lastReceivedSlot = slot;
         if (source === 'vir') head.lastReceivedWasLate = late;
@@ -6344,8 +6388,8 @@ class AlertCollection {
         this.history(source, slot, checkedAt, 'gap_recovered', { reason: 'exact_slot_backfill' });
       }
       if (source === 'fsm' && snapshot?.complete) {
-        this.recordFsmTransition(slot, checkedAt);
-        if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt);
+        this.recordFsmTransition(slot, checkedAt, head);
+        if (late) this.recordFsmTransition(slot + SCHEDULE.fsm.interval * MINUTE, checkedAt, head);
       }
       this.saveHead(source, head);
       if (snapshot && currentAttempt && (source === 'fsm' || source === 'frg') &&
@@ -6400,9 +6444,9 @@ class AlertCollection {
     }
     let events, failure;
     let quick = false, firstLogged = false;
-    const read = async () => {
+    const read = async (timeoutMs = 10000) => {
       try {
-        events = await this.sources.officialWarnings(claim.from, now);
+        events = await this.sources.officialWarnings(claim.from, now, undefined, timeoutMs);
         failure = null;
       } catch (error) {
         failure = error;
@@ -6410,18 +6454,33 @@ class AlertCollection {
     };
     await read();
     const timing = failure?.warningTiming;
+    const headerTimeout = timing?.timeout && timing.phase === 'headers';
+    const retryDelay = headerTimeout ? 1000 : 2000;
     if ((timing?.timeout || timing?.status >= 500) && timing.status !== 429 &&
-        !failure.retryAt && Date.now() + 13000 < deadline && ownsMinute()) {
+        !failure.retryAt && Date.now() + retryDelay + 11000 < deadline && ownsMinute()) {
       firstLogged = true;
       this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
         status: 'failed', backfill: false, quick: false, timing, from: claim.from, until: now
       });
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
       if (!ownsMinute()) return;
       // A delayed timer must not consume the next scheduled minute.
       if (Date.now() + 10000 < deadline) {
         quick = true;
         await read();
+        // After two header timeouts, use only spare time in this minute.
+        // Keep the original range and log both failures before the last try.
+        const retry = failure?.warningTiming;
+        if (headerTimeout && retry?.timeout && retry.phase === 'headers' && retry.status !== 429 &&
+            !failure.retryAt && ownsMinute()) {
+          const budget = Math.min(4000, deadline - Date.now() - 500);
+          if (budget >= 1500) {
+            this.history('notices', minute * MINUTE, Date.now(), 'attempt', {
+              status: 'failed', backfill: false, quick: true, timing: retry, from: claim.from, until: now
+            });
+            await read(budget);
+          }
+        }
       }
     }
     const receivedAt = Date.now();
@@ -6509,7 +6568,7 @@ class AlertCollection {
   warningRecovery(now) {
     const warnings = this.head('warnings');
     const notices = this.head(WARNING_NOTICE_SOURCE);
-    const [{ oldest }] = this.sql.exec(`SELECT MIN(slot) AS oldest FROM alert_slots
+    const [{ oldest }] = this.sql.exec(`SELECT MIN(slot) AS oldest FROM alert_slots INDEXED BY alert_slots_unfinished
       WHERE source = 'warnings' AND slot >= ? AND slot < ? AND status <> 'complete'`,
       now - NOTICE_HISTORY_MS, currentSlot('warnings', now));
     return {
@@ -6553,8 +6612,10 @@ class AlertCollection {
     const dashboard = this.dashboardHeads(now);
     this.roadPush?.attachEventIds(dashboard.zones);
     const fsmDisplay = this.fsmDisplay(now);
-    const report = { ok: true, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
-    const until = Math.min(ended.until, nextMinuteChange(now));
+    const scheduler = this.head('scheduler').lastRunAt ?? null;
+    const schedulerOverdue = !Number.isFinite(scheduler) || now - scheduler > 180000;
+    const report = { ok: true, scheduler, schedulerOverdue, ...dashboard, ...(fsmDisplay ? { fsmDisplay } : {}), ended: ended.rows, cursor: latest.id ?? 0 };
+    const until = Math.min(ended.until, nextMinuteChange(now), schedulerOverdue ? Infinity : scheduler + 180001);
     const snapshot = crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report))).then(hash => {
       const version = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
       return { etag: `"${version}"`, body: { ...report, version } };
@@ -6644,9 +6705,32 @@ class AlertCollection {
       if (type === 'attempt') conditions.push("kind = 'attempt'");
       if (type === 'gap') conditions.push("kind IN ('gap', 'gap_recovered')");
       if (type === 'event') conditions.push("kind NOT IN ('attempt', 'gap', 'gap_recovered')");
-      const records = [...this.sql.exec(
-        `SELECT * FROM alert_history WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT ?`, ...parameters, limit + 1
-      )];
+      // For a short window starting at cursor zero, the source/id index can
+      // walk weeks of unrelated rows. Sort only matching IDs in the covering
+      // slot index, then fetch one page of payloads. Backfills can arrive out
+      // of slot order, so both the page boundary and the response use id.
+      const bySlot = after === 0 && from > 0 && to - from <= NOTICE_HISTORY_MS && type !== 'gap';
+      if (bySlot && !source) {
+        // The first column of the slot index must be constrained even on the combined feed.
+        const channels = [...Object.keys(SCHEDULE), 'notices'];
+        conditions.push(`source IN (${channels.map(() => '?').join(',')})`);
+        parameters.push(...channels);
+      }
+      const where = conditions.join(' AND ');
+      const gapIndex = type === 'gap' ? ' INDEXED BY alert_history_gaps' : '';
+      const query = bySlot
+        ? `SELECT * FROM alert_history WHERE id IN (
+             SELECT id FROM alert_history INDEXED BY alert_history_source_slot
+             WHERE ${where} ORDER BY id LIMIT ?
+           ) ORDER BY id`
+        : `SELECT * FROM alert_history${gapIndex} WHERE ${where} ORDER BY id LIMIT ?`;
+      const result = this.sql.exec(query, ...parameters, limit + 1);
+      const records = [...result];
+      // Read the finished cursor, never re-run the query or log payloads.
+      if (result.rowsRead >= 1000) console.warn({
+        event: 'alert_history_rows_read', source: source || 'all', type: type || 'all',
+        path: bySlot ? 'slot' : gapIndex ? 'gap' : 'cursor', rowsRead: result.rowsRead
+      });
       const items = records.slice(0, limit).map(row => ({ ...row, data: JSON.parse(row.data) }));
       return Response.json({ ok: true, items, cursor: items.at(-1)?.id ?? after, hasMore: records.length > limit });
     }
@@ -7692,6 +7776,33 @@ async function serveAwsObservations(request, env, ctx, requestUrl) {
     : jsonResponse(request, env, 200, data, noStore);
 }
 
+// Isolate-local throttle plus an edge result shared only during coordinator outages.
+// Never share a pending fetch promise across Worker requests.
+async function emergencyAwsSnapshot(env, ctx) {
+  const path = '/__worker_aws/emergency/r15';
+  const hit = await readEdgeCachedJson(path);
+  const cached = getCached(path) || hit;
+  if (cached?.retryAt > Date.now()) return freshAwsSnapshot(cached.data);
+  const retryAt = Date.now() + 120000;
+  setCached(path, { retryAt }, 120000);
+  let data = null;
+  let until = retryAt;
+  try {
+    const latest = freshAwsSnapshot(await fetchAwsRegions(getServiceKey(env), {
+      getCached, setCached, force: true
+    }));
+    if (latest?.regions.some(row => Number.isFinite(row.obsTemp))) data = latest;
+  } catch (error) {
+    if (Number.isFinite(error.retryAt)) until = Math.max(until, error.retryAt);
+  }
+  const entry = { data, retryAt: until };
+  const ttl = Math.max(1, until - Date.now());
+  setCached(path, entry, ttl);
+  putEdgeCache(ctx, new Request('https://bionda-edge-cache.internal' + path),
+    Response.json(entry, { headers: { 'Cache-Control': 'public, s-maxage=' + Math.ceil(ttl / 1000) } }));
+  return freshAwsSnapshot(data);
+}
+
 async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitForRefresh) {
   let status = 503;
   let payload = { ok: false, code: 'AWS_REFRESH_UNAVAILABLE', error: 'AWS 공통 갱신 상태 확인 지연' };
@@ -7722,6 +7833,16 @@ async function serveSharedAwsObservations(request, env, ctx, awsCacheReq, waitFo
     return jsonResponse(request, env, 200, {
       ...previous, servedFromLastGood: true, sourceError: { code, error, upstreamStatus }
     });
+  }
+  if (env.AWS_EMERGENCY_READS === '1' && request.method === 'GET' && !waitForRefresh &&
+      payload.code === 'AWS_REFRESH_UNAVAILABLE' && status === 503) {
+    const fallback = await emergencyAwsSnapshot(env, ctx);
+    if (fallback?.regions.some(row => Number.isFinite(row.obsTemp))) {
+      return jsonResponse(request, env, 200, {
+        ...fallback, emergencyRead: true,
+        sourceError: { code: payload.code, error: '공통 갱신 지연 · 기상청 직접 조회' }
+      });
+    }
   }
   return jsonResponse(request, env, status, payload);
 }
@@ -7863,6 +7984,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = {
       status: list._stale ? 'degraded' : 'healthy',
       confirmed: !list._stale,
+      checkedAt: list._checkedAt ?? null,
       nationalActiveCount: list.length,
       stale: Boolean(list._stale)
     };
@@ -8300,14 +8422,14 @@ export function __resetWorkerCaches() {
   workerHourlyRevalidateUntil = 0;
 }
 
-async function fetchOfficialWarningNotices(env, from, until, backfill = false) {
+async function fetchOfficialWarningNotices(env, from, until, backfill = false, timeoutMs) {
   const key = getServiceKey(env);
   if (!key) throw new Error('기상청 특보 인증키 미설정');
   const u = new URL('https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php');
   const stamp = ms => datePart(kst(ms)) + timePart(kst(ms));
   u.search = new URLSearchParams({ stn: '0', tmfc1: stamp(from), tmfc2: stamp(until),
     disp: '0', help: '2', authKey: deEncodedKey(key) });
-  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices);
+  return readWarningRows(u, backfill ? 'notices-backfill' : 'notices-current', parseWarningNotices, timeoutMs);
 }
 
 function collectionSources(env) {
@@ -8319,7 +8441,7 @@ function collectionSources(env) {
     // first response, one quick retry and (after live success) one gap.
     warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
       late ? 15000 : attempt === 1 ? 20000 : 10000),
-    officialWarnings: (from, until, backfill) => fetchOfficialWarningNotices(env, from, until, backfill),
+    officialWarnings: (from, until, backfill, timeoutMs) => fetchOfficialWarningNotices(env, from, until, backfill, timeoutMs),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
     frg: slot => fetchFrgCollectionSlot(env, slot)
@@ -8492,8 +8614,11 @@ export default {
       const cctvLastGoodEdgeReq = new Request('https://bionda-edge-cache.internal/__last_good/cctv');
       const edgeCache = globalThis.caches?.default || null;
 
-      const renew = () => withInFlight(cctvCacheKey, async () => {
-        const payload = await buildCctvPayload(env);
+      const renew = (timeoutMs) => withInFlight(cctvCacheKey, async () => {
+        const payload = await buildCctvPayload(env, fetch, timeoutMs);
+        if (!payload.cctvs?.length) {
+          throw Object.assign(new Error('ITS CCTV 목록이 비어 있습니다.'), { code: 'UPSTREAM_EMPTY' });
+        }
         setCached(cctvCacheKey, payload, CCTV_CACHE_TTL_SECONDS * 1000);
         setCached(cctvLastGoodKey, payload, CCTV_STALE_MAX_SECONDS * 1000);
         if (edgeCache) {
@@ -8526,7 +8651,8 @@ export default {
         if (cached?.ok && age >= 0 && left > 0) {
           setCached(cctvCacheKey, cached, left * 1000);
           setCached(cctvLastGoodKey, cached, (CCTV_STALE_MAX_SECONDS - age) * 1000);
-          if (left <= 120 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
+          // The dashboard checks every five minutes. Renew on the last poll before expiry.
+          if (left <= 300 && ctx?.waitUntil && !getCached('cctv-renew-after')) {
             setCached('cctv-renew-after', true, 60000);
             ctx.waitUntil(renew().catch(() => {}));
           }
@@ -8557,6 +8683,17 @@ export default {
               'Cache-Control': 'no-store'
             });
           }
+        }
+        // 만료된 영상 주소를 재사용하지 않고, 직접 ITS 조회가 시간 초과된 경우에만 한 번 더 시도한다.
+        if (!refresh && code === 'UPSTREAM_TIMEOUT' && !String(env.CCTV_SOURCE_URL || '').trim()
+            && !getCached('cctv-retry-after')) {
+          setCached('cctv-retry-after', true, 60000);
+          try {
+            const recovered = await renew(4000);
+            return jsonResponse(request, env, 200, { ...recovered, cache: 'MISS' }, {
+              'X-Cache': 'MISS', 'X-CCTV-Retry': '1', 'Cache-Control': `public, max-age=${CCTV_CACHE_TTL_SECONDS}`
+            });
+          } catch { /* 원래 시간 초과를 반환해 Pages의 동일 원천 재요청을 막는다. */ }
         }
         return jsonResponse(
           request,
