@@ -111,6 +111,43 @@ export function renderSharedAlerts(target, report, delayed, { showWarningTime = 
   if (!endedList.children.length) appendLine(endedList, '최근 24시간에 확인된 종료 이력 없음');
 }
 
+function createCollectorNotice(notice) {
+  const pinAfter = 20 * minute;
+  let previousState;
+  let hideTimer, pinTimer;
+  return (report, delayed) => {
+    if (!notice) return;
+    const warnings = report?.sources.warnings;
+    const outage = delayed && (report?.schedulerOverdue && report.scheduler
+      ? '경보 수집 3분 초과 지연 · 기상청 특보 직접 확인'
+      : '경보 수집 확인 불가 · 기상청 특보 직접 확인');
+    // Cursor changes and late backfills do not restart the same reception gap.
+    const completed = warnings?.lastCompleteAt ?? warnings?.lastReceivedAt;
+    const state = outage || (warnings?.stale ? (completed ?? 'unknown') : 'healthy');
+    if (state === previousState) return;
+    previousState = state;
+    clearTimeout(hideTimer);
+    clearTimeout(pinTimer);
+    const label = notice.querySelector('span');
+    notice.hidden = !outage && !warnings?.stale;
+    if (outage || notice.hidden) {
+      label.textContent = outage || '';
+      return;
+    }
+    const pin = () => {
+      label.textContent = '기상특보 20분 이상 수신 지연 · 기상청 특보 직접 확인';
+      notice.hidden = false;
+    };
+    const age = Number.isFinite(completed) && completed > 0 ? Math.max(0, Date.now() - completed) : 0;
+    if (age >= pinAfter) return pin();
+    label.textContent = '기상특보 수신 지연 · 기상청 특보 직접 확인';
+    notice.hidden = false;
+    const remaining = pinAfter - age;
+    if (remaining > 10_000) hideTimer = setTimeout(() => { notice.hidden = true; }, 10_000);
+    pinTimer = setTimeout(pin, remaining);
+  };
+}
+
 export function startSharedAlertFeed(onChange) {
   let report = null;
   let mode = 'checking';
@@ -118,25 +155,9 @@ export function startSharedAlertFeed(onChange) {
   let running = false;
   let timer;
   let lastCursor = -1;
-  let lastNotice = '';
-  let noticeTimer;
+  const updateNotice = createCollectorNotice(document.getElementById('collectorNotice'));
   const publish = () => {
-    const notice = document.getElementById('collectorNotice');
-    if (notice) {
-      const message = delayed
-        ? report?.schedulerOverdue && report.scheduler ? '경보 수집 3분 초과 지연 · 기상청 특보 직접 확인' : '경보 수집 확인 불가 · 기상청 특보 직접 확인'
-        : report?.sources.warnings.stale ? '기상특보 수신 지연 · 기상청 특보 직접 확인' : '';
-      // A new dashboard cursor is not a new delay. Collector outages stay visible.
-      if (message !== lastNotice) {
-        lastNotice = message;
-        clearTimeout(noticeTimer);
-        notice.hidden = !message;
-        notice.querySelector('span').textContent = message;
-        if (message && !delayed) {
-          noticeTimer = setTimeout(() => { notice.hidden = true; }, 10_000);
-        }
-      }
-    }
+    updateNotice(report, delayed);
     onChange({ report, mode, delayed });
   };
   const refresh = async () => {
