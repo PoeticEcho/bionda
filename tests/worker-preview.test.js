@@ -4,7 +4,7 @@ const { usePreviewConfig } = require('../scripts/prepare-worker-preview.cjs');
 
 test('미리보기 설정은 지정된 Workers CI 브랜치에서만 선택한다', () => {
   const env = { WORKERS_CI: '1', WORKERS_CI_BRANCH: 'codex/bionda-safety' };
-  for (const stage of ['safety', 'consistency', 'operations', 'warning-reliability', 'warning-freshness-15', 'stage2-p2', 'rwis-hud', 'stage3-hotfix', 'warning-empty-confirmation']) {
+  for (const stage of ['safety', 'consistency', 'operations', 'warning-reliability', 'warning-freshness-15', 'stage2-p2', 'rwis-hud', 'stage3-hotfix', 'warning-empty-confirmation', 'hotfix91']) {
     assert.equal(usePreviewConfig({ ...env, WORKERS_CI_BRANCH: 'codex/bionda-' + stage }), true);
   }
   for (const change of [{ WORKERS_CI: undefined }, { CF_PAGES: '1' }, { WORKERS_CI_BRANCH: 'main' },
