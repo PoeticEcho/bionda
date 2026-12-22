@@ -118,14 +118,24 @@ export function startSharedAlertFeed(onChange) {
   let running = false;
   let timer;
   let lastCursor = -1;
+  let lastNotice = '';
+  let noticeTimer;
   const publish = () => {
     const notice = document.getElementById('collectorNotice');
     if (notice) {
       const message = delayed
         ? report?.schedulerOverdue && report.scheduler ? '경보 수집 3분 초과 지연 · 기상청 특보 직접 확인' : '경보 수집 확인 불가 · 기상청 특보 직접 확인'
         : report?.sources.warnings.stale ? '기상특보 수신 지연 · 기상청 특보 직접 확인' : '';
-      notice.hidden = !message;
-      notice.querySelector('span').textContent = message;
+      // A new dashboard cursor is not a new delay. Collector outages stay visible.
+      if (message !== lastNotice) {
+        lastNotice = message;
+        clearTimeout(noticeTimer);
+        notice.hidden = !message;
+        notice.querySelector('span').textContent = message;
+        if (message && !delayed) {
+          noticeTimer = setTimeout(() => { notice.hidden = true; }, 10_000);
+        }
+      }
     }
     onChange({ report, mode, delayed });
   };
