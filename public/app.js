@@ -1398,7 +1398,7 @@ export function board() {
         condStr += ` (적설 ${n(o.snowDepth, 1)}cm)`;
       }
       const srcTag = Number.isFinite(tempVal)
-        ? el('span', hasObsTemp ? (o?._fromSnapshot ? '저장실측' : '실측') : (w?.provisional ? '모델 · 실측 수신 중' : '모델'), `src-micro-tag ${hasObsTemp ? 'is-obs' : 'is-model'}`)
+        ? el('span', hasObsTemp ? (o?._fromSnapshot ? '저장실측' : o?.held ? '직전 실측' : '실측') : (w?.provisional ? '모델 · 실측 수신 중' : '모델'), `src-micro-tag ${hasObsTemp ? 'is-obs' : 'is-model'}`)
         : null;
       if (srcTag) {
         srcTag.title = hasObsTemp
@@ -1501,9 +1501,10 @@ function renderDetail() {
   $('humidity').textContent = `상대습도 ${n(hum, 0)}% · 풍속 ${n(wind, 1)} m/s`;
 
   const roadParts = [];
+  if (o?.held) roadParts.push('최신 노면 실측 확인 지연 · 직전 관측');
   if (o?.roadStationName && Number.isFinite(o.roadTemp)) {
     const typeNote = o.roadStationType?.includes('결빙') ? '(결빙취약교량)' : '';
-    roadParts.push(`🛣️ ${o.roadStationName}${typeNote} 광학 노면온도 ${o.roadTemp.toFixed(1)}°C (${o.surfaceState || '건조'})`);
+    roadParts.push(`🛣️ ${o.roadStationName}${typeNote} 광학 노면온도 ${o.roadTemp.toFixed(1)}°C (${o.surfaceState || '상태 미확인'})`);
   }
   if (o?.bridgeStationName && o.bridgeStationName !== o.roadStationName && Number.isFinite(o.bridgeRoadTemp)) {
     roadParts.push(`🌉 결빙취약교량 ${o.bridgeStationName} 노면 ${o.bridgeRoadTemp.toFixed(1)}°C`);
@@ -1634,7 +1635,7 @@ function renderDetail() {
     const stnName = o?.roadStationName || rr?.stationName || o?.name || null;
     const stnKm = o?.roadMilepostKm ?? rr?.stationKm;
     const stnDist = o?.roadDistanceKm ?? rr?.stationDistanceKm;
-    const trTxt = Number.isFinite(o?.roadTemp) ? `실측 노면 ${o.roadTemp.toFixed(1)}°C (${o.surfaceState || '건조'})` : '도로기상 연계 중';
+    const trTxt = Number.isFinite(o?.roadTemp) ? `${o.held ? '직전 관측' : '실측'} 노면 ${o.roadTemp.toFixed(1)}°C (${o.surfaceState || '상태 미확인'})` : '도로기상 연계 중';
     const bridgeTxt = o?.bridgeStationName && o.bridgeStationName !== o.roadStationName && Number.isFinite(o.bridgeRoadTemp)
       ? ` · 결빙취약교량 ${o.bridgeStationName} ${o.bridgeRoadTemp.toFixed(1)}°C`
       : '';

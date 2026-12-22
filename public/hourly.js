@@ -1080,7 +1080,7 @@ async function fetchShortTerm12Data(optsOrForce = false) {
       const endpoint = apiUrl('/api/short-term-12?' + qs);
       const r = await fetch(endpoint, {
         signal: AbortSignal.timeout(26000),
-        ...((force || revalidate) ? { cache: 'no-store' } : {})
+        cache: 'no-store'
       });
       if (r.ok) {
         const batch = await r.json();
@@ -1102,12 +1102,14 @@ async function fetchShortTerm12Data(optsOrForce = false) {
             updateSourceStatus();
             return;
           }
-          const isEdgeLastGood = Boolean(data?.sources?.servedFromLastGood && !revalidate && !force);
+          const freshness = getForecastFreshness(data, nowMs);
+          const isEdgeLastGood = freshness.servedFromLastGood;
+          const shouldRevalidate = !revalidate && !force && (isEdgeLastGood || freshness.stale);
           state.payload = data;
           state.fromSnapshot = false;
           state.fromCache = false;
           state.fromLastGood = isEdgeLastGood;
-          state.isRevalidating = isEdgeLastGood;
+          state.isRevalidating = shouldRevalidate;
           state.cacheSavedAt = nowMs;
           state.lastLoadedAt = nowMs;
           lastLoadedHourKst = cacheHourKey(nowMs);
@@ -1132,7 +1134,7 @@ async function fetchShortTerm12Data(optsOrForce = false) {
               setTimeout(() => updateSourceStatus(), 4600);
             }
           }
-          if (canPromoteForecastSnapshot(data)) {
+          if (canPromoteForecastSnapshot(data) && !freshness.stale) {
             const generatedMs = Date.parse(data.updatedAt);
             const savedMs = Number.isFinite(generatedMs) && generatedMs <= nowMs ? generatedMs : nowMs;
             writePageCache(HOURLY_CACHE_KEY, { scope: hourlyCacheScope(), data, nowMs: savedMs });
@@ -1141,8 +1143,8 @@ async function fetchShortTerm12Data(optsOrForce = false) {
           updateSourceStatus();
           renderSheet();
           if ($('detailDialog')?.open && state.selectedRegionId) openRegionDetail(state.selectedRegionId);
-          // Edge가 공유 Last-Good 스냅샷을 0.1초 내에 먼저 내려준 경우: 화면 표출 직후 조용히 백그라운드 최신화 수행
-          if (isEdgeLastGood) {
+          // 직전 발표 또는 저장본은 한 번만 일반 재검증한다.
+          if (shouldRevalidate) {
             lastGoodRevalidateTimer = setTimeout(() => {
               lastGoodRevalidateTimer = null;
               fetchShortTerm12Data({ revalidate: true, silent: true });

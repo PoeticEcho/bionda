@@ -514,9 +514,11 @@ export class AlertCollection {
       const head = this.head('warnings');
       if (head.retryAt > now || head.lastExpectedSlot !== slot || head.lastCompleteSlot === slot) return null;
       const token = crypto.randomUUID();
-      const [row] = this.sql.exec(`UPDATE alert_slots SET attempts = 2, token = ?, lease_until = ?, attempt_minute = ?
+      // Keep the scheduled attempt's minute. A quick retry crossing :00 must
+      // not consume the next cron opportunity. Token and lease still serialize it.
+      const [row] = this.sql.exec(`UPDATE alert_slots SET attempts = 2, token = ?, lease_until = ?
         WHERE source = 'warnings' AND slot = ? AND status = 'failed' AND attempts = 1 AND token IS NULL
-        RETURNING slot`, token, now + 55000, Math.floor(now / MINUTE), slot);
+        RETURNING slot`, token, now + 55000, slot);
       return row ? { slot, token, late: false, attempt: 2, quick: true } : null;
     });
   }

@@ -18,6 +18,7 @@ export function refreshObservationWithStations(obs, stations) {
 
   return {
     ...obs,
+    held: Boolean(primary?.held || nearestRoad?.held),
     time: primary?.time || nearestRoad?.time || obs.time,
     temp: primary?.temp ?? obs.temp,
     humidity: primary?.humidity ?? obs.humidity,

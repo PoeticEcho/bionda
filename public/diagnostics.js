@@ -2,7 +2,7 @@ import * as forecastFreshnessModule from './forecast-freshness.js';
 import { renderOfficialWarningNotices, warningHealthText } from './official-warning-notices.js';
 import { apiUrl, getApiBase, sanitizeApiBase, setApiBase } from './config.js';
 import { CORRIDOR_MAP_STATIONS, SHORT13_MAP_LOCATIONS } from './rwis-data.js';
-import { summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations } from './rwis-scope.js?v=tr1-coverage';
+import { separateWarningProbe, summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations } from './rwis-scope.js?v=probe91';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
@@ -153,6 +153,7 @@ export function evaluateWarningsHealth(healthPayload, wrnPayload) {
     status: stale ? 'degraded' : 'healthy',
     confirmed: !stale,
     nationalActiveCount: count,
+    fromCollector: Boolean(wrnPayload.fromCollector),
     checkedAt: wrnPayload.updatedAt ?? null,
     stale,
     runtime
@@ -260,7 +261,7 @@ if (typeof document !== 'undefined') {
             ${kvRow('14번 노선 전체 수신', ro.totalStations != null ? `${ro.totalStations}개소` : '—')}
             ${ro.missingRoadStationIds?.length ? kvRow('노면온도 결측', CORRIDOR_MAP_STATIONS.filter(s => ro.missingRoadStationIds.includes(s.stnId)).map(s => s.shortName).join(' · ')) : ''}
             ${ro.reasonCodes?.includes('KMA_14208_MISSING') ? kvRow('거창휴게소 14208', '기상청 관측값 결측 · 대체 없음') : ''}
-            ${kvRow('자료 시각', ro.status === 'checking' ? '—' : ro.stale ? '직전 정상본 유지 중' : ro.error || ro.delayed ? '수신 지연' : '최신 회차 수신')}
+            ${kvRow('자료 시각', ro.status === 'checking' ? '—' : ro.missingBatchTm ? '최신 0/7 · 직전 관측 표시' : ro.stale ? '직전 정상본 유지 중' : ro.error || ro.delayed ? '수신 지연' : '최신 회차 수신')}
           </div>
         </article>
       `,
@@ -310,7 +311,7 @@ if (typeof document !== 'undefined') {
         <article class="ops-card">
           <div class="ops-card-head"><h2>🚨 기상특보 · 백엔드 설정</h2>${pillHtml(wrn.status)}</div>
           <div class="ops-kv-list">
-            ${kvRow('특보 개별 조회', wrn.status === 'checking' ? '조회 중…' : (wrn.confirmed ? '✓ 최신 조회 성공' : (wrn.error || '직전 자료 · 최신 확인 지연')))}
+            ${kvRow('특보 개별 조회', wrn.status === 'checking' ? '조회 중…' : (wrn.collectorVerified ? '개별 조회 지연 · 예약 수집 최신본 사용' : wrn.confirmed ? '✓ 최신 조회 성공' : (wrn.error || '직전 자료 · 최신 확인 지연')))}
             ${kvRow('개별 조회 기준', wrn.checkedAt ? fmtTime(wrn.checkedAt) : '—')}
             ${kvRow('전국 발효 특보 행수', wrn.nationalActiveCount != null ? `${wrn.nationalActiveCount}건` : '—')}
             ${kvRow('예보/도로/CCTV 키 구성', wrn.runtime ? `${wrn.runtime.forecastConfigured ? '예보✓' : '예보✗'} · ${wrn.runtime.roadConfigured ? '도로✓' : '도로✗'} · ${wrn.runtime.cctvConfigured ? 'CCTV✓' : 'CCTV✗'}` : '—')}
@@ -384,6 +385,7 @@ if (typeof document !== 'undefined') {
     alertSources.replaceChildren();
     alertGaps.replaceChildren();
     let collectorHealth = 'degraded';
+    let collectorReport;
     let warningBacklog = 0;
     const alertTask = async () => {
       try {
@@ -393,6 +395,7 @@ if (typeof document !== 'undefined') {
         const schedulerAge = Number.isFinite(data.scheduler) ? Date.now() - data.scheduler : Infinity;
         alertStatus.textContent = schedulerAge > 180000 ? '예약 실행 확인 지연' : '예약 실행 중';
         const collector = summarizeAlertCollector(data);
+        collectorReport = collector;
         collectorHealth = collector.status;
         warningBacklog = collector.warningBacklogOnly ? collector.warningHealth.unresolved : 0;
         addLine(alertSources, warningHealthText(data.warningHealth));
@@ -499,6 +502,7 @@ if (typeof document !== 'undefined') {
       await Promise.allSettled(tasks);
       if (gen !== activeRunGen) return;
 
+      state.warnings = separateWarningProbe(state.warnings, collectorReport);
       const cardStatuses = Object.entries(state).filter(([key]) => key !== 'staticForecast').map(([, pipeline]) => pipeline.status);
       const coreStatuses = [...cardStatuses, collectorHealth];
       const overallStatus = coreStatuses.includes('critical')
@@ -513,6 +517,8 @@ if (typeof document !== 'undefined') {
         : collectorHealth === 'healthy' && state.warnings.status === 'degraded'
           && Object.entries(state).every(([k, v]) => ['warnings', 'staticForecast'].includes(k) || v.status === 'healthy')
           ? '⚠️ 예약 수집 정상 · 특보 개별 조회 지연'
+        : overallStatus === 'healthy' && state.warnings.collectorVerified
+          ? '예약 수집 정상 · 특보 개별 조회 지연으로 예약 수집 최신본 사용'
         : overallStatus === 'healthy'
           ? '✅ 현재 실시간 자료 수신 정상'
           : overallStatus === 'degraded'
