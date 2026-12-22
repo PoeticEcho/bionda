@@ -8,7 +8,7 @@ import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
 import { cctvDirectoryAge, fetchCctvDirectory, watchCameraProgress } from './cctv-request.js?v=ttl2';
-import { cameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
+import { cameraDirectory, cameraForPoint, rwisCameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
 import {
   readPageCache,
   writePageCache,
@@ -1161,7 +1161,7 @@ function renderCorridorMap(enriched) {
     lx += 146;
   }
   out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="16" font-weight="750">${esc(stampHeadline)} · ${dirLabel}</text>`);
-  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(15개소) · CCTV 62지점</text>`);
+  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(15개소) · 광주대구선 CCTV</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 48}" text-anchor="end" fill="${isLight ? '#4f7477' : '#6f91b4'}" font-size="13.5" font-weight="600">구간 클릭: 상세 · IC/터널 클릭: 인근 실시간 CCTV 재생</text>`);
 
   out.push('</svg>');
@@ -2000,26 +2000,8 @@ function getMainCctvEntries() {
   // /api/cctv 수신 전 임시 보조: RWIS status의 ITS 매칭 카메라만 사용
   const rwisPts = state.rwisStatus?.cctv?.points;
   if (Array.isArray(rwisPts) && rwisPts.length) {
-    const fallback = [];
-    for (const pt of rwisPts) {
-      const its = Array.isArray(pt.its) ? pt.its.find(x => x?.url) : null;
-      if (!its?.url) continue;
-      fallback.push({
-        camera: {
-          id: pt.cctvId || pt.id,
-          name: its.name || pt.name,
-          url: its.url,
-          format: its.format || 'HLS',
-          x: pt.lon,
-          y: pt.lat
-        },
-        displayName: pt.name,
-        km: Number(pt.km),
-        position: `${Number(pt.km).toFixed(2)}k`,
-        record: { id: pt.cctvId || pt.id, name: pt.name, km: Number(pt.km), basis: pt.kmSource || '공식', directions: '대구·광주' }
-      });
-    }
-    if (fallback.length) return fallback.sort((a, b) => a.km - b.km);
+    const fallback = rwisCameraDirectory(rwisPts);
+    if (fallback.length) return fallback;
   }
   return corridorCatalog.map(record => catalogCameraEntry(record.id));
 }
@@ -2110,7 +2092,7 @@ function renderCctvList() {
     }
     if (state.cctvFac !== 'all' && classifyEntryFacility(entry) !== state.cctvFac) return false;
     if (q) {
-      const hay = `${entry.displayName} ${entry.position} ${entry.camera?.name || ''} ${entry.record?.id || ''}`.toLowerCase();
+      const hay = `${entry.displayName} ${entry.position} ${entry.record?.name || ''} ${entry.camera?.name || ''} ${entry.record?.id || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2127,7 +2109,7 @@ function renderCctvList() {
 
   listEl.innerHTML = filtered.map(entry => {
     const cid = cameraId(entry.camera);
-    const metaSub = entry.record ? `${entry.record.basis} · ${entry.record.directions}` : '광주대구선 실시간 ITS';
+    const metaSub = entry.source;
     return `
       <div class="rwis-cctv-row">
         <div class="rcr-info">
@@ -2138,7 +2120,7 @@ function renderCctvList() {
           <div class="rcr-addr">${esc(metaSub)}</div>
         </div>
         <div class="rcr-btns">
-          <button type="button" class="rcr-play" data-cam-id="${esc(cid)}" ${entry.camera.url ? '' : 'disabled'}>${entry.camera.url ? '▶ 실시간 보기' : '영상 미수신'}</button>
+          <button type="button" class="rcr-play" data-cam-id="${esc(cid)}" ${entry.camera.url ? '' : 'disabled'}>${entry.camera.url ? '▶ 영상 보기' : '영상 미수신'}</button>
         </div>
       </div>
     `;
@@ -2194,13 +2176,13 @@ function playMainCameraEntry(entry) {
   const safeUrl = upgradeStreamUrl(cam.url);
   const cid = cameraId(cam);
 
-  $('rwisModalTitle').textContent = `📹 ${entry.displayName} · 노면 살얼음 CCTV`;
-  $('rwisModalSub').textContent = `${entry.position} · 광주대구선 (${entry.record?.directions || '양방향'})`;
+  $('rwisModalKm').textContent = entry.position;
+  $('rwisModalName').textContent = entry.displayName;
+  $('rwisModalSub').textContent = entry.source;
   const standaloneUrl = new URL('cctv.html', location.href);
   standaloneUrl.searchParams.set('id', cid);
   if (entry.record) standaloneUrl.searchParams.set('fallback', entry.record.id);
   $('rwisModalOpenUrl').href = standaloneUrl.href;
-  $('rwisModalMeta').textContent = '로드플러스·ITS 실시간 CCTV (새로고침 시 최신 스트림 토큰 갱신)';
   setModalOverlay(false);
   if (!safeUrl) {
     setModalOverlay(true, '영상 미수신', `${entry.displayName} 영상 주소를 새로고침으로 다시 확인할 수 있습니다.`);
@@ -2286,20 +2268,8 @@ function openPointCctvByName(name, km = NaN) {
     setSideTab('cctv');
     return;
   }
-  const norm = s => String(s || '').replace(/\s+/g, '').replace(/(IC|JC|TN)$/i, '').toLowerCase();
-  const target = norm(name);
-  let idx = target
-    ? entries.findIndex(e => norm(e.displayName) === target || norm(e.displayName).includes(target) || target.includes(norm(e.displayName)))
-    : -1;
-  if (idx < 0 && Number.isFinite(km)) {
-    let bestD = Infinity;
-    entries.forEach((e, i) => {
-      const d = Math.abs(e.km - km);
-      if (d < bestD) { bestD = d; idx = i; }
-    });
-  }
-  if (idx < 0) idx = 0;
-  if (entries[idx].camera.url) openMainCamera(entries[idx]);
+  const entry = cameraForPoint(entries, name, km);
+  if (entry?.camera.url) openMainCamera(entry);
   else setSideTab('cctv');
 }
 

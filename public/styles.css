@@ -2827,6 +2827,13 @@ body.dark-mode .icehour[data-rank="2"] { background: #421c19; color: #fca5a5; bo
 }
 .camera-picker[open] summary { border-radius: var(--control-radius) var(--control-radius) 0 0; }
 .camera-picker[open] summary::after { transform: rotate(225deg); margin-bottom: -3px; }
+.camera-source {
+  display: block;
+  font-size: 12px;
+  opacity: .85;
+  text-align: right;
+}
+.camera-source:empty { display: none; }
 .camera-mileage {
   margin-inline-start: auto;
   border-radius: 4px;

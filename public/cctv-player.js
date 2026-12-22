@@ -37,13 +37,15 @@ export function mountCctv(root, query, title) {
   const retry = document.createElement('button');
   retry.type = 'button';
   retry.textContent = '↻ 새로고침';
-  title.textContent = '노면 살얼음 CCTV';
+  title.textContent = '광주대구선 CCTV';
   const actions = document.createElement('div');
   actions.className = 'cctv-tools';
   actions.append(previousButton, nextButton, link, retry);
+  const source = document.createElement('small');
+  source.className = 'camera-source';
   const notice = document.createElement('p');
-  notice.textContent = '로드플러스에서 제공하는 짧은 영상으로, 실제 상황보다 늦게 표시될 수 있습니다. 근무 중 실시간 영상은 업무망이나 모바일교통상황실 앱에서 확인하세요.';
-  root.replaceChildren(status, picker, video, actions, notice);
+  notice.textContent = 'ITS 제공 영상은 실제 상황보다 늦게 표시될 수 있습니다. 실시간 확인은 업무망이나 모바일교통상황실 앱을 이용하세요.';
+  root.replaceChildren(status, picker, source, video, actions, notice);
   let hls;
   let entries = [];
   let selected = null;
@@ -77,7 +79,8 @@ export function mountCctv(root, query, title) {
     stop();
     selected = entry;
     const camera = entry.camera;
-    title.textContent = `${entry.displayName} · 노면 살얼음 CCTV`;
+    if (root.id === 'standaloneCctv') document.title = `${entry.displayName} · ${entry.position} | 광주대구선 CCTV`;
+    source.textContent = entry.source;
     name.textContent = entry.displayName;
     mileage.textContent = entry.position;
     const label = entry.displayName + ' · ' + entry.position;
@@ -170,6 +173,7 @@ export function mountCctv(root, query, title) {
         const mark = document.createElement('small');
         mark.className = 'camera-mileage';
         mark.textContent = entry.position;
+        row.title = entry.source;
         row.append(document.createTextNode(entry.displayName), mark);
         row.onclick = () => {
           picker.open = false;
