@@ -1,3 +1,4 @@
+import * as forecastFreshnessModule from './forecast-freshness.js';
 import { mountRoadSummary, renderRoadSummary, bothDirectionLevel } from './road-summary.js?v=brief6';
 import { gayaMinimum, watchGayaGrids, mountIceHud, sectionRuns } from './rwis-display.js?v=compact4';
 import { RWIS_LINK_GEOMETRY } from './rwis-link-geometry.js';
@@ -7,8 +8,8 @@ import { canReceiveRwisAlert, defaultAlertScope } from './rwis-browser-alerts.js
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
-import { cctvDirectoryAge, fetchCctvDirectory, watchCameraProgress } from './cctv-request.js?v=ttl2';
-import { cameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
+import { cctvDirectoryAge, fetchCctvDirectory, watchCameraProgress } from './cctv-request.js';
+import { cameraDirectory, cameraForPoint, rwisCameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
 import {
   readPageCache,
   writePageCache,
@@ -212,6 +213,7 @@ const state = {
   rwisStatus: null,
   roadStations: [],
   roadObsTm: '',
+  roadObsHeld: false,
   lastRoadObsSyncAt: 0,
   roadTrend: null,
   roadTrendFetchedAt: 0,
@@ -387,10 +389,12 @@ function applyIncomingRoadObs(list, explicitTm = '', { isLive = true } = {}) {
   const bestTm = synced?.tm1 || extractRoadObsTm(bestStations, explicitTm);
   const curTm = state.roadObsTm || extractRoadObsTm(state.roadStations);
   if (curTm && bestTm && bestTm < curTm) return false;
-  const changed = !state.roadStations.length || bestTm !== curTm || bestStations !== state.roadStations;
+  const held = !isLive || (bestStations.length > 0 && bestStations.every(row => row.held));
+  const changed = state.roadObsHeld !== held || !state.roadStations.length || bestTm !== curTm || bestStations !== state.roadStations;
+  state.roadObsHeld = held;
   state.roadStations = bestStations;
   if (bestTm) state.roadObsTm = bestTm;
-  if (isLive) state.lastRoadObsSyncAt = Date.now();
+  if (!held) state.lastRoadObsSyncAt = Date.now();
   return changed;
 }
 
@@ -1161,7 +1165,7 @@ function renderCorridorMap(enriched) {
     lx += 146;
   }
   out.push(`<text x="28" y="${footY + 48}" fill="${isLight ? '#35585b' : '#8fb2d4'}" font-size="16" font-weight="750">${esc(stampHeadline)} · ${dirLabel}</text>`);
-  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(15개소) · CCTV 62지점</text>`);
+  out.push(`<text x="${G.w - 28}" y="${footY + 24}" text-anchor="end" fill="${isLight ? '#2a5053' : '#9bb8d6'}" font-size="14.5" font-weight="700">출처 · 기상청 RWIS · 도로기상관측(14) · 단기예보(15개소) · 광주대구선 CCTV</text>`);
   out.push(`<text x="${G.w - 28}" y="${footY + 48}" text-anchor="end" fill="${isLight ? '#4f7477' : '#6f91b4'}" font-size="13.5" font-weight="600">구간 클릭: 상세 · IC/터널 클릭: 인근 실시간 CCTV 재생</text>`);
 
   out.push('</svg>');
@@ -1608,6 +1612,7 @@ function renderRoadGaps() {
     }
   }
   gapMessages = roadWatch?.at === parseKmaStampMs(tm) ? roadGapMessages(roadWatch, formatKstHm) : [];
+  if (state.roadObsHeld && tm) gapMessages.unshift('최신 노면 실측 확인 지연 · 직전 관측 표시');
   box.hidden = !gapMessages.length;
   box.textContent = gapMessages.length ? '⚠ ' + gapMessages.join('\n') + '\n기준 ' + formatKstHm(tm) + ' KST · 인접 관측소와 CCTV를 확인하세요.' : '';
 }
@@ -1656,7 +1661,7 @@ function renderSidePanel(enriched) {
     $('kpiMinRoadVal').textContent = `${rt.toFixed(1)}°C`;
     const st = coldest.surfaceState && coldest.surfaceState !== '관측중' ? ` · ${coldest.surfaceState}` : '';
     const observed = formatKstHm(coldest.tm || coldest.tm1 || state.roadObsTm);
-    const lastGood = getRoadObsAgeMs() > 6 * 60000;
+    const lastGood = state.roadObsHeld || getRoadObsAgeMs() > 6 * 60000;
     kpiMinSub.textContent = `${coldest.name}${st}${observed ? ` · ${observed.slice(6)} KST` : ''}${lastGood ? ' · 직전 관측' : ''}`;
   } else {
     kpiMin.className = 'rwis-kpi';
@@ -2000,26 +2005,8 @@ function getMainCctvEntries() {
   // /api/cctv 수신 전 임시 보조: RWIS status의 ITS 매칭 카메라만 사용
   const rwisPts = state.rwisStatus?.cctv?.points;
   if (Array.isArray(rwisPts) && rwisPts.length) {
-    const fallback = [];
-    for (const pt of rwisPts) {
-      const its = Array.isArray(pt.its) ? pt.its.find(x => x?.url) : null;
-      if (!its?.url) continue;
-      fallback.push({
-        camera: {
-          id: pt.cctvId || pt.id,
-          name: its.name || pt.name,
-          url: its.url,
-          format: its.format || 'HLS',
-          x: pt.lon,
-          y: pt.lat
-        },
-        displayName: pt.name,
-        km: Number(pt.km),
-        position: `${Number(pt.km).toFixed(2)}k`,
-        record: { id: pt.cctvId || pt.id, name: pt.name, km: Number(pt.km), basis: pt.kmSource || '공식', directions: '대구·광주' }
-      });
-    }
-    if (fallback.length) return fallback.sort((a, b) => a.km - b.km);
+    const fallback = rwisCameraDirectory(rwisPts);
+    if (fallback.length) return fallback;
   }
   return corridorCatalog.map(record => catalogCameraEntry(record.id));
 }
@@ -2110,7 +2097,7 @@ function renderCctvList() {
     }
     if (state.cctvFac !== 'all' && classifyEntryFacility(entry) !== state.cctvFac) return false;
     if (q) {
-      const hay = `${entry.displayName} ${entry.position} ${entry.camera?.name || ''} ${entry.record?.id || ''}`.toLowerCase();
+      const hay = `${entry.displayName} ${entry.position} ${entry.record?.name || ''} ${entry.camera?.name || ''} ${entry.record?.id || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2127,7 +2114,7 @@ function renderCctvList() {
 
   listEl.innerHTML = filtered.map(entry => {
     const cid = cameraId(entry.camera);
-    const metaSub = entry.record ? `${entry.record.basis} · ${entry.record.directions}` : '광주대구선 실시간 ITS';
+    const metaSub = entry.source;
     return `
       <div class="rwis-cctv-row">
         <div class="rcr-info">
@@ -2138,7 +2125,7 @@ function renderCctvList() {
           <div class="rcr-addr">${esc(metaSub)}</div>
         </div>
         <div class="rcr-btns">
-          <button type="button" class="rcr-play" data-cam-id="${esc(cid)}" ${entry.camera.url ? '' : 'disabled'}>${entry.camera.url ? '▶ 실시간 보기' : '영상 미수신'}</button>
+          <button type="button" class="rcr-play" data-cam-id="${esc(cid)}" ${entry.camera.url ? '' : 'disabled'}>${entry.camera.url ? '▶ 영상 보기' : '영상 미수신'}</button>
         </div>
       </div>
     `;
@@ -2194,13 +2181,13 @@ function playMainCameraEntry(entry) {
   const safeUrl = upgradeStreamUrl(cam.url);
   const cid = cameraId(cam);
 
-  $('rwisModalTitle').textContent = `📹 ${entry.displayName} · 노면 살얼음 CCTV`;
-  $('rwisModalSub').textContent = `${entry.position} · 광주대구선 (${entry.record?.directions || '양방향'})`;
+  $('rwisModalKm').textContent = entry.position;
+  $('rwisModalName').textContent = entry.displayName;
+  $('rwisModalSub').textContent = entry.source;
   const standaloneUrl = new URL('cctv.html', location.href);
   standaloneUrl.searchParams.set('id', cid);
   if (entry.record) standaloneUrl.searchParams.set('fallback', entry.record.id);
   $('rwisModalOpenUrl').href = standaloneUrl.href;
-  $('rwisModalMeta').textContent = '로드플러스·ITS 실시간 CCTV (새로고침 시 최신 스트림 토큰 갱신)';
   setModalOverlay(false);
   if (!safeUrl) {
     setModalOverlay(true, '영상 미수신', `${entry.displayName} 영상 주소를 새로고침으로 다시 확인할 수 있습니다.`);
@@ -2286,20 +2273,8 @@ function openPointCctvByName(name, km = NaN) {
     setSideTab('cctv');
     return;
   }
-  const norm = s => String(s || '').replace(/\s+/g, '').replace(/(IC|JC|TN)$/i, '').toLowerCase();
-  const target = norm(name);
-  let idx = target
-    ? entries.findIndex(e => norm(e.displayName) === target || norm(e.displayName).includes(target) || target.includes(norm(e.displayName)))
-    : -1;
-  if (idx < 0 && Number.isFinite(km)) {
-    let bestD = Infinity;
-    entries.forEach((e, i) => {
-      const d = Math.abs(e.km - km);
-      if (d < bestD) { bestD = d; idx = i; }
-    });
-  }
-  if (idx < 0) idx = 0;
-  if (entries[idx].camera.url) openMainCamera(entries[idx]);
+  const entry = cameraForPoint(entries, name, km);
+  if (entry?.camera.url) openMainCamera(entry);
   else setSideTab('cctv');
 }
 
@@ -2422,7 +2397,7 @@ function updateStampUI(isError = false) {
   const collected = sharedReport?.sources;
   const display = currentFsmDisplay();
   const sources = [
-    [gapMessages.length ? `노면 실측(결측 ${gapMessages.length}곳)` : '노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations), getRoadObsAgeMs() >= 6 * 60000],
+    [state.roadObsHeld ? '노면 실측(직전)' : gapMessages.length ? `노면 실측(결측 ${gapMessages.length}곳)` : '노면 실측', state.roadObsTm || extractRoadObsTm(state.roadStations), state.roadObsHeld || getRoadObsAgeMs() >= 6 * 60000],
     ['살얼음 FSM', display?.slot ?? (collected ? collected.fsm?.lastReceivedSlot : typeof tm === 'string' ? tm : tm?.FR),
       !display && (collected ? collected.fsm?.stale : core?.tmFallback?.FR || core?.sources?.FR?.status === 'held')],
     ['가시거리 VIR', collected?.vir?.lastReceivedSlot ?? tm?.VR,
@@ -2479,7 +2454,7 @@ function renderRwisSourceStatus(sources) {
   }
   rows.push(
     `AWS 1분 실측 · ${observations.length ? '최신 관측 ' + date(observations.at(-1)) : '미확인'} · 지역별 시각은 예보 표에서 확인`,
-    `기상청 예보 · 단기 발표 ${date(forecast?.shortBase)} · 초단기 발표 ${date(forecast?.ultraBase)}${forecast?.servedFromLastGood || forecast?.status === 'stale' ? ' · 저장본' : ''}`,
+    `기상청 예보 · 단기 발표 ${date(forecast?.shortBase)} · 초단기 발표 ${date(forecast?.ultraBase)}${forecast?.servedFromLastGood ? ' · 저장본' : getForecastFreshness(state.shortTerm13).stale ? ' · 이전 발표' : ''}`,
     '공식 기상특보 · ' + warningHealthText(bulletinHealth, bulletinHealthUnavailable)
   );
   $('rwisSourceStatusRows').replaceChildren(...rows.map(text =>
@@ -2520,6 +2495,22 @@ function renderAll() {
   }
 }
 
+const { getForecastFreshness, isOlderForecastEdition, canPromoteForecastSnapshot } =
+  forecastFreshnessModule.default || globalThis.biondaForecastFreshness;
+
+function applyRoadForecast(data) {
+  if (!data?.ok || !Array.isArray(data.regions)) return false;
+  const current = state.shortTerm13;
+  if (countCompleteShort13Regions() >= 15 && (isOlderForecastEdition(data, current)
+      || data.sources?.mixedGeneration || countCompleteShort13Regions(data) < 15)) return false;
+  state.shortTerm13 = data;
+  if (canPromoteForecastSnapshot(data) && getForecastFreshness(data).status === 'fresh'
+      && data.regions.some(r => r.id === 'gaya')) {
+    writePageCache(HOURLY_CACHE_KEY, { scope: rwisCacheScope(), data });
+  }
+  return true;
+}
+
 function seedSharedCrossTabCaches(scope) {
   let seeded = false;
   if (!state.shortTerm13 || (state.shortTerm13.regions || []).filter(r => Array.isArray(r.hours) && r.hours.length > 0).length < 15) {
@@ -2540,6 +2531,7 @@ function seedSharedCrossTabCaches(scope) {
     const curTm = state.roadObsTm || extractRoadObsTm(state.roadStations);
     if (!state.roadStations.length || (sharedRoad.tm1 && sharedRoad.tm1 > curTm)) {
       state.roadStations = sharedRoad.stations;
+      state.roadObsHeld = sharedRoad.stations.every(row => row.held);
       state.roadObsTm = sharedRoad.tm1 || curTm;
       seeded = true;
     }
@@ -2577,6 +2569,7 @@ function hydrateFromCache() {
     const d = rwisHit.entry.data;
     state.rwisStatus = d.rwisStatus || null;
     state.roadStations = Array.isArray(d.roadStations) ? d.roadStations : [];
+    state.roadObsHeld = Boolean(d.roadObsHeld);
     state.roadObsTm = d.roadObsTm || extractRoadObsTm(state.roadStations);
     state.roadTrend = d.roadTrend || null;
     state.roadTrendFetchedAt = Number.isFinite(d.roadTrendFetchedAt) ? d.roadTrendFetchedAt : (d.roadTrend ? (rwisHit.entry.savedAt || 0) : 0);
@@ -2593,7 +2586,8 @@ function hydrateFromCache() {
     // 핵심 소스 누락, 15개소 불완전, 또는 도로관측(tm1)이 3분 이상 경과한 경우 즉시 백그라운드 재수신!
     if (
       !state.roadStations.length ||
-      getRoadObsAgeMs() >= 3 * 60000 ||
+      state.roadObsHeld || getRoadObsAgeMs() >= 3 * 60000 ||
+      getForecastFreshness(state.shortTerm13).stale ||
       countCompleteShort13Regions() < 15 ||
       !state.warningsPayload?.ok ||
       cctvDirectoryAge(state.cctvPayload).refreshDue
@@ -2617,6 +2611,7 @@ function persistCache() {
       rwisStatus: state.rwisStatus,
       roadStations: state.roadStations,
       roadObsTm: state.roadObsTm,
+      roadObsHeld: state.roadObsHeld,
       roadTrend: state.roadTrend,
       roadTrendFetchedAt: state.roadTrendFetchedAt,
       roadRisk: state.roadRisk,
@@ -2687,7 +2682,7 @@ async function pollRoadObsRealtime({ force = false } = {}) {
       const v = await fetchRoadObsShared({ force, timeoutMs: 10000 });
       const list = Array.isArray(v) ? v : (Array.isArray(v?.stations) ? v.stations : []);
       if (list.length) {
-        const changed = applyIncomingRoadObs(list, v?.tm1 || '', { isLive: true });
+        const changed = applyIncomingRoadObs(list, v?.tm1 || '', { isLive: !v?.stale });
         if (changed || !v?.stale) {
           state.fromCache = false;
           if (!v?.stale && getRoadObsAgeMs() < 10 * 60000) {
@@ -2899,19 +2894,7 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       fetchJsonSafe(`/api/short-term-12?roster=15${forceQs}${hard ? '&refreshShort=1&refreshUltra=1' : ''}`, 30000)
         .then(v => {
           if (gen !== rwisLoadGen) return;
-          if (v?.ok && Array.isArray(v.regions)) {
-            const curShortMs = Date.parse(state.shortTerm13?.sources?.shortBase || '');
-            const inShortMs = Date.parse(v?.sources?.shortBase || '');
-            if (!hard && Number.isFinite(curShortMs) && Number.isFinite(inShortMs) && inShortMs < curShortMs && countCompleteShort13Regions() >= 15) {
-              return;
-            }
-            state.shortTerm13 = v;
-            // hourly.html과 5분 탭 캐시 양방향 공유 (15개소 완전본 + 단일 세대일 때만)
-            if (countCompleteShort13Regions(v) >= 15 && v.regions.some(r => r.id === 'gaya') && !v?.sources?.mixedGeneration) {
-              writePageCache(HOURLY_CACHE_KEY, { scope: rwisCacheScope(), data: v });
-            }
-            markAuxLive();
-          }
+          if (applyRoadForecast(v)) markAuxLive();
         })
         .catch(async e => {
           errors.push(`15개소예보(${e?.message || 'err'})`);
@@ -2941,22 +2924,20 @@ async function loadAllData({ force = false, hard = false, silent = false } = {})
       }, 12000);
     }
 
-    // 15개 지역 단기예보 중 일부 격자가 일시 결측된 경우 10초 후 1회 보완 조회
-    if (countCompleteShort13Regions() < 15) {
+    // A complete roster can still carry the preceding short or ultra edition.
+    const forecastAge = getForecastFreshness(state.shortTerm13);
+    const incomplete = countCompleteShort13Regions() < 15;
+    if (incomplete || forecastAge.stale || forecastAge.servedFromLastGood) {
       short13RetryTimer = setTimeout(async () => {
-        if (document.hidden) return;
+        if (document.hidden || gen !== rwisLoadGen) return;
         try {
-          const retryV = await fetchJsonSafe('/api/short-term-12?roster=15&force=1&refreshUltra=1', 28000, 0);
-          if (retryV?.ok && countCompleteShort13Regions(retryV) > countCompleteShort13Regions()) {
-            state.shortTerm13 = retryV;
-            if (countCompleteShort13Regions(retryV) >= 15 && retryV.regions.some(r => r.id === 'gaya')) {
-              writePageCache(HOURLY_CACHE_KEY, { scope: rwisCacheScope(), data: retryV });
-            }
-            if (getRoadObsAgeMs() < 10 * 60000) persistCache();
-            renderAll();
-          }
+          const retryV = await fetchJsonSafe('/api/short-term-12?roster=15&revalidate=1', 28000, 0);
+          if (gen !== rwisLoadGen || !canPromoteForecastSnapshot(retryV, state.shortTerm13)
+              || !applyRoadForecast(retryV)) return;
+          if (getRoadObsAgeMs() < 10 * 60000) persistCache();
+          renderAll();
         } catch {}
-      }, 10000);
+      }, incomplete ? 10000 : 1500);
     }
 
     if (hard) {
@@ -3502,6 +3483,7 @@ window.addEventListener('storage', e => {
     const curTm = state.roadObsTm || extractRoadObsTm(state.roadStations);
     if (shared?.stations?.length && (!state.roadStations.length || (shared.tm1 && shared.tm1 > curTm))) {
       state.roadStations = shared.stations;
+      state.roadObsHeld = shared.stations.every(row => row.held);
       state.roadObsTm = shared.tm1 || curTm;
       persistCache();
       renderAll();

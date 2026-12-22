@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0c2c30">
-  <meta name="description" content="광주대구선(함양IC~옥포JC) 기상청 도로살얼음(RWIS) · 실측 노면온도(TR1) · 15개 읍면동 1시간 단기예보 · 62지점 CCTV 통합 50인치 TV 상황판">
+  <meta name="description" content="광주대구선(함양IC~옥포JC) 기상청 도로살얼음(RWIS) · 실측 노면온도(TR1) · 15개 읍면동 1시간 단기예보 · 구간별 CCTV 통합 50인치 TV 상황판">
   <meta property="og:type" content="website">
   <meta property="og:title" content="도로살얼음상황판 (RWIS · 노면온도 · 15개소 예보) | 날씨봇 × 비온다?">
-  <meta property="og:description" content="광주대구선 8개 구간 도로살얼음·가시거리, 실측 노면온도(TR1), 15개 읍면동 단기예보 및 62지점 CCTV 통합 관제">
+  <meta property="og:description" content="광주대구선 8개 구간 도로살얼음·가시거리, 실측 노면온도(TR1), 15개 읍면동 단기예보 및 구간별 CCTV 통합 관제">
   <meta property="og:image" content="https://bionda.pages.dev/og-image.jpg">
   <title>도로살얼음상황판 (광주대구선 RWIS · 노면 · 15개소 예보) | 날씨봇 × 비온다?</title>
   <link rel="stylesheet" href="./styles.css?v=s3-ops">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./rwis.css?v=brief6">
+  <link rel="stylesheet" href="./rwis.css?v=cctv-exmap">
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -156,7 +156,7 @@
           <div class="rwis-side-tabs" role="tablist" aria-label="우측 정보 탭">
             <button type="button" class="rwis-side-tab" data-side-tab="short6" role="tab" aria-selected="true">🕒 6H 단기예보</button>
             <button type="button" class="rwis-side-tab" data-side-tab="telemetry" role="tab" aria-selected="false">🛣️ 도로관측</button>
-            <button type="button" class="rwis-side-tab" data-side-tab="cctv" role="tab" aria-selected="false">📹 지점·CCTV <span id="cctvTabCount"></span></button>
+            <button type="button" class="rwis-side-tab" data-side-tab="cctv" role="tab" aria-selected="false">📹 구간별 CCTV <span id="cctvTabCount"></span></button>
           </div>
 
           <!-- Tab 1 (Default TV Main): 특이사항 속보 (24h · 5개 지역 특보) + 6H 15개소 단기예보 표 -->
@@ -304,7 +304,7 @@
     <div class="rwis-modal" role="dialog" aria-modal="true" aria-labelledby="rwisModalTitle">
       <div class="rwis-modal-head">
         <div>
-          <div id="rwisModalTitle" class="rwis-modal-title">노면 살얼음 CCTV</div>
+          <div id="rwisModalTitle" class="rwis-modal-title"><span class="rcr-km" id="rwisModalKm"></span> <span id="rwisModalName">광주대구선 CCTV</span></div>
           <div id="rwisModalSub" class="rwis-modal-sub">광주대구선</div>
         </div>
         <button type="button" id="rwisModalClose" class="rwis-tool-btn" aria-label="닫기">✕ 닫기</button>
@@ -317,7 +317,7 @@
         </div>
       </div>
       <div class="rwis-modal-foot">
-        <span id="rwisModalMeta">로드플러스·ITS 실시간 CCTV (새로고침 시 스트림 주소 갱신)</span>
+        <span id="rwisModalMeta">ITS 제공 영상은 실제 상황보다 늦게 표시될 수 있습니다.</span>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" id="rwisModalPrev" class="rwis-tool-btn cctv-step">◀ 이전<small></small></button>
           <button type="button" id="rwisModalNext" class="rwis-tool-btn cctv-step">다음 ▶<small></small></button>
@@ -329,7 +329,7 @@
   </div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script type="module" src="./rwis.js?v=s3-ops"></script>
+  <script type="module" src="./rwis.js?v=ops91"></script>
   <script type="module" src="./road-push-ui.js?v=warning-details"></script>
 </body>
 </html>

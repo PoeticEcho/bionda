@@ -1,7 +1,7 @@
 import { bindTestHint, selectedDuration, setDurationPicker, mountPermissionGuide, offerInstalledAlertSetup, permissionHelpNeeded, permissionMessage } from './notification-permission-ui.js';
 import {
-  acceptRiskSnapshot, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
-} from './rwis-map-risk.js?v=notification-sections';
+  loadNationwideRisk, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
+} from './rwis-map-risk.js?v=retry91';
 import { placeRoadLabel, roadLabelCollisions, showStationLayer } from './rwis-map-labels.js?v=branch-zoom';
 import {
   browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, deliverRwisTestAlert, fetchRwisAlertObservations,
@@ -863,18 +863,14 @@ async function refreshRisk(force = false) {
   if (force) refreshStatus.textContent = 'RWIS 정보 새로고침 중';
   renderUpdateStatus();
   const observations = weatherEnabled() ? refreshObservationLayer(force) : null;
-  try {
-    const response = await fetch('./api/rwis/nationwide', {
-      cache: force ? 'no-cache' : 'default', signal: AbortSignal.timeout(16000),
-    });
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    const next = await response.json();
-    const accepted = acceptRiskSnapshot(next, snapshot);
-    if (accepted) snapshot = next;
-    riskAvailable = accepted && !next.stale && !next.servedFromLastGood;
-  } catch {
+  const next = await loadNationwideRisk(snapshot, force, () => {
     riskAvailable = false;
-  }
+    refreshStatus.textContent = '전국 위험정보 수신 지연 · 다시 확인 중';
+    renderUpdateStatus();
+  });
+  if (next) snapshot = next;
+  riskAvailable = Boolean(next && !next.stale && !next.servedFromLastGood);
+  refreshStatus.textContent = riskAvailable ? 'RWIS 정보 갱신 완료' : '최신 RWIS 위험정보를 받지 못했습니다.';
   showRisk();
   await observations;
   refreshing = false;
@@ -882,8 +878,6 @@ async function refreshRisk(force = false) {
   refreshButton.disabled = false;
   refreshButton.setAttribute('aria-busy', 'false');
   renderUpdateStatus();
-  if (force) refreshStatus.textContent = riskAvailable && freshRisk(snapshot)
-    ? 'RWIS 정보 새로고침 완료' : '최신 RWIS 위험정보를 받지 못했습니다.';
   await checkWatch();
 }
 

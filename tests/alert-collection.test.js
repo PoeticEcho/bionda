@@ -1031,7 +1031,7 @@ test('특보 7회 연속 첫 시도 타임아웃에서 실제 요청 제한과 �
     await c.collect('warnings', now);
   }
   assert.equal(calls, 21);
-  assert.deepEqual(deadlines, Array(7).fill([20000,10000,10000]).flat());
+  assert.deepEqual(deadlines, Array(7).fill([25000,10000,10000]).flat());
   const {items} = await (await c.fetch(new Request('https://test/history?source=warnings&type=attempt'))).json();
   assert.equal(items.filter(i => i.data.quick).length,7);
   assert.equal(items.filter(i => i.data.status === 'failed').length,14);
@@ -1447,4 +1447,31 @@ test('특보 재확인 불일치 시 기존 경보를 보존하고 연속 두 �
   now += 120000;
   await c.collect('warnings', now);
   assert.deepEqual(c.head('warnings').active, {});
+});
+
+test('느린 첫 응답에만 빈 특보 교차확인 시간을 확보하고 빠른 재시도는 10초를 공유한다', { skip: !DatabaseSync }, async t => {
+  const { WeatherAlertCollection } = await import('../cloudflare/worker.js');
+  const collector = new WeatherAlertCollection(sqliteContext(), { KMA_SERVICE_KEY: 'test' });
+  let ms = 0;
+  t.mock.method(performance, 'now', () => ms);
+  const budgets = [];
+  t.mock.method(AbortSignal, 'timeout', timeout => {
+    budgets.push(timeout);
+    return new AbortController().signal;
+  });
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('disp') === '1') {
+      ms += 200;
+      return new Response('[]');
+    }
+    ms += ms ? 8000 : 23000;
+    return new Response(headingOnly);
+  });
+  const result = await collector.sources.warnings(Date.now(), false, 1);
+  assert.equal(result.warningTiming.remainingMs, 2000);
+  assert.equal(result.warningTiming.confirmBudgetMs, 8000);
+  assert.equal(result.warningTiming.confirmMs, 200);
+  const retry = await collector.sources.warnings(Date.now(), false, 2);
+  assert.equal(retry.warningTiming.confirmBudgetMs, 2000);
+  assert.deepEqual(budgets, [25000, 8000, 10000]);
 });

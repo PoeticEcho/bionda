@@ -76,7 +76,7 @@ import { fetchFsmCollectionSlot, fetchVirCollectionSlot, handleRwisFetch } from 
 import { AlertCollection, WEATHER_ALERT_COLLECTION_NAME } from './weather-alert-collection.js';
 import { CARTO_TILE_PATH, serveCartoTile } from '../lib/carto-tiles.mjs';
 import { RoadPushStore } from './road-push-store.js';
-import { summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations, summarizeRoadFetchFailure, mergeRoadReadings, summarizeServiceHealth } from '../public/rwis-scope.js';
+import { separateWarningProbe, summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations, summarizeRoadFetchFailure, mergeRoadReadings, summarizeServiceHealth } from '../public/rwis-scope.js';
 import { AWS_REFRESH_NAME, AwsRefresh, freshAwsSnapshot } from './aws-refresh.js';
 
 export { AwsRefresh };
@@ -372,7 +372,8 @@ async function fetchShortTerm12(env, optionsOrForce = false, ctx = null) {
   const curHour = timePart(kst(now)).slice(0, 2);
   const cacheKey = shortTerm12FreshCacheKey(now);
   const hit = !bypassTop ? getCached(cacheKey) : null;
-  if (hit) return hit;
+  if (hit && (!opts.revalidate || (getForecastFreshness(hit, now).status === 'fresh'
+      && !hit.sources?.servedFromLastGood))) return hit;
 
   return withInFlight(bypassTop ? `${cacheKey}|force` : cacheKey, async () => {
     let resolvedUBase = null;
@@ -572,10 +573,24 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
     if (!prior && globalThis.caches?.default) {
       try { prior = await (await globalThis.caches.default.match(edgeLastGoodReq))?.json(); } catch {}
     }
-    const offsetsMinutes = [1, 2, 3, 5, 8];
-    let lastStations = [];
-    let lastTm1 = '';
-    for (const off of offsetsMinutes) {
+    const isBranch = String(line) === '14';
+    const deadline = now + 9000; // leave room for the 10s browser and 11s diagnostics deadlines
+    let partial;
+    const heldBatch = (data, extra = {}) => ({
+      ...data, ...extra, stale: true, stations: data.stations.map(row => ({ ...row, held: true }))
+    });
+    const fallback = () => {
+      const previous = getCached(staleKey) || prior;
+      if (!previous) return null;
+      if (isBranch) {
+        const report = summarizeRoadFetchFailure(previous, '조회 지연');
+        if (!report.servedFromLastGood || report.missingRoadStationIds.length) return null;
+      }
+      return heldBatch(previous, { servedFromLastGood: true,
+        ...(partial ? { missingBatchTm: partial.tm1 } : {}) });
+    };
+    for (const off of [1, 2, 3, 5, 8]) {
+      if (deadline - Date.now() < 500) break;
       try {
         const d = kst(now - off * 60000);
         const tm1 = datePart(d) + timePart(d);
@@ -586,68 +601,71 @@ async function fetchRoadStations(env, line = getRoadLineCode(env), bypassCache =
         u.searchParams.set('disp', '1');
         u.searchParams.set('help', '2');
         u.searchParams.set('authKey', deEncodedKey(key));
-        const r = await fetchWithTimeout(u.toString(), {}, 6500);
-        if (!r.ok) {
-          console.warn('[fetchRoadStations] HTTP', r.status, tm1);
-          continue;
-        }
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        const text = new TextDecoder('euc-kr').decode(bytes);
-        const parsed = parseRoadStations(text);
-        if (parsed.length) {
-          if (!lastStations.length) {
-            lastStations = parsed;
-            lastTm1 = tm1;
+        const read = async () => {
+          const remaining = deadline - Date.now();
+          if (remaining < 500) return [];
+          const r = await fetchWithTimeout(u.toString(), {}, Math.min(remaining, 6500));
+          if ([401, 403, 429].includes(r.status) || (!r.ok && r.headers?.has('Retry-After'))) return null;
+          if (!r.ok) return [];
+          return parseRoadStations(new TextDecoder('euc-kr').decode(await r.arrayBuffer()));
+        };
+        const batch = stations => ({ ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations });
+        let parsed = await read();
+        if (parsed === null) break;
+        if (!parsed.length && (!isBranch || off !== 1)) continue;
+        // A partially published minute can contain national rows but no branch TR1.
+        // Retry this exact minute once before considering any older observation.
+        let incoming = batch(parsed);
+        if (isBranch && !summarizeRoadObservations(incoming).branchStationsActive) {
+          const retry = !partial && deadline - Date.now() > 1000;
+          partial ??= incoming;
+          if (retry) {
+            await new Promise(resolve => setTimeout(resolve, 350));
+            parsed = await read();
+            if (parsed === null) break;
+            incoming = batch(parsed);
           }
-          const hasRoad = parsed.some(s => s.roadTemp !== null);
-          const hasAir = parsed.some(s => s.temp !== null);
-          if ((hasRoad && (hasAir || off > 1 || parsed.length < 3)) || (!hasRoad && hasAir)) {
-            const result = mergeRoadReadings(getCached(staleKey) || prior, { ok: true, line: String(line), tm1, updatedAt: new Date().toISOString(), stations: parsed });
-            if (result.stale) return result;
-            // 45초 단기 캐시로 도로기상상황판(index)과 도로살얼음상황판(rwis) 모두 실시간 정합성 보장
-            setCached(cacheKey, result, 45000);
-            setCached(staleKey, result, 15 * 60000);
-            const edgeCache = globalThis.caches?.default;
-            if (edgeCache) {
-              const bodyStr = JSON.stringify(result);
-              putEdgeCache(ctx, edgeLastGoodReq, new Response(bodyStr, {
-                status: 200,
-                headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=900, s-maxage=900' }
-              }));
-              putEdgeCache(ctx, edgeRoadObsReq, new Response(bodyStr, {
-                status: 200,
-                headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=30, s-maxage=45' }
-              }));
-            }
-            return result;
+          if (!summarizeRoadObservations(incoming).branchStationsActive) {
+            const saved = fallback();
+            if (saved) return saved;
+            continue;
           }
         }
+        const result = mergeRoadReadings(getCached(staleKey) || prior, incoming);
+        if (result.stale) return heldBatch(result, { servedFromLastGood: true });
+        const coverage = isBranch ? summarizeRoadObservations(result) : null;
+        if (!isBranch && !parsed.some(row => row.roadTemp != null || row.temp != null)) continue;
+        // Preserve real individual gaps, especially 14208. Never promote a partial
+        // or old batch to the complete cache or mark an earlier minute as live.
+        if (partial && tm1 < partial.tm1) return heldBatch(result, { missingBatchTm: partial.tm1 });
+        if (coverage && coverage.status !== 'healthy') {
+          const incomplete = { ...result, partial: true };
+          setCached(cacheKey, incomplete, 8000);
+          return incomplete;
+        }
+        setCached(cacheKey, result, 45000);
+        setCached(staleKey, result, 15 * 60000);
+        if (globalThis.caches?.default) {
+          const body = JSON.stringify(result);
+          for (const [req, ttl] of [[edgeLastGoodReq, 900], [edgeRoadObsReq, 45]]) {
+            putEdgeCache(ctx, req, new Response(body, { headers: {
+              'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `public, max-age=${ttl}`
+            } }));
+          }
+        }
+        return result;
       } catch (e) {
         console.warn('[fetchRoadStations] err off=' + off, errMessage(e));
+        if (partial) break;
       }
     }
-    if (lastStations.length) {
-      const result = mergeRoadReadings(getCached(staleKey) || prior, { ok: true, line: String(line), tm1: lastTm1, updatedAt: new Date().toISOString(), stations: lastStations });
-      if (result.stale) return result;
-      setCached(cacheKey, result, 30000);
-      return result;
+    const saved = fallback();
+    if (saved) return saved;
+    if (partial?.stations.length) {
+      const missing = { ...partial, partial: true };
+      setCached(cacheKey, missing, 5000);
+      return missing;
     }
-    const stale = getCached(staleKey);
-    if (stale) return { ...stale, stale: true };
-    // 콜드 워커 인스턴스 기동 직후 상류 일시 지연 시 Edge Last-Good 백업으로 502 방지
-    try {
-      const edgeCache = globalThis.caches?.default;
-      if (edgeCache) {
-        const edgeStale = await edgeCache.match(edgeLastGoodReq);
-        if (edgeStale) {
-          const parsedStale = await edgeStale.json();
-          if (parsedStale?.stations?.length) {
-            setCached(staleKey, parsedStale, 10 * 60000);
-            return { ...parsedStale, stale: true };
-          }
-        }
-      }
-    } catch {}
     throw new Error('도로기상관측 자료를 가져오지 못했습니다.');
   });
 }
@@ -834,7 +852,7 @@ async function buildLiveBriefingPayload(env, { force = false } = {}, ctx = null)
     getServiceKey(env)
       ? withDeadline(
           (!force ? readEdgeCachedJson('/api/short-term-12?roster=15') : Promise.resolve(null))
-            .then(hit => hit || fetchShortTerm12(env, { force, refreshShort: force, refreshUltra: force })),
+            .then(hit => getForecastFreshness(hit).status === 'fresh' ? hit : fetchShortTerm12(env, { force, refreshShort: force, refreshUltra: force })),
           11500,
           '15개소 단기예보 조회 지연'
         )
@@ -1157,6 +1175,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
     warningsPipe = {
       status: list._stale ? 'degraded' : 'healthy',
       confirmed: !list._stale,
+      fromCollector: Boolean(list._fromCollector),
       checkedAt: list._checkedAt ?? null,
       nationalActiveCount: list.length,
       stale: Boolean(list._stale)
@@ -1167,6 +1186,7 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
 
   const aws = summarizeAwsHealth(awsRes);
   const alertCollector = collector ? summarizeAlertCollector(collectorRes.value, nowMs) : null;
+  warningsPipe = separateWarningProbe(warningsPipe, alertCollector, Date.now());
   const pipelines = { aws, roadObs: roadObsPipe, roadRisk012: roadRiskPipe, rwis: rwisPipe,
     shortTerm13: short13Pipe, warnings: warningsPipe, ...(alertCollector ? { alertCollector } : {}) };
   return {
@@ -1283,7 +1303,7 @@ async function getObservationForPlace(env, lat, lon, bypassCache = false) {
   try {
     const roadData = await fetchRoadStations(env, getRoadLineCode(env), bypassCache);
     const m = matchRoadStation(lat, lon, roadData.stations);
-    if (m && m.distanceKm <= 28) roadMatch = m;
+    if (m && m.distanceKm <= 28) roadMatch = roadData.stale ? { ...m, held: true } : m;
   } catch {}
 
   let kmaNcst = null;
@@ -1301,7 +1321,7 @@ async function getObservationForPlace(env, lat, lon, bypassCache = false) {
   } catch {}
 
   const out = mergeObservationResult(roadMatch, kmaNcst);
-  setCached(cacheKey, out, 90000);
+  if (!roadMatch?.held) setCached(cacheKey, out, 90000);
   return out;
 }
 
@@ -1411,6 +1431,7 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
       const ncstSettled = reqs?.[2]?.status === 'fulfilled' && reqs[2].value ? reqs[2] : null;
       const kmaNcst = ncstSettled ? parseNcstValues(ncstSettled.value, p.grid) : null;
       const observation = (rm || kmaNcst) ? mergeObservationResult(rm, kmaNcst) : null;
+      if (rm && roadData?.stale) observation.held = true;
 
       let fcst = null;
       if (reqs && (reqs[0].status === 'fulfilled' || reqs[1].status === 'fulfilled')) {
@@ -1439,11 +1460,12 @@ async function fetchOverviewBundle(env, { placesParam = '', line = getRoadLineCo
       updatedAt: new Date(now).toISOString(),
       roadLine: String(line),
       roadObsTm: roadData?.tm1 || null,
+      roadObsStale: Boolean(roadData?.stale || roadData?.partial),
       roadStations: roadData?.stations || [],
       roadRisk,
       items
     };
-    setCached(bundleKey, payload, roadData?.stations?.length ? 45000 : 15000);
+    if (!payload.roadObsStale) setCached(bundleKey, payload, roadData?.stations?.length ? 45000 : 15000);
     return payload;
   });
 }
@@ -1462,6 +1484,7 @@ async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
     const bytes = await response.arrayBuffer();
     timing.bodyMs = Math.max(0, Math.round(performance.now() - start) - timing.headersMs);
     timing.phase = 'parse';
+    timing.remainingMs = Math.max(0, timeoutMs - timing.headersMs - timing.bodyMs);
     const rows = await parse(new TextDecoder('euc-kr').decode(bytes), signal, timing);
     timing.phase = 'complete';
     Object.defineProperty(rows, 'warningTiming', { value: timing });
@@ -1472,6 +1495,7 @@ async function readWarningRows(url, channel, parse, timeoutMs = 10000) {
     throw error;
   } finally {
     timing.totalMs = Math.round(performance.now() - start);
+    if (timing.timeout && timing.phase === 'headers') timing.headersMs = timing.totalMs;
   }
 }
 
@@ -1520,13 +1544,14 @@ async function fetchWrnNowList(env, bypassCache = false) {
           const saved = await withDeadline(collector.fetch('https://collector.internal/warning-last-good')
             .then(res => res.status === 200 ? res.json() : null), 750);
           if (Array.isArray(saved?.rows) && Number.isFinite(saved.checkedAt) &&
-              saved.checkedAt <= Date.now() && (!previous || saved.checkedAt > previous.checkedAt)) previous = saved;
+              saved.checkedAt <= Date.now() && (!previous || saved.checkedAt > previous.checkedAt)) previous = { ...saved, fromCollector: true };
         } catch { /* A storage outage must not suppress the local fallback. */ }
       }
       const remaining = previous ? previous.checkedAt + 20 * 60000 - Date.now() : 0;
       if (!(remaining > 0 && remaining <= 20 * 60000)) throw e;
       const out = [...previous.rows];
       Object.defineProperties(out, { _stale: { value: true },
+        _fromCollector: { value: previous.fromCollector === true },
         _checkedAt: { value: new Date(previous.checkedAt).toISOString() } });
       setCached(cacheKey, out, Math.min(45000, remaining));
       return out;
@@ -1615,7 +1640,7 @@ function collectionSources(env) {
     // Keep the public request deadline at 10s. Cron has room for a slower
     // first response, one quick retry and (after live success) one gap.
     warnings: (slot, late, attempt) => fetchWarningCollectionSnapshot(env, late ? slot : undefined,
-      late ? 15000 : attempt === 1 ? 20000 : 10000),
+      late ? 15000 : attempt === 1 ? 25000 : 10000),
     officialWarnings: (from, until, backfill, timeoutMs) => fetchOfficialWarningNotices(env, from, until, backfill, timeoutMs),
     fsm: (slot, late) => rwisSlot(fetchFsmCollectionSlot, slot, late),
     vir: (slot, late) => rwisSlot(fetchVirCollectionSlot, slot, late),
@@ -1844,15 +1869,19 @@ export default {
         const code = (err && err.code) || 'UNKNOWN_ERROR';
         const status = code === 'ITS_API_KEY_MISSING' ? 500 : 502;
         if (code !== 'ITS_API_KEY_MISSING') {
-          let stalePayload = getCached(cctvLastGoodKey);
-          if (!stalePayload && edgeCache) {
-            try {
-              const staleHit = await edgeCache.match(cctvLastGoodEdgeReq);
-              if (staleHit) stalePayload = await staleHit.json();
-            } catch {}
+          // Another isolate can have a newer directory. An expired memory
+          // entry must never hide an eligible edge entry or extend a token.
+          const candidates = [getCached(cctvLastGoodKey)];
+          if (edgeCache) {
+            for (const key of [cctvLastGoodEdgeReq, cctvEdgeReq]) {
+              try { candidates.push(await (await edgeCache.match(key))?.json()); } catch {}
+            }
           }
-          const ageMs = stalePayload?.fetchedAt ? Date.now() - Date.parse(stalePayload.fetchedAt) : Infinity;
-          if (stalePayload?.ok && stalePayload.cctvs?.length && ageMs >= 0 && ageMs < CCTV_STALE_MAX_SECONDS * 1000) {
+          const stalePayload = candidates.filter(data => {
+            const ageMs = Date.now() - Date.parse(data?.fetchedAt);
+            return data?.ok && data.cctvs?.some(c => c?.url) && ageMs >= 0 && ageMs < CCTV_STALE_MAX_SECONDS * 1000;
+          }).sort((a, b) => Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt))[0];
+          if (stalePayload) {
             return jsonResponse(request, env, 200, { ...stalePayload, cache: 'STALE' }, {
               'X-Cache': 'STALE',
               'Cache-Control': 'no-store'
@@ -1961,7 +1990,7 @@ export default {
         const roadNum = requestUrl.searchParams.get('roadNum') || '012';
         const placesParam = requestUrl.searchParams.get('places') || '';
         const value = await fetchOverviewBundle(env, { placesParam, line, roadNum, force: bypassNow, hard: isHard }, ctx);
-        const noCacheBundle = bypassNow || !value.roadStations?.length;
+        const noCacheBundle = bypassNow || value.roadObsStale || !value.roadStations?.length;
         const res = jsonResponse(request, env, 200, value, {
           'Cache-Control': noCacheBundle ? 'no-store' : 'public, max-age=30, s-maxage=45'
         });
@@ -1980,7 +2009,7 @@ export default {
       const isArchivalBot = /Bionda-(Night-Weather|Briefing)/i.test(ua);
       const lastGoodEdgeReq = new Request(WORKER_HOURLY_LAST_GOOD_URL);
       const computeAndCacheFreshShort12 = async ({ force = false, refreshShort = false, refreshUltra = false, hard = false } = {}) => {
-        const fetched = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard }, ctx);
+        const fetched = await fetchShortTerm12(env, { force, refreshShort, refreshUltra, hard, revalidate: isRevalidate }, ctx);
         const nowMs = Date.now();
         const value = withForecastFreshness(fetched, nowMs);
         const kstNow = kst(nowMs);
@@ -2115,7 +2144,7 @@ export default {
             ctx.waitUntil((async () => {
               try {
                 const { value, maxAge, sMaxAge, completeRegions, isMixed } = await computeAndCacheFreshShort12({ force: false });
-                if (completeRegions >= 15 && !isMixed) {
+                if (completeRegions >= 15 && !isMixed && value.sources?.freshness?.status === 'fresh' && canPromoteForecastSnapshot(value, lastGood)) {
                   putEdgeCache(null, freshEdgeKey, jsonResponse(request, env, 200, value, {
                     'Cache-Control': `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=60`
                   }));
@@ -2124,7 +2153,7 @@ export default {
             })());
           }
           return jsonResponse(request, env, 200, aligned, {
-            'Cache-Control': 'public, max-age=5, s-maxage=15',
+            'Cache-Control': 'no-store',
             'X-Bionda-Cache': 'HIT-LAST-GOOD-SWR'
           });
         }
@@ -2141,7 +2170,8 @@ export default {
           refreshUltra,
           hard: isHard
         });
-        const bypassAllCache = bypassNow || refreshShort || refreshUltra || completeRegions < 15;
+        const bypassAllCache = bypassNow || refreshShort || refreshUltra || completeRegions < 15
+          || value.sources?.freshness?.status !== 'fresh' || value.sources?.servedFromLastGood;
         const freshCacheReq = isRevalidate
           ? edgeCacheRequest(new URL('https://bionda-edge-cache.internal/api/short-term-12?roster=15'), false)
           : cacheKeyReq;
@@ -2173,7 +2203,7 @@ export default {
       const line = requestUrl.searchParams.get('line') || roadLine;
       try {
         const value = await fetchRoadStations(env, line, bypassNow, ctx);
-        const skipCache = bypassNow || Boolean(value?.stale);
+        const skipCache = bypassNow || Boolean(value?.stale || value?.partial);
         const res = jsonResponse(request, env, 200, value, {
           'Cache-Control': skipCache ? 'no-store' : 'public, max-age=30, s-maxage=45'
         });
@@ -2241,7 +2271,7 @@ export default {
     if (pathname === '/api/data-health') {
       try {
         const value = await buildDataHealthPayload(env, request, { force: bypassNow }, ctx);
-        const cacheHealth = !bypassNow && value.pipelines.roadObs.status !== 'critical' && !value.pipelines.roadObs.stale;
+        const cacheHealth = !bypassNow && value.pipelines.roadObs.status === 'healthy' && !value.pipelines.warnings.stale;
         const res = jsonResponse(request, env, 200, value, {
           'Cache-Control': cacheHealth ? 'public, max-age=30, s-maxage=45' : 'no-store'
         });
@@ -2357,7 +2387,7 @@ export default {
             request,
             env,
             200,
-            { ok: true, mode: 'batch', warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, items, totalNational: all.length },
+            { ok: true, mode: 'batch', warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, fromCollector: Boolean(all._fromCollector), items, totalNational: all.length },
             { 'Cache-Control': cacheCtrl }
           );
           if (all._checkedAt && !isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);
@@ -2371,7 +2401,7 @@ export default {
           request,
           env,
           200,
-          { ok: true, warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, warnings: sortWarnings(matched), totalNational: all.length },
+          { ok: true, warningsConfirmed: Boolean(all._checkedAt) && !isStale, updatedAt: all._checkedAt || null, stale: isStale, fromCollector: Boolean(all._fromCollector), warnings: sortWarnings(matched), totalNational: all.length },
           { 'Cache-Control': cacheCtrl }
         );
         if (all._checkedAt && !isStale && !bypassNow) putEdgeCache(ctx, cacheKeyReq, res);

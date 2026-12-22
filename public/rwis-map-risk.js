@@ -15,6 +15,31 @@ export function acceptRiskSnapshot(next, previous, now = Date.now()) {
     (!previous || Date.parse(next.tmKst) >= Date.parse(previous.tmKst));
 }
 
+// Only retry a cold start. A rate limit, explicit refusal or an existing
+// map uses the normal refresh cycle, never a forced upstream refresh.
+export async function loadNationwideRisk(previous, force, onRetry) {
+  const attempts = previous || force ? 1 : 2;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const response = await fetch('./api/rwis/nationwide', {
+        cache: i ? 'no-store' : force ? 'no-cache' : 'default',
+        signal: AbortSignal.timeout(i ? 10000 : 16000)
+      });
+      if (response.ok) {
+        const next = await response.json();
+        if (acceptRiskSnapshot(next, previous)) return next;
+      } else if (![502, 503, 504].includes(response.status) || response.headers.has('Retry-After')) {
+        return null;
+      }
+    } catch { /* transient network failure or truncated JSON */ }
+    if (i + 1 < attempts) {
+      onRetry?.();
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+  }
+  return null;
+}
+
 export function readSections(network, branchIds, levels) {
   const sections = [];
   for (const branchId of branchIds) {

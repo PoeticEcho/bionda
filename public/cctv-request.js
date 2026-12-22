@@ -10,10 +10,44 @@ export function cctvDirectoryAge(payload, now = Date.now()) {
   };
 }
 
+// Keep stream URLs in this tab only. The source timestamp, not the time
+// this tab read the response, determines whether playback is still allowed.
+let lastDirectory;
+function usableList(payload) {
+  return payload?.ok && Array.isArray(payload.cctvs) && payload.cctvs.some(c => c?.url)
+    && Date.parse(payload.fetchedAt) <= Date.now() && !cctvDirectoryAge(payload).expired;
+}
+
 // Retry short upstream interruptions only while opening a directory for the first time.
 export async function fetchCctvDirectory(url, { signal, onRetry, cache } = {}) {
   const options = { signal, headers: { Accept: 'application/json' }, cache };
-  let response = await fetch(url, options);
+  const endpoint = new URL(url, globalThis.location?.href);
+  const key = endpoint.origin + endpoint.pathname;
+  async function load(target) {
+    let response;
+    try {
+      response = await fetch(target, options);
+    } catch (error) {
+      if (signal?.aborted || lastDirectory?.key !== key || !usableList(lastDirectory.data)) throw error;
+      response = new Response(null, { status: 502 });
+    }
+    if (response.ok) {
+      const data = await response.clone().json().catch(() => null);
+      if (usableList(data) && (key !== lastDirectory?.key || !usableList(lastDirectory.data)
+          || Date.parse(data.fetchedAt) >= Date.parse(lastDirectory.data.fetchedAt))) {
+        lastDirectory = { key, data };
+        return response;
+      }
+      if (!data?.fetchedAt && lastDirectory?.key !== key) return response;
+    }
+    if ((response.ok || [502, 503, 504].includes(response.status))
+        && lastDirectory?.key === key && usableList(lastDirectory.data)) {
+      return Response.json({ ...lastDirectory.data, cache: 'STALE' },
+        { headers: { 'Cache-Control': 'no-store', 'X-Cache': 'STALE' } });
+    }
+    return response.ok ? Response.json({ error: 'CCTV_DIRECTORY_EXPIRED' }, { status: 502 }) : response;
+  }
+  let response = await load(url);
   const delays = [1500, 4000];
   for (const delay of delays) {
     if (!onRetry || ![502, 503, 504].includes(response.status)) break;
@@ -30,7 +64,8 @@ export async function fetchCctvDirectory(url, { signal, onRetry, cache } = {}) {
     // Let automatic retries reuse a recovered server cache even after a manual refresh.
     const retryUrl = new URL(url, location.href);
     retryUrl.searchParams.delete('refresh');
-    response = await fetch(retryUrl, { ...options, cache: 'no-store' });
+    options.cache = 'no-store';
+    response = await load(retryUrl);
   }
   return response;
 }

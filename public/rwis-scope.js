@@ -88,13 +88,17 @@ export function summarizeRoadObservations(ro, nowMs = Date.now()) {
   const current = list.filter(s => stamp(s) == null || String(stamp(s)) === time);
   const missing = ids.filter(id => !current.some(s => String(s?.stnId) === id && Number.isFinite(s.roadTemp) && s.roadTemp > -80));
   const stale = Boolean(ro.stale);
+  const unavailable = Boolean(ro.missingBatchTm);
   const delayed = stale || ageMinutes === null || ageMinutes < -1 || ageMinutes > 12;
   return {
     status: missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
     tm1, ageMinutes, stale, totalStations: list.length,
+    ...(ro.servedFromLastGood ? { servedFromLastGood: true } : {}),
+    ...(unavailable ? { missingBatchTm: ro.missingBatchTm, latestBranchStationsActive: 0 } : {}),
     branchStationsExpected: ids.length, branchStationsActive: ids.length - missing.length,
     missingRoadStationIds: missing, delayed,
     reasonCodes: [
+      ...(unavailable ? ['ROAD_BATCH_MISSING'] : []),
       ...(delayed ? ['ROAD_OBS_DELAYED'] : []),
       ...(missing.includes('14208') ? ['KMA_14208_MISSING'] : []),
       ...(missing.some(id => id !== '14208') ? ['ROAD_STATION_MISSING'] : [])
@@ -242,6 +246,17 @@ export function branchNoticeText(notices, now) {
 }
 
 
+// A failed independent probe can use the exact national snapshot just
+// verified by the scheduler. Never promote an older or unconfirmed list.
+export function separateWarningProbe(probe, collector, now = Date.now()) {
+  const head = collector?.sources?.warnings;
+  const checked = Date.parse(probe?.checkedAt);
+  if (!probe?.stale || !probe.fromCollector || collector?.currentStatus !== 'healthy'
+      || collector.backlogStatus !== 'healthy' || head?.status !== 'complete' || head.stale
+      || checked !== head.lastCompleteAt || checked > now || now - checked > 180000) return probe;
+  return { ...probe, status: 'healthy', probeStatus: 'degraded', collectorVerified: true };
+}
+
 export function summarizeServiceHealth(pipelines) {
   const entries = Object.entries(pipelines);
   const currentStatus = ['critical', 'degraded'].find(status => entries.some(([, item]) => item.status === status)) || 'healthy';
@@ -249,7 +264,7 @@ export function summarizeServiceHealth(pipelines) {
     : item.reasonCodes?.length ? item.reasonCodes : [name + '_' + item.status]);
   const backlogStatus = pipelines.alertCollector?.backlogStatus || 'unknown';
   const readStatus = Object.fromEntries(['warnings', 'rwis'].map(name =>
-    [name, pipelines[name]?.status || 'unknown']));
+    [name, pipelines[name]?.probeStatus || pipelines[name]?.status || 'unknown']));
   const readDelayOnly = pipelines.alertCollector?.currentStatus === 'healthy' && reasonCodes.length > 0 &&
     reasonCodes.every(code => code === 'warnings_degraded' || code === 'rwis_degraded');
   return {
@@ -257,7 +272,8 @@ export function summarizeServiceHealth(pipelines) {
     // A station gap alone says nothing about scheduler or transport health.
     collectionStatus: pipelines.alertCollector?.currentStatus ?? 'unknown',
     roadCoverageStatus: pipelines.roadObs?.status ?? 'unknown',
-    impact: readDelayOnly ? '예약 수집 정상 · 실시간 조회 지연 또는 결측' : currentStatus === 'critical' ? '핵심 자료 확인 필요'
+    impact: currentStatus === 'healthy' && pipelines.warnings?.collectorVerified
+      ? '예약 수집 정상 · 특보 개별 조회 지연' : readDelayOnly ? '예약 수집 정상 · 실시간 조회 지연 또는 결측' : currentStatus === 'critical' ? '핵심 자료 확인 필요'
       : currentStatus === 'degraded' ? '일부 자료 지연 또는 결측' : '현재 수신 영향 없음'
   };
 }

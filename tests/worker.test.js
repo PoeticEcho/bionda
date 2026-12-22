@@ -114,7 +114,7 @@ test('Cloudflare Worker는 CORS·OPTIONS·health·도로관측(중복 Ncst 생�
     if (u.includes('road_stn_obs.php')) {
       roadObsAttempt++;
       if (roadObsAttempt === 1) throw new Error('Simulated KMA minute timeout');
-      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(makeEucKrRoadSample(), 'utf8') };
+      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(makeEucKrRoadSample().replace('202611182200', new URL(u).searchParams.get('tm1')), 'utf8') };
     }
     if (u.includes('wrn_now_data.php')) {
       // Raw EUC-KR bytes for "한파" + "주의" + "발표": keep ASCII regression test + valid EUC-KR byte sequence check

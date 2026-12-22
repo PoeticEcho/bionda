@@ -1,6 +1,8 @@
+import { exmapCameras } from './cctv-exmap.js';
+
 // 함양IC~옥포JC. 사용자 제공 2026-11-20 CCTV 조사표의 123개 방향 등록을 ID별로 묶음.
 // 시설 등록 이정과 좌표로 산출한 이정은 화면에서 구분한다.
-export const corridorCatalog = [
+const registration = [
   ["cctv00005751", "함양", 95.0, "공식", "대구·광주"],
   ["cctv00001457", "두산", 95.0, "산출", "광주"],
   ["cctv00005752", "지곡", 96.23, "산출", "대구·광주"],
@@ -65,3 +67,26 @@ export const corridorCatalog = [
   ["cctv00001459", "금포리2", 172.71, "산출", "대구·광주"],
   ["cctv00003532", "옥포분기점_광주대구", 176.0, "공식", "대구·광주"]
 ].map(([id, name, km, basis, directions]) => ({ id, name, km, basis, directions }));
+
+// 기존 공유 링크의 로드플러스 ID는 보존한다. 시설 이정과 CCTV 위치는 다를 수 있다.
+export function cameraKey(name) {
+  return name.replace(/\s+/g, '').replace(/_광주대구(?:선)?$/, '')
+    .replace(/터널\((광주|대구)(?:방향)?\)$/, '터널(외부$1)')
+    .replace(/\((?:광주|대구|상행|하행)(?:방향)?\)$/, '');
+}
+
+const registrations = new Map(registration.map(row => [cameraKey(row.name), row]));
+export const corridorCatalog = exmapCameras.map(site => {
+  const registered = registrations.get(cameraKey(site.name));
+  // 기산리의 ITS 좌표는 지사에서 확인한 영상 위치와 다르다.
+  const confirmed = registered?.basis === '지사 확인';
+  return {
+    ...site, id: registered?.id ?? site.gid,
+    km: confirmed ? registered.km : site.km,
+    basis: confirmed ? registered.basis : 'EX-map'
+  };
+}).sort((a, b) => a.km - b.km);
+
+// 구 조사표에만 있는 지점은 기존 링크나 실제 영상이 있을 때만 복원한다.
+const mapped = new Set(corridorCatalog.map(row => row.id));
+export const legacyCameras = registration.filter(row => !mapped.has(row.id));
