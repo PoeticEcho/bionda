@@ -8,7 +8,7 @@ import { canReceiveRwisAlert, defaultAlertScope } from './rwis-browser-alerts.js
 import { corridorCatalog } from './cctv-catalog.js';
 import { apiUrl, getApiBase } from './config.js';
 import { getKmaIconInfo, renderKmaIconSvg } from './kma-icons.js';
-import { cctvDirectoryAge, fetchCctvDirectory, watchCameraProgress } from './cctv-request.js';
+import { cameraRecovery, cameraStream, cctvDirectoryAge, fetchCctvDirectory, watchCameraProgress } from './cctv-request.js?v=video93';
 import { cameraDirectory, cameraForPoint, rwisCameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
 import {
   readPageCache,
@@ -2142,13 +2142,14 @@ function renderCctvList() {
 
 /* ───────────────────── HLS 실시간 CCTV 모달 (메인페이지 cctv-player.js 기준) ───────────────────── */
 let unwatchCamera;
-let autoRetried = false;
+const modalRecovery = cameraRecovery();
 function clearModalVideo() {
   unwatchCamera?.();
   unwatchCamera = null;
   if (state.hls) {
-    try { state.hls.destroy(); } catch {}
+    const old = state.hls;
     state.hls = null;
+    try { old.destroy(); } catch {}
   }
   const v = $('rwisVideo');
   if (v) {
@@ -2166,19 +2167,11 @@ function setModalOverlay(visible, title = '', text = '') {
   }
 }
 
-function upgradeStreamUrl(u) {
-  const raw = String(u || '').trim();
-  if (window.location.protocol === 'https:') {
-    return raw.replace(/^http:\/\/(cctvsec\.ktict\.co\.kr\/)/i, 'https://$1');
-  }
-  return raw;
-}
-
 function playMainCameraEntry(entry) {
   clearModalVideo();
   const video = $('rwisVideo');
   const cam = entry.camera;
-  const safeUrl = upgradeStreamUrl(cam.url);
+  const { src: safeUrl, hls: isHls } = cameraStream(cam.url || '', cam.format);
   const cid = cameraId(cam);
 
   $('rwisModalKm').textContent = entry.position;
@@ -2196,17 +2189,15 @@ function playMainCameraEntry(entry) {
 
   const recover = () => {
     if (state.activeCamera !== entry || $('rwisModalRetry').disabled) return;
-    if (autoRetried) {
-      setModalOverlay(true, '영상 재생 중단', '새로고침으로 다시 연결해 주세요.');
-      return;
-    }
-    autoRetried = true;
-    void refreshActiveModalCctv(true);
+    const pending = modalRecovery.schedule(video.error?.code, () => {
+      if (state.activeCamera === entry && !$('rwisModalRetry').disabled) void refreshActiveModalCctv(true);
+    });
+    if (pending) setModalOverlay(true, '영상 재연결 중…');
+    else setModalOverlay(true, '영상 재생 중단', '새로고침으로 다시 연결해 주세요.');
   };
   const unwatch = watchCameraProgress(video, recover);
   video.onerror = () => { if (video.error) recover(); };
   unwatchCamera = () => { unwatch(); video.onerror = null; };
-  const isHls = /hls|m3u8/i.test(`${cam.format || ''} ${safeUrl}`) || /ktict\.co\.kr|hscdn\.com/i.test(safeUrl);
   if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
     const hls = new window.Hls();
     state.hls = hls;
@@ -2235,7 +2226,7 @@ function renderModalNavigation() {
 }
 
 function openMainCamera(entry, recovering = false) {
-  autoRetried = recovering === true;
+  if (!recovering) modalRecovery.reset();
   state.activeCamera = entry;
   $('rwisCctvModal').hidden = false;
   playMainCameraEntry(entry);
@@ -2245,9 +2236,10 @@ function openMainCamera(entry, recovering = false) {
 async function refreshActiveModalCctv(recovering = false) {
   const active = state.activeCamera;
   if (!active) return;
+  if (!recovering) modalRecovery.reset();
   const retry = $('rwisModalRetry');
   retry.disabled = true;
-  setModalOverlay(true, 'CCTV 스트림 주소 갱신 중…', '최신 스트림 주소를 받아오고 있습니다.');
+  if (recovering || !$('rwisVideo').readyState) setModalOverlay(true, 'CCTV 스트림 주소 갱신 중…', '최신 스트림 주소를 받아오고 있습니다.');
   try {
     const loaded = await loadCameraDirectory(true, () => {
       if (state.activeCamera === active) {
@@ -2258,12 +2250,19 @@ async function refreshActiveModalCctv(recovering = false) {
     if (state.activeCamera !== active) return;
     if (loaded) {
       persistCache();
+      const video = $('rwisVideo');
+      if (!recovering && !video.error && video.readyState >= 2 && !video.ended) {
+        setModalOverlay(false);
+        return;
+      }
       openMainCamera(findActiveCamera(active) || { ...active, camera: { ...active.camera, url: '' } }, recovering);
     } else {
       setModalOverlay(true, 'CCTV 새로고침 실패', state.cctvError || '영상 주소를 받지 못했습니다.');
     }
   } finally {
     retry.disabled = false;
+    const video = $('rwisVideo');
+    if (active !== state.activeCamera && video.error) video.onerror?.();
   }
 }
 
@@ -2279,6 +2278,7 @@ function openPointCctvByName(name, km = NaN) {
 }
 
 function closeCctvModal() {
+  modalRecovery.reset();
   clearModalVideo();
   $('rwisCctvModal').hidden = true;
   state.activeCamera = null;

@@ -233,7 +233,7 @@ export function renderCorridorMiniMap({
 
   if (riskSummaryEl) {
     if (roadRiskData?.ok) {
-      const sum = roadRiskData.branchSummary || roadRiskData.corridorSummary || {};
+      const sum = roadRiskData.branchSummary || { dataStatus: 'missing' };
       const cnt = sum.iceCounts || [0, 0, 0, 0];
       const fogCnt = sum.fogCounts || [0, 0, 0, 0];
       const frgTmLabel = roadRiskData.sources?.frgTmKst ? fmt(roadRiskData.sources.frgTmKst) : (roadRiskData.tmKst ? fmt(roadRiskData.tmKst) : roadRiskData.tmUtc || '');
@@ -242,10 +242,13 @@ export function renderCorridorMiniMap({
       const areaTitle = roadRiskData.branchSummary?.rangeLabel
         ? `🛣️ 고령지사[${roadRiskData.branchSummary.rangeLabel}]`
         : '🛣️ 012선 도로살얼음';
-      const statusTxt = sum.dataStatus === 'missing'
+      const iceText = sum.dataStatus === 'missing'
         ? `${areaTitle}: 위험정보 수신 대기`
-        : `${areaTitle}(${frgTmLabel}${fogDiff} · 5분갱신): 위험 ${cnt[3] || 0} · 주의 ${cnt[2] || 0} · 관심 ${cnt[1] || 0} · 안전 ${cnt[0] || 0}` +
-          (fogCnt[1] + fogCnt[2] + fogCnt[3] > 0 ? ` | 🌫️ 안개 위험 ${fogCnt[3] || 0} · 주의 ${fogCnt[2] || 0} · 관심 ${fogCnt[1] || 0}` : '');
+        : `${areaTitle}(${frgTmLabel}${fogDiff} · 5분갱신): 위험 ${cnt[3] || 0} · 주의 ${cnt[2] || 0} · 관심 ${cnt[1] || 0} · 안전 ${cnt[0] || 0}`;
+      const fogText = sum.validFogCount === 0 ? ' | 안개 미수신'
+        : fogCnt[1] + fogCnt[2] + fogCnt[3] > 0 ? ` | 🌫️ 안개 위험 ${fogCnt[3]} · 주의 ${fogCnt[2]} · 관심 ${fogCnt[1]}` : '';
+      const outside = roadRiskData.approachFogLevel;
+      const statusTxt = iceText + fogText + (outside > 0 ? ` | 선행감시 · 관할 외 안개 ${['', '관심', '주의', '위험'][outside]}` : '');
       const infoSpan = el('span', statusTxt);
       const children = [infoSpan];
       if (recentEscalations.length) {

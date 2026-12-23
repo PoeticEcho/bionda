@@ -1125,6 +1125,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       fogLagMinutes: fogLagMin,
       ageMinutes: ageMin,
       branchRange: br.rangeLabel || '함양IC(95.0k)~옥포JC(176.0k)',
+      branchMaxFog: br.maxFog ?? null,
+      approachFogLevel: rr.approachFogLevel ?? null,
       branchMaxIce: br.maxIce,
       branchIceLabel: br.iceLabel,
       total1km: br.total1km ?? 0,

@@ -1,4 +1,4 @@
-import { fetchCctvDirectory, watchCameraProgress } from './cctv-request.js';
+import { cameraRecovery, cameraStream, fetchCctvDirectory, watchCameraProgress } from './cctv-request.js?v=video93';
 import { apiUrl } from './config.js';
 import { ROUTE12_PLACE_KM } from './route12.js';
 import { cameraDirectory, cameraId, catalogCameraEntry, findCameraEntry, updateCameraNavigation } from './cctv-order.js';
@@ -51,31 +51,37 @@ export function mountCctv(root, query, title) {
   let selected = null;
   const requestedId = query.get('id');
   let listNotice = '';
-  let retriedId = null;
+  const recovery = cameraRecovery();
   function recoverPlayback(entry) {
     if (!entry || selected !== entry || request.signal.aborted || retry.disabled) return;
-    const id = cameraId(entry.camera);
-    if (retriedId === id) {
-      status.textContent = '영상 연결 실패 · 새로고침으로 다시 연결해 주세요.';
-      return;
-    }
-    retriedId = id;
-    void load(true);
+    const pending = recovery.schedule(video.error?.code, () => {
+      if (selected === entry && !request.signal.aborted && !retry.disabled) void load(true, true);
+    });
+    status.textContent = pending ? '영상 재연결 중…' : '영상 연결 실패 · 새로고침으로 다시 연결해 주세요.';
   }
 
   let unwatch;
   function stop() {
     unwatch?.();
     unwatch = null;
-    hls?.destroy();
+    video.onerror = null;
+    const old = hls;
     hls = null;
+    old?.destroy();
     video.pause();
     video.removeAttribute('src');
     video.load();
   }
 
-  function play(entry) {
-    if (selected && cameraId(selected.camera) !== cameraId(entry.camera)) retriedId = null;
+  function updateSelection() {
+    updateCameraNavigation(previousButton, nextButton, entries, selected, play);
+    for (const [index, row] of Array.from(list.children).entries()) {
+      row.setAttribute('aria-pressed', String(entries[index] === selected));
+    }
+  }
+
+  function play(entry, recovering = false) {
+    if (!recovering) recovery.reset();
     stop();
     selected = entry;
     const camera = entry.camera;
@@ -85,12 +91,9 @@ export function mountCctv(root, query, title) {
     mileage.textContent = entry.position;
     const label = entry.displayName + ' · ' + entry.position;
     summary.setAttribute('aria-label', label + ' · CCTV 전체 목록');
-    for (const [index, row] of Array.from(list.children).entries()) {
-      row.setAttribute('aria-pressed', String(entries[index] === selected));
-    }
     picker.hidden = link.hidden = false;
     video.hidden = !camera.url;
-    updateCameraNavigation(previousButton, nextButton, entries, selected, play);
+    updateSelection();
     const url = new URL('cctv.html', location.href);
     url.searchParams.set('id', cameraId(camera));
     if (entry.record) url.searchParams.set('fallback', entry.record.id);
@@ -99,28 +102,32 @@ export function mountCctv(root, query, title) {
     if (!camera.url) return;
     video.setAttribute('aria-label', label + ' 영상');
     unwatch = watchCameraProgress(video, () => recoverPlayback(entry));
-    if (/hls|m3u8/i.test(camera.format + ' ' + camera.url) && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
+    video.onerror = () => { if (video.error) recoverPlayback(entry); };
+    const { src, hls: useHls } = cameraStream(camera.url, camera.format);
+    if (useHls && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()) {
       hls = new window.Hls();
+      const player = hls;
       hls.on(window.Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) recoverPlayback(entry);
+        if (hls === player && data.fatal) recoverPlayback(entry);
       });
-      hls.loadSource(camera.url);
+      hls.loadSource(src);
       hls.attachMedia(video);
     } else {
-      video.src = camera.url;
+      video.src = src;
     }
   }
 
-  async function load(refresh) {
+  async function load(refresh, recovering = false) {
+    const active = selected;
     const requestedCamera = catalogCameraEntry(requestedId) || catalogCameraEntry(query.get('fallback'));
     picker.open = false;
     retry.disabled = true;
     if (!selected) picker.hidden = video.hidden = link.hidden = true;
-    status.textContent = 'CCTV 목록을 불러오는 중…';
+    status.textContent = recovering ? '영상 재연결 중 · 주소 갱신 중…' : 'CCTV 목록을 불러오는 중…';
     try {
       const endpoint = apiUrl('/api/cctv');
       const response = await fetchCctvDirectory(endpoint + (refresh ? '?refresh=1' : ''), {
-        signal: request.signal,
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(30000)]),
         cache: refresh ? 'no-store' : 'default',
         onRetry: selected ? undefined : () => { status.textContent = 'CCTV 목록 응답이 늦어 다시 연결하고 있습니다…'; },
       });
@@ -134,6 +141,8 @@ export function mountCctv(root, query, title) {
       const nextEntries = cameraDirectory(payload);
       if (nextEntries.length && !video.canPlayType('application/vnd.apple.mpegurl')) await import('./vendor/hls.min.js');
       if (request.signal.aborted) return;
+      // A delayed response must never restart a different camera.
+      if (selected !== active) return;
       const current = selected;
       let initial;
       if (current) {
@@ -163,6 +172,15 @@ export function mountCctv(root, query, title) {
           .sort((a, b) => distance(a.camera) - distance(b.camera))[0];
       }
       if (!initial && !nextEntries.length) throw new Error('연결된 CCTV가 없습니다.');
+      const keepPlaying = current && !recovering && !video.error && video.readyState >= 2 && !video.ended;
+      if (keepPlaying) {
+        // Keep the actual player and its listeners, even if the provider omitted this ID.
+        if (initial.camera.url) {
+          const index = nextEntries.indexOf(initial);
+          current.camera = initial.camera;
+          nextEntries[index] = current;
+        }
+      }
       entries = nextEntries;
       listNotice = payload.cache === 'STALE'
         ? '목록 갱신이 지연되어 ' + new Date(payload.fetchedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Seoul' }) + '에 받은 목록을 표시합니다.'
@@ -182,18 +200,25 @@ export function mountCctv(root, query, title) {
         };
         return row;
       }));
-      play(initial || entries[0]);
+      if (keepPlaying) {
+        updateSelection();
+        status.textContent = listNotice;
+      } else play(initial || entries[0], recovering);
     } catch (err) {
-      if (!request.signal.aborted) {
+      if (!request.signal.aborted && active === selected) {
+        if (recovering || video.error) {
+          status.textContent = '영상 주소 갱신 실패 · 새로고침으로 다시 연결해 주세요.';
+          return;
+        }
         if (!selected && requestedCamera) play(requestedCamera);
         listNotice = selected?.camera.url ? '목록을 갱신하지 못해 현재 선택과 영상을 유지합니다.' : '';
         status.textContent = selected && !selected.camera.url ? `영상 미수신 · ${err.message}` : (listNotice || err.message);
       }
     } finally {
       retry.disabled = false;
+      if (selected !== active && video.error) recoverPlayback(selected);
     }
   }
-  video.onerror = () => { if (video.error) recoverPlayback(selected); };
   picker.ontoggle = () => {
     if (!picker.open) return;
     const row = list.children[entries.indexOf(selected)];
@@ -213,9 +238,9 @@ export function mountCctv(root, query, title) {
       if (next) { event.preventDefault(); next.focus(); }
     }
   };
-  retry.onclick = () => { retriedId = null; load(true); };
+  retry.onclick = () => { recovery.reset(); load(true); };
   load(false);
-  return () => { request.abort(); stop(); root.replaceChildren(); title.textContent = previousTitle; };
+  return () => { request.abort(); recovery.reset(); stop(); root.replaceChildren(); title.textContent = previousTitle; };
 }
 
 const standalone = document.querySelector('#standaloneCctv');

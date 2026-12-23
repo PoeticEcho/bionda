@@ -96,6 +96,26 @@ async function fetchJsonWithRetry(url, { retries = 3, timeoutMs = 35000, headers
   throw lastErr || new Error(`요청 실패: ${url}`);
 }
 
+// Recovery runs only fill a missing short-term edition, never chase ultra updates.
+function hasShortEdition(previous, now = Date.now()) {
+  const freshness = getForecastFreshness(previous, now);
+  if (!canPromoteForecastSnapshot(previous, null) ||
+      freshness.products.short.state !== 'current' ||
+      freshness.servedFromLastGood) return false;
+  const ids = new Set(previous.regions.filter(r => r.hours?.length >= 6).map(r => r.id));
+  return SHORT_TERM_12_REGIONS.every(r => ids.has(r.id));
+}
+
+function snapshotDecision(raw, previous, now = Date.now()) {
+  // Evaluate before sanitizing transient cache flags out of the file.
+  const freshness = getForecastFreshness(raw, now);
+  if (freshness.status !== 'fresh' || freshness.servedFromLastGood ||
+      !canPromoteForecastSnapshot(raw, previous)) return 'reject';
+  const unchanged = previous && ['shortBase', 'ultraBase', 'vsrt10mBase'].every(key =>
+    (previous.sources?.[key] ?? null) === (raw.sources?.[key] ?? null));
+  return unchanged && hasShortEdition(previous, now) ? 'unchanged' : 'save';
+}
+
 async function main(argv = process.argv.slice(2)) {
   const { shortTermOnly, origin } = parseCliArgs(argv);
   const outDir = path.join(__dirname, '..', 'public', 'api');
@@ -110,6 +130,15 @@ async function main(argv = process.argv.slice(2)) {
 
   // 경량 3시간 주기 모드: public/api/short-term-12.json(15개소 ?roster=15)만 신속 갱신
   if (shortTermOnly) {
+    const outPath = path.join(outDir, 'short-term-12.json');
+    const previous = await fs.readFile(outPath, 'utf8').then(JSON.parse).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (process.env.SNAPSHOT_RECOVERY === 'true' && hasShortEdition(previous)) {
+      console.log('[스냅샷 유지] 현재 단기 발표 회차 저장 완료 · 보완 조회 생략');
+      return;
+    }
     let serverRef = null;
     let base = origin;
     if (!base) {
@@ -140,7 +169,7 @@ async function main(argv = process.argv.slice(2)) {
           const edgeComplete = (edgeSnap?.regions || []).filter(r => Array.isArray(r?.hours) && r.hours.length >= 6).length;
           if (edgeComplete >= 15) {
             short12 = edgeSnap;
-            if (Number.isFinite(edgeShortMs) && edgeShortMs >= expectedShortMs && !edgeSnap?.sources?.servedFromLastGood) {
+            if (Number.isFinite(edgeShortMs) && edgeShortMs >= expectedShortMs && snapshotDecision(edgeSnap, previous) !== 'reject') {
               console.log(`[스냅샷 적중] Edge 최신 발표회차(${edgeSnap.sources.shortBase}) 즉시 확보`);
             } else {
               console.log(`[스냅샷 갱신] 최신 회차 확보 시도: ${forcedUrl}`);
@@ -172,22 +201,15 @@ async function main(argv = process.argv.slice(2)) {
         short12 = await fetchJsonWithRetry(forcedUrl, { retries: 2, timeoutMs: 30000 });
       }
       const { clean, jsonStr, completeRegions } = sanitizeShortTermSnapshot(short12, secrets);
-      const outPath = path.join(outDir, 'short-term-12.json');
-      const previous = await fs.readFile(outPath, 'utf8').then(JSON.parse).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      const freshness = getForecastFreshness(clean);
-      const edition = ['shortBase', 'ultraBase', 'vsrt10mBase'];
-      const unchanged = previous && edition.every(key =>
-        (previous.sources?.[key] ?? null) === (clean.sources?.[key] ?? null));
-      if (unchanged || freshness.status !== 'fresh' || freshness.servedFromLastGood ||
-          !canPromoteForecastSnapshot(clean, previous)) {
-        const reason = unchanged ? '동일 회차' : '최신 완전 회차 미확보';
-        console.warn(`[스냅샷 유지] ${reason} (${completeRegions}/15곳, ` +
-          `shortBase=${clean.sources?.shortBase || '—'}, ultraBase=${clean.sources?.ultraBase || '—'}, ` +
-          `freshness=${freshness.status}, 저장=아니오)`);
+      const decision = snapshotDecision(short12, previous);
+      if (decision === 'unchanged') {
+        console.log('[스냅샷 유지] 동일 회차');
         return;
+      }
+      if (decision === 'reject') {
+        const { products, status, servedFromLastGood } = getForecastFreshness(short12);
+        const detail = Object.entries(products).map(([k, v]) => k + '=' + v.state).join(', ');
+        throw new Error(`[스냅샷 유지] 최신 완전 회차 미확보 (${status}, ${detail}, 직전본=${servedFromLastGood})`);
       }
       await fs.writeFile(outPath, jsonStr + '\n', 'utf8');
       const k12 = clean.windowKPIs?.h12 || {};
@@ -284,6 +306,8 @@ async function main(argv = process.argv.slice(2)) {
 module.exports = {
   SHORT_TERM_ENDPOINT_PATH,
   parseCliArgs,
+  hasShortEdition,
+  snapshotDecision,
   sanitizeShortTermSnapshot
 };
 

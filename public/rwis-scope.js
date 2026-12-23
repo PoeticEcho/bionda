@@ -89,15 +89,23 @@ export function summarizeRoadObservations(ro, nowMs = Date.now()) {
   const missing = ids.filter(id => !current.some(s => String(s?.stnId) === id && Number.isFinite(s.roadTemp) && s.roadTemp > -80));
   const stale = Boolean(ro.stale);
   const unavailable = Boolean(ro.missingBatchTm);
-  const delayed = stale || ageMinutes === null || ageMinutes < -1 || ageMinutes > 12;
+  const held = stale || unavailable || Boolean(ro.servedFromLastGood);
+  const ageMs = nowMs - ms;
+  const lifetimeMs = 15 * 60000;
+  const expired = held && !(ageMs >= 0 && ageMs <= lifetimeMs);
+  const delayed = held || ageMinutes === null || ageMinutes < -1 || ageMinutes > 12;
   return {
-    status: missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
+    status: expired || missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
     tm1, ageMinutes, stale, totalStations: list.length,
-    ...(ro.servedFromLastGood ? { servedFromLastGood: true } : {}),
-    ...(unavailable ? { missingBatchTm: ro.missingBatchTm, latestBranchStationsActive: 0 } : {}),
+    ageSeconds: Number.isFinite(ageMs) ? Math.floor(ageMs / 1000) : null,
+    latestBranchStationsActive: unavailable ? 0 : held ? null : ids.length - missing.length,
+    ...(held ? { expired, remainingSeconds: expired ? 0 : Math.floor((lifetimeMs - ageMs) / 1000) } : {}),
+    ...(ro.servedFromLastGood ? { servedFromLastGood: !expired } : {}),
+    ...(unavailable ? { missingBatchTm: ro.missingBatchTm } : {}),
     branchStationsExpected: ids.length, branchStationsActive: ids.length - missing.length,
     missingRoadStationIds: missing, delayed,
     reasonCodes: [
+      ...(expired ? ['ROAD_BACKUP_EXPIRED'] : []),
       ...(unavailable ? ['ROAD_BATCH_MISSING'] : []),
       ...(delayed ? ['ROAD_OBS_DELAYED'] : []),
       ...(missing.includes('14208') ? ['KMA_14208_MISSING'] : []),
@@ -107,10 +115,8 @@ export function summarizeRoadObservations(ro, nowMs = Date.now()) {
 }
 
 export function summarizeRoadFetchFailure(previous, error, now = Date.now()) {
-  const report = summarizeRoadObservations({ ...previous, stale: true }, now);
-  const stamp = String(report.tm1 || '');
-  const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
-  const usable = Boolean(report.branchStationsActive && age >= 0 && age <= 15 * 60000);
+  const report = summarizeRoadObservations({ ...previous, stale: true, servedFromLastGood: true }, now);
+  const usable = Boolean(report.branchStationsActive && !report.expired);
   return {
     ...(usable ? report : { status: 'critical' }), servedFromLastGood: usable, error,
     reasonCodes: ['ROAD_OBS_FETCH_FAILED', ...(usable ? report.reasonCodes : [])]
