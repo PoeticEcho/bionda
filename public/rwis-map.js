@@ -2,7 +2,7 @@ import { bindTestHint, selectedDuration, setDurationPicker, mountPermissionGuide
 import {
   loadNationwideRisk, freshRisk, readSections, riskColors, riskNames, scopedObservations, unknownRiskColor,
 } from './rwis-map-risk.js?v=retry91';
-import { placeRoadLabel, roadLabelCollisions, showStationLayer } from './rwis-map-labels.js?v=branch-zoom';
+import { placeRoadLabel, roadLabelCollisions, showStationLayer, stationLabelSide } from './rwis-map-labels.js?v=station-pair';
 import {
   browserAlertPermission, canReceiveRwisAlert, defaultAlertScope, deliverRwisTestAlert, fetchRwisAlertObservations,
   notifyRwisWatch, readRwisAlertSettings, requestRwisAlertPermission, saveRwisAlertSettings, watchRwisAlertSettings,
@@ -244,33 +244,41 @@ function drawMarks() {
   const roadOverlaps = roadLabelCollisions(visibleRoadSegments(viewport), viewport);
   const occupied = mapControlBoxes();
   const zoom = map.getZoom();
-  const findBox = (coords, label, extra, priority = false) => {
+  const findBox = (coords, label, extra, priority = false, below = false) => {
     const width = Math.ceil(labelMeasure.measureText(label).width) + 14 + extra;
-    return placeRoadLabel(map.latLngToContainerPoint(coords), width, labelHeight, viewport, roadOverlaps, occupied, priority);
+    return placeRoadLabel(map.latLngToContainerPoint(coords), width, labelHeight, viewport, roadOverlaps, occupied, priority, below);
   };
 
   const unplaced = [];
+  const leaders = [];
   function placeStation(entry) {
     const { station, full, compact, cold, marker } = entry;
     const coords = [station.lat, station.lon];
-    let label = full;
-    let box = findBox(coords, label.text, 0, cold);
-    if (!box && cold && compact) {
+    // Reserve space for other observations at branch-fit zoom on small screens.
+    let label = viewport.x <= 480 && compact ? compact : full;
+    const below = entry.side === 'below';
+    let box = findBox(coords, label.text, 9, cold || !!entry.side || !!visibleBranch, below);
+    if (!box && compact && label !== compact) {
       label = compact;
-      box = findBox(coords, label.text, 0, true);
+      box = findBox(coords, label.text, 9, true, below);
     }
     let pin = false;
-    if (!box && cold) {
+    if (!box && (cold || entry.side || visibleBranch)) {
       const point = map.latLngToContainerPoint(coords);
       if (point.x >= 0 && point.y >= 0 && point.x <= viewport.x && point.y <= viewport.y) {
         unplaced.push(entry);
-        box = placeRoadLabel(point, 11, 11, viewport, roadOverlaps, occupied, true);
+        box = placeRoadLabel(point, 11, 11, viewport, roadOverlaps, occupied, true, below);
         pin = Boolean(box);
       }
     }
     if (!box) {
       stationMarkers.removeLayer(marker);
       return;
+    }
+    if (entry.side || (visibleBranch && compact && label === compact)) {
+      const anchor = map.latLngToContainerPoint(coords);
+      const edge = [Math.max(box[0], Math.min(box[2], anchor.x)), anchor.y < box[1] ? box[1] : box[3]];
+      leaders.push([coords, map.containerPointToLatLng(edge)]);
     }
     const displayed = pin ? 'pin' : label.text;
     if (entry.displayed !== displayed) {
@@ -284,9 +292,8 @@ function drawMarks() {
     }
     marker.setLatLng(map.containerPointToLatLng(box.slice(0, 2))).addTo(stationMarkers);
   }
-  for (const entry of stationLabels) if (entry.cold) placeStation(entry);
+  for (const entry of stationLabels) if (entry.cold || entry.side) placeStation(entry);
 
-  const leaders = [];
   for (const junction of junctionLabels) {
     const { name, coords, value, marker } = junction;
     const label = zoom >= 11 ? name + ' ' + facilityMilepost(value) : name;
@@ -309,11 +316,11 @@ function drawMarks() {
     const edge = [Math.max(left, Math.min(right - 2, anchor.x)), anchor.y < top ? top : bottom];
     leaders.push([coords, map.containerPointToLatLng(edge)]);
   }
+  for (const entry of stationLabels) if (!entry.cold && !entry.side) placeStation(entry);
   if (leaders.length) L.polyline(leaders, {
     color: '#466476', weight: 1, opacity: 0.85, renderer: junctionLeaderRenderer, interactive: false,
   }).addTo(junctionLeaders);
 
-  for (const entry of stationLabels) if (!entry.cold) placeStation(entry);
   showColdOverflow(unplaced);
 
   if (!detail || !controls[0].checked) return;
@@ -719,7 +726,7 @@ function showColdOverflow(entries) {
   overflowSignature = signature;
   coldOverflow.hidden = !entries.length;
   coldOverflowLink.hidden = !entries.length;
-  coldOverflowLink.textContent = '저온 관측소 ' + entries.length + '곳 더 보기';
+  coldOverflowLink.textContent = (entries.every(entry => entry.cold) ? '저온 관측소 ' : '관측소 ') + entries.length + '곳 더 보기';
   coldOverflowList.replaceChildren(...entries.map(entry => {
     const row = node('li', '');
     const button = node('button', '');
@@ -783,9 +790,11 @@ function setStationLabels() {
       node('small', '기상청 RWIS · ' + station.observedAt.slice(11, 16) + ' KST'),
     );
     const marker = detailMarker([station.lat, station.lon], { title: name }, popup);
-    stationLabels.push({ station, full: label(values), compact: cold ? label([coldest]) : null, cold, lowest, marker });
+    const side = stationLabelSide(station);
+    const compact = cold || side || visibleBranch ? label([cold ? coldest : values[0]]) : null;
+    stationLabels.push({ station, full: label(values), compact, side, cold, lowest, marker });
   }
-  stationLabels.sort((a, b) => a.lowest - b.lowest);
+  stationLabels.sort((a, b) => Number(b.cold) - Number(a.cold) || Number(!!b.side) - Number(!!a.side) || a.lowest - b.lowest);
   observationsStatus.textContent = stationLabels.length
     ? '기상청 RWIS 관측소 ' + stationLabels.length + '곳'
     : '선택한 범위의 최신 관측값이 없습니다.';

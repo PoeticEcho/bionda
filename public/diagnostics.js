@@ -2,7 +2,7 @@ import * as forecastFreshnessModule from './forecast-freshness.js';
 import { renderOfficialWarningNotices, warningHealthText } from './official-warning-notices.js';
 import { apiUrl, getApiBase, sanitizeApiBase, setApiBase } from './config.js';
 import { CORRIDOR_MAP_STATIONS, SHORT13_MAP_LOCATIONS } from './rwis-data.js';
-import { separateWarningProbe, summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations } from './rwis-scope.js?v=probe91';
+import { separateWarningProbe, summarizeAlertCollector, summarizeRwisHealth, summarizeRoadObservations } from './rwis-scope.js?v=coverage93';
 import { mountIceAlertModal } from './ice-alert-modal.js';
 import { SHORT13_ROUTE_ORDER, freshAwsObservation } from './forecast-observations.js';
 
@@ -61,6 +61,8 @@ export function evaluateRoadRiskHealth(rr, nowMs = Date.now()) {
     fogLagMinutes,
     ageMinutes,
     branchRange: br.rangeLabel || '함양IC(95.0k)~옥포JC(176.0k)',
+    branchMaxFog: br.maxFog ?? null,
+    approachFogLevel: rr.approachFogLevel ?? null,
     branchMaxIce: br.maxIce,
     branchIceLabel: br.iceLabel,
     total1km: br.total1km ?? 0,
@@ -130,13 +132,17 @@ export function evaluateAwsHealth(payload, nowMs = Date.now()) {
   };
 }
 
-export function evaluateWarningsHealth(healthPayload, wrnPayload) {
-  const runtime = {
+function backendConfiguration(healthPayload) {
+  return healthPayload ? {
     forecastConfigured: Boolean(healthPayload?.forecastConfigured),
     roadConfigured: Boolean(healthPayload?.roadConfigured),
     radarConfigured: Boolean(healthPayload?.radarConfigured),
     cctvConfigured: Boolean(healthPayload?.cctvConfigured)
-  };
+  } : null;
+}
+
+export function evaluateWarningsHealth(healthPayload, wrnPayload) {
+  const runtime = backendConfiguration(healthPayload);
   if (!wrnPayload?.ok) {
     return {
       status: 'degraded',
@@ -250,18 +256,21 @@ if (typeof document !== 'undefined') {
       const status = { current: '정상', fallback: '직전 회차', unavailable: '미수신', degraded: '지연·결측' };
       return `${status[metric.status]} · ${metric.zoneCount}/${rw.expectedZoneCount}존${metric.error ? ' · ' + metric.error : ''}`;
     };
+    const fogGrade = level => ['안전 (0)', '관심 (1)', '주의 (2)', '위험 (3)'][level] ?? '미확인';
+    const duration = seconds => seconds == null || seconds < 0 ? '—' : `${Math.floor(seconds / 60)}분 ${seconds % 60}초`;
     const cards = [
       `
         <article class="ops-card">
           <div class="ops-card-head"><h2>🛣️ 도로기상관측 (1분 실측)</h2>${pillHtml(ro.status)}</div>
           <div class="ops-kv-list">
-            ${kvRow('최신 관측슬롯 (tm1)', ro.status === 'checking' ? '조회 중…' : fmtTime(ro.tm1))}
-            ${kvRow('현재 시각 대비 지연', ro.ageMinutes != null ? `${ro.ageMinutes}분` : '—')}
-            ${kvRow('고령지사 관할 관측소', ro.branchStationsActive != null ? `${ro.branchStationsActive} / ${ro.branchStationsExpected}개소` : (ro.error || '—'))}
+            ${kvRow('최신 관할 회차', ro.status === 'checking' ? '조회 중…' : ro.latestBranchStationsActive == null ? (ro.error || '수신 미확인') : `${fmtTime(ro.missingBatchTm || ro.tm1)} · ${ro.latestBranchStationsActive}/${ro.branchStationsExpected}개소`)}
+            ${kvRow('제공 관측', ro.expired ? '직전 자료 만료 · 사용 불가' : ro.branchStationsActive != null ? `${ro.remainingSeconds != null ? '직전 ' : ''}${fmtTime(ro.tm1)} · ${ro.branchStationsActive}/${ro.branchStationsExpected}개소` : '—')}
+            ${kvRow('점검 시 자료 경과', duration(ro.ageSeconds))}
+            ${ro.remainingSeconds != null ? kvRow('직전 자료 사용 가능 시간', ro.expired ? '만료' : duration(ro.remainingSeconds) + ' 남음') : ''}
             ${kvRow('14번 노선 전체 수신', ro.totalStations != null ? `${ro.totalStations}개소` : '—')}
             ${ro.missingRoadStationIds?.length ? kvRow('노면온도 결측', CORRIDOR_MAP_STATIONS.filter(s => ro.missingRoadStationIds.includes(s.stnId)).map(s => s.shortName).join(' · ')) : ''}
             ${ro.reasonCodes?.includes('KMA_14208_MISSING') ? kvRow('거창휴게소 14208', '기상청 관측값 결측 · 대체 없음') : ''}
-            ${kvRow('자료 시각', ro.status === 'checking' ? '—' : ro.missingBatchTm ? '최신 0/7 · 직전 관측 표시' : ro.stale ? '직전 정상본 유지 중' : ro.error || ro.delayed ? '수신 지연' : '최신 회차 수신')}
+            ${kvRow('자료 시각', ro.status === 'checking' ? '—' : ro.expired ? '최신 관측 대기' : ro.missingBatchTm ? '최신 0/7 · 직전 관측 표시' : ro.servedFromLastGood || ro.stale ? '직전 정상본 유지 중' : ro.error || ro.delayed ? '수신 지연' : '최신 회차 수신')}
           </div>
         </article>
       `,
@@ -272,7 +281,9 @@ if (typeof document !== 'undefined') {
             ${kvRow('관할 범위', rr.branchRange || '함양IC(95.0k)~옥포JC(176.0k)')}
             ${kvRow('살얼음(FRG) 기준시각', rr.status === 'checking' ? '조회 중…' : fmtTime(rr.frgTmKst))}
             ${kvRow('안개(FOG) 기준시각', fmtTime(rr.fogTmKst))}
-            ${kvRow('현재 관할 최고등급', rr.branchIceLabel != null ? `${rr.branchIceLabel} (${rr.branchMaxIce ?? '결측'})` : (rr.error || '—'))}
+            ${kvRow('관할 살얼음 최고등급', rr.branchIceLabel != null ? `${rr.branchIceLabel} (${rr.branchMaxIce ?? '결측'})` : (rr.error || '—'))}
+            ${kvRow('관할 안개 최고등급', fogGrade(rr.branchMaxFog))}
+            ${kvRow('관할 외 안개 선행감시', fogGrade(rr.approachFogLevel))}
             ${kvRow('결측 분리 / 불변식', rr.invariantOk != null ? `결측 ${rr.missingIceCount}건 · ${rr.invariantOk ? '✓ 불변식 일치' : '✗ 불일치'}` : '—')}
           </div>
         </article>
@@ -302,7 +313,7 @@ if (typeof document !== 'undefined') {
             ${s13.freshness?.servedFromLastGood ? kvRow('자료 제공', s13.freshness.status === 'fresh'
               ? '현재 발표 회차 · 저장본 제공' : '직전 정상본 제공') : ''}
             ${kvRow('세대 무결성', s13.status === 'checking' ? '—' : (s13.error ? s13.error : s13.mixedGeneration ? '⚠ 세대 혼재 감지' : (s13.isFallback ? '직전 검증회차 보존' : s13.freshness?.stale ? '이전 발표' : '✓ 단일 최신 세대')))}
-            ${kvRow('정적 백업', state.staticForecast?.label || '확인 중')}
+            ${kvRow('정적 백업', state.staticForecast?.base ? fmtTime(state.staticForecast.base) + ' · ' + state.staticForecast.label : state.staticForecast?.label || '확인 중')}
             ${kvRow('배치 스냅샷 ID', s13.snapshotId || '—')}
           </div>
         </article>
@@ -314,7 +325,7 @@ if (typeof document !== 'undefined') {
             ${kvRow('특보 개별 조회', wrn.status === 'checking' ? '조회 중…' : (wrn.collectorVerified ? '개별 조회 지연 · 예약 수집 최신본 사용' : wrn.confirmed ? '✓ 최신 조회 성공' : (wrn.error || '직전 자료 · 최신 확인 지연')))}
             ${kvRow('개별 조회 기준', wrn.checkedAt ? fmtTime(wrn.checkedAt) : '—')}
             ${kvRow('전국 발효 특보 행수', wrn.nationalActiveCount != null ? `${wrn.nationalActiveCount}건` : '—')}
-            ${kvRow('예보/도로/CCTV 키 구성', wrn.runtime ? `${wrn.runtime.forecastConfigured ? '예보✓' : '예보✗'} · ${wrn.runtime.roadConfigured ? '도로✓' : '도로✗'} · ${wrn.runtime.cctvConfigured ? 'CCTV✓' : 'CCTV✗'}` : '—')}
+            ${kvRow('예보/도로/CCTV 키 구성', state.runtime ? `${state.runtime.forecastConfigured ? '예보✓' : '예보✗'} · ${state.runtime.roadConfigured ? '도로✓' : '도로✗'} · ${state.runtime.cctvConfigured ? 'CCTV✓' : 'CCTV✗'}` : '—')}
           </div>
         </article>
       `
@@ -342,6 +353,7 @@ if (typeof document !== 'undefined') {
     forceBtn.disabled = true;
 
     const state = {
+      runtime: null,
       roadObs: { status: 'checking' },
       roadRisk012: { status: 'checking' },
       rwis: { status: 'checking' },
@@ -351,7 +363,7 @@ if (typeof document !== 'undefined') {
       aws: { status: 'checking' }
     };
 
-    const total = Object.keys(state).length;
+    const total = Object.keys(state).length; // 서버 연결은 특보 조회와 별개로 진행
     const banner = $('diagOverallBanner');
     banner.className = 'ops-banner';
     $('diagOverallText').textContent = force
@@ -458,9 +470,12 @@ if (typeof document !== 'undefined') {
         .then(v => {
           const base = Date.parse(v?.sources?.shortBase);
           const expected = Date.parse(getForecastFreshness(v).products.short.expected);
-          const late = !Number.isFinite(base) || expected - base >= 6 * 3600000;
-          state.staticForecast = { status: late ? 'degraded' : 'healthy',
-            label: !Number.isFinite(base) ? '발표시각 미확인' : late ? '⚠ 두 회차 이상 지연' : '정상' };
+          const invalid = !Number.isFinite(base) || base > Date.now();
+          const late = expected - base >= 6 * 3600000;
+          state.staticForecast = {
+            status: invalid || late ? 'degraded' : 'healthy', base: v?.sources?.shortBase,
+            label: invalid ? '발표시각 미확인' : late ? '⚠ 두 회차 이상 지연' : base < expected ? '직전 회차' : '정상'
+          };
         })
         .catch(() => { state.staticForecast = { status: 'degraded', label: '수신 지연' }; })
         .finally(stepDone),
@@ -475,21 +490,22 @@ if (typeof document !== 'undefined') {
         .finally(stepDone),
 
       // 5) 기상특보 + 백엔드 환경설정
-      Promise.allSettled([
-        fetchJsonDiag(apiUrl('/api/health'), { timeoutMs: 10000, retries: 1, force: true }),
-        fetchJsonDiag(apiUrl(`/api/warnings${force ? '?force=1' : ''}`), { timeoutMs: 16000, retries: 1, force })
-      ])
-        .then(([hRes, wRes]) => {
-          const hVal = hRes.status === 'fulfilled' ? hRes.value : null;
-          const wVal = wRes.status === 'fulfilled' ? wRes.value : { ok: false, error: wRes.reason?.message || '특보 지연' };
-          state.warnings = evaluateWarningsHealth(hVal, wVal);
-          if (gen === activeRunGen && backendStatus) {
+      fetchJsonDiag(apiUrl('/api/health'), { timeoutMs: 10000, retries: 1, force: true })
+        .catch(() => null)
+        .then(health => {
+          if (gen !== activeRunGen) return;
+          state.runtime = backendConfiguration(health);
+          if (backendStatus) {
             const base = getApiBase() || '동일 서버 /api';
-            backendStatus.textContent = hVal?.status === 'ok'
-              ? `서버 연결 확인 · ${base}`
-              : `서버 연결 확인 실패 · ${base}`;
+            backendStatus.textContent = health?.status === 'ok'
+              ? `서버 연결 확인 · ${base}` : `서버 연결 확인 실패 · ${base}`;
           }
         })
+        .finally(stepDone),
+
+      fetchJsonDiag(apiUrl(`/api/warnings${force ? '?force=1' : ''}`), { timeoutMs: 16000, retries: 1, force })
+        .then(value => { state.warnings = evaluateWarningsHealth(null, value); })
+        .catch(error => { state.warnings = evaluateWarningsHealth(null, { error: error.message }); })
         .finally(stepDone),
 
       fetchJsonDiag(apiUrl(`/api/short-term-12?view=aws${forceQs}`), { timeoutMs: 15000, retries: 0, force })
@@ -503,7 +519,7 @@ if (typeof document !== 'undefined') {
       if (gen !== activeRunGen) return;
 
       state.warnings = separateWarningProbe(state.warnings, collectorReport);
-      const cardStatuses = Object.entries(state).filter(([key]) => key !== 'staticForecast').map(([, pipeline]) => pipeline.status);
+      const cardStatuses = Object.entries(state).filter(([key]) => !['runtime', 'staticForecast'].includes(key)).map(([, pipeline]) => pipeline.status);
       const coreStatuses = [...cardStatuses, collectorHealth];
       const overallStatus = coreStatuses.includes('critical')
         ? 'critical'
@@ -515,7 +531,7 @@ if (typeof document !== 'undefined') {
       $('diagOverallText').textContent = warningBacklog && cardStatuses.every(status => status === 'healthy')
         ? `⚠️ 현재 수신 정상 · 특보 최근 24시간 미복구 ${warningBacklog}회`
         : collectorHealth === 'healthy' && state.warnings.status === 'degraded'
-          && Object.entries(state).every(([k, v]) => ['warnings', 'staticForecast'].includes(k) || v.status === 'healthy')
+          && Object.entries(state).every(([k, v]) => ['warnings', 'staticForecast', 'runtime'].includes(k) || v.status === 'healthy')
           ? '⚠️ 예약 수집 정상 · 특보 개별 조회 지연'
         : overallStatus === 'healthy' && state.warnings.collectorVerified
           ? '예약 수집 정상 · 특보 개별 조회 지연으로 예약 수집 최신본 사용'

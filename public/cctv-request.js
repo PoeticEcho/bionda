@@ -94,3 +94,37 @@ export function watchCameraProgress(video, onStall) {
     video.removeEventListener('play', reset);
   };
 }
+
+// One directory renewal per selection. A demux error may outlive a token
+// rotation, so allow one delayed retry. Never queue duplicate media/HLS errors.
+export function cameraRecovery() {
+  let attempts = 0;
+  let timer;
+  return {
+    reset() {
+      clearTimeout(timer);
+      timer = undefined;
+      attempts = 0;
+    },
+    schedule(code, reconnect) {
+      if (timer !== undefined) return true;
+      if (attempts >= (code === 4 ? 2 : 1)) return false;
+      const delay = attempts++ ? 3000 : 0;
+      timer = setTimeout(() => {
+        timer = undefined;
+        reconnect();
+      }, delay);
+      return true;
+    }
+  };
+}
+
+export function cameraStream(url, format = '', protocol = location.protocol) {
+  const raw = String(url || '').trim();
+  const src = protocol === 'https:' ? raw.replace(/^http:\/\/(cctvsec\.ktict\.co\.kr\/)/i, 'https://$1') : raw;
+  // Some ITS manifests are served from extensionless, signed endpoints.
+  const manifest = /hls|m3u8/i.test(format) || /\.m3u8(?:[?#]|$)/i.test(src);
+  const direct = /mp4/i.test(format) || /\.mp4(?:[?#]|$)/i.test(src);
+  const provider = /^https?:\/\/(?:[\w-]+\.)*(?:ktict\.co\.kr|hscdn\.com)\//i.test(src);
+  return { src, hls: manifest || (!direct && provider) };
+}

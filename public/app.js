@@ -6,7 +6,7 @@ import { sharedAlertTimes, sharedIceAlertItems, startSharedAlertFeed } from './s
 import { startOfficialWarningNotices, warningNoticeTitle } from './official-warning-notices.js?v=warning-details';
 import { branchAlertItems, enrichZonesWithBionda, watchedWarningEntries, selectFsmDisplay } from './rwis-data.js';
 import { matchWatchedWarningZone } from './rwis-scope.js';
-import { mountCctv } from './cctv-player.js';
+import { mountCctv } from './cctv-player.js?v=video93';
 import { dailyPrecipReading, loadWeather, loadProbabilities, prefetchOpenMeteo, seedKmaForecast, clearWeatherMemCache } from './weather.js';
 import { loadOverviewBundle, loadObservation, loadRoadStations, loadRoadRisk, seedOverviewCache, clearObservationsMemCache, getLastObsError, refreshObservationWithStations } from './observations.js';
 import { fetchBatchWarnings, buildWarningSummary, buildWarningsFromApi } from './warnings.js';
@@ -25,7 +25,7 @@ import {
   parseKstHhmmToMs,
   createSnowDirectiveStore
 } from './snow-directive.js';
-import { resolveStationKm, renderCorridorMiniMap } from './minimap.js';
+import { resolveStationKm, renderCorridorMiniMap } from './minimap.js?v=scope93';
 import { openPngShare } from './share-dialog.js';
 import { renderOverviewCanvas, renderDetailCanvas } from './share.js';
 import { apiUrl, getApiBase, probeBackend, isBackendAvailable } from './config.js';
@@ -586,7 +586,7 @@ function checkRoadRiskEscalations(payload) {
       label: `${s.name}(${s.km}k)`,
       inBranch: Number.isFinite(s.km) ? s.km >= 95.0 && s.km <= 176.0 : true,
       iceLevel: iceLv ?? 0,
-      fogLevel: fogLv ?? 0,
+      fogLevel: fogLv,
       linkedPlace: findNearestPlace(s.lat, s.lon)
     });
   }
@@ -601,16 +601,25 @@ function checkRoadRiskEscalations(payload) {
       label: `${p.name}${pr.stationName ? ` · ${pr.stationName}` : ''}`,
       inBranch: Number.isFinite(pr.stationKm) ? pr.stationKm >= 95.0 && pr.stationKm <= 176.0 : true,
       iceLevel: iceLv ?? 0,
-      fogLevel: fogLv ?? 0,
+      fogLevel: fogLv,
       linkedPlace: p
     });
   }
 
+  // Include boundary segments that have no station within 2.5 km.
+  const approach = normalizeRiskGrade(payload.approachFogLevel);
+  if (approach !== null) targetsList.push({
+    id: 'fog:approach', label: '관할 외 구간', inBranch: false, iceLevel: null, fogLevel: approach
+  });
+  // Give local hazards priority when multiple segments change together.
+  targetsList.sort((a, b) => Number(b.inBranch) - Number(a.inBranch));
   let notified = false;
+  let approachReported = false;
   const tmShort = payload.tmKst ? fmt(payload.tmKst) : '방금';
+  const fogTime = payload.sources?.fogTmKst ? fmt(payload.sources.fogTmKst) : tmShort;
   for (const item of targetsList) {
     const prev = prevRoadRiskSnapshot.get(item.id);
-    prevRoadRiskSnapshot.set(item.id, { iceLevel: item.iceLevel, fogLevel: item.fogLevel });
+    prevRoadRiskSnapshot.set(item.id, { iceLevel: item.iceLevel, fogLevel: item.fogLevel ?? prev?.fogLevel });
     if (!initialRoadRiskDone || !prev) continue;
 
     if (isRoadRiskEscalated(prev.iceLevel, item.iceLevel)) {
@@ -629,14 +638,17 @@ function checkRoadRiskEscalations(payload) {
       }
     }
 
+    if (item.id === 'fog:approach' && approachReported) continue;
     if (isRoadRiskEscalated(prev.fogLevel, item.fogLevel)) {
+      if (!item.inBranch && item.fogLevel === approach) approachReported = true;
       const fromLbl = FOG_RISK_LABELS[prev.fogLevel] || `${prev.fogLevel}단계`;
       const toLbl = FOG_RISK_LABELS[item.fogLevel] || `${item.fogLevel}단계`;
-      const summaryLine = `${item.label} · 안개 ${prev.fogLevel}→${item.fogLevel}단계 [${toLbl}] (${tmShort})`;
-      recentEscalations.unshift({ kind: '안개', from: prev.fogLevel, to: item.fogLevel, label: item.label, text: summaryLine, time: tmShort });
+      const scope = item.inBranch ? '' : '[선행감시] ';
+      const summaryLine = `${scope}${item.label} · 안개 ${prev.fogLevel}→${item.fogLevel}단계 [${toLbl}] (${fogTime})`;
+      recentEscalations.unshift({ kind: '안개', from: prev.fogLevel, to: item.fogLevel, label: item.label, text: summaryLine, time: fogTime });
       if (recentEscalations.length > 4) recentEscalations.pop();
       if (!notified) {
-        const badge = item.fogLevel === 3 ? '🌫️ 안개 위험(3단계) 격상' : '🌫️ 안개 주의(2단계) 격상';
+        const badge = scope + (item.fogLevel === 3 ? '🌫️ 안개 위험(3단계) 격상' : '🌫️ 안개 주의(2단계) 격상');
         showAlertToast(item.linkedPlace, badge, `${item.label} · ${prev.fogLevel}단계(${fromLbl}) → ${item.fogLevel}단계 [${toLbl}] 격상`, false);
         if (!hasRwisAlertPreference()) sendDesktopEscalationNotify(badge, `${item.label} 구간 안개 ${prev.fogLevel}→${item.fogLevel}단계 [${toLbl}]`, item.linkedPlace);
         playAlertTone('warning');

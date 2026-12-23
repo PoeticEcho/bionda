@@ -39,12 +39,12 @@ function overlaps(a, b) {
   return a[0] < b[2] && a[1] < b[3] && a[2] > b[0] && a[3] > b[1];
 }
 
-export function placeRoadLabel(point, width, height, viewport, roadOverlaps, occupied, priority = false) {
+export function placeRoadLabel(point, width, height, viewport, roadOverlaps, occupied, priority = false, belowFirst = false) {
   if (point.x < 0 || point.x > viewport.x || point.y < 0 || point.y > viewport.y) return null;
 
   // Try space above and below the anchor before shifting sideways or farther away.
   for (const gap of priority ? [13, 25, 38, 56, 76] : [13, 25, 38]) {
-    for (const dy of [-height - gap, gap]) {
+    for (const dy of belowFirst ? [gap, -height - gap] : [-height - gap, gap]) {
       for (const dx of [-width / 2, 10, -width - 10]) {
         const left = Math.round(point.x + dx);
         const top = Math.round(point.y + dy);
@@ -62,6 +62,13 @@ export function placeRoadLabel(point, width, height, viewport, roadOverlaps, occ
   return null;
 }
 
+
+// Keep the two nearby anchors on opposite sides of the road when possible.
+export function stationLabelSide(station) {
+  if (String(station.id) === '14103' || /^논공휴/.test(station.name)) return 'above';
+  if (String(station.id) === '14410' || /^논공교/.test(station.name)) return 'below';
+  return null;
+}
 
 // Only inspect the rendered road pieces near each label, even in the national view.
 export function roadLabelCollisions(segments, viewport) {

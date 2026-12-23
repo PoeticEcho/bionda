@@ -1129,27 +1129,16 @@ function combineRiskLevels(a, b) {
   return Math.max(ga, gb);
 }
 
-function matchStationRiskForCoord(lat, lon, stationRisks, frgRows, fogRows, radiusKm = 6) {
+function matchStationRiskForCoord(lat, lon, stationRisks, frgRows, fogRows, radiusKm = 6, branchFogRows = fogRows) {
   let bestStn = null, bestDist = Infinity;
   for (const s of stationRisks || []) {
     const d = distanceKm(lat, lon, s.lat, s.lon);
     if (d < bestDist) { bestDist = d; bestStn = s; }
   }
-  const localWin = frgRows?.length
-    ? summarizeSegmentWindow(lat, lon, frgRows, fogRows, radiusKm)
-    : {
-        segmentCount: 0,
-        validIceCount: 0,
-        missingIceCount: 0,
-        validFogCount: 0,
-        missingFogCount: 0,
-        dataStatus: 'missing',
-        iceLevel: null,
-        fogLevel: null,
-        iceCounts: [0, 0, 0, 0],
-        fogCounts: [0, 0, 0, 0],
-        flagLabel: '분석'
-      };
+  // A place follows the road station it represents (e.g. 함양읍 → 함양IC),
+  // even when the town centre itself is outside the road boundary.
+  const localFog = bestStn?.inBranch ? branchFogRows : fogRows;
+  const localWin = summarizeSegmentWindow(lat, lon, frgRows || [], localFog || [], radiusKm);
 
   const iceLevel = combineRiskLevels(localWin.iceLevel, bestStn?.iceLevel);
   const fogLevel = combineRiskLevels(localWin.fogLevel, bestStn?.fogLevel);
@@ -1255,9 +1244,11 @@ function buildRoadRiskPayload({
       rangeLabel: '남원(50.0k)~옥포JC(176.0k)'
     }
   );
+  const branchFog = fogRows.filter(inBranch);
+  const approachFog = fogRows.filter(r => inCorridor(r) && !inBranch(r));
   const branchSummary = summarizeRoadRiskScope(
     frgRows.filter(inBranch),
-    fogRows.filter(inBranch),
+    branchFog,
     {
       scope: 'goryeong-branch-95-176k',
       startKm: 95.0,
@@ -1267,13 +1258,14 @@ function buildRoadRiskPayload({
   );
 
   const stationRisks = CORRIDOR_ANCHOR_STATIONS.map(stn => {
-    const win = summarizeSegmentWindow(stn.lat, stn.lon, frgRows, fogRows, 2.5);
+    const inBranch = stn.km >= 95.0 && stn.km <= 176.0;
+    const win = summarizeSegmentWindow(stn.lat, stn.lon, frgRows, inBranch ? branchFog : approachFog, 2.5);
     return {
       stnId: stn.stnId,
       name: stn.name,
       stationType: stn.stationType,
       km: stn.km,
-      inBranch: stn.km >= 95.0 && stn.km <= 176.0,
+      inBranch,
       lat: stn.lat,
       lon: stn.lon,
       ...win
@@ -1286,7 +1278,7 @@ function buildRoadRiskPayload({
     placeRisks[key] = {
       name: p.name,
       site: p.site,
-      ...matchStationRiskForCoord(p.lat, p.lon, stationRisks, frgRows, fogRows, 6)
+      ...matchStationRiskForCoord(p.lat, p.lon, stationRisks, frgRows, approachFog, 6, branchFog)
     };
   }
 
@@ -1305,6 +1297,7 @@ function buildRoadRiskPayload({
     allRouteSummary,
     corridorSummary,
     branchSummary,
+    approachFogLevel: approachFog.reduce((max, row) => combineRiskLevels(max, row.level), null),
     stationRisks,
     placeRisks
   };
@@ -4735,15 +4728,23 @@ function summarizeRoadObservations(ro, nowMs = Date.now()) {
   const missing = ids.filter(id => !current.some(s => String(s?.stnId) === id && Number.isFinite(s.roadTemp) && s.roadTemp > -80));
   const stale = Boolean(ro.stale);
   const unavailable = Boolean(ro.missingBatchTm);
-  const delayed = stale || ageMinutes === null || ageMinutes < -1 || ageMinutes > 12;
+  const held = stale || unavailable || Boolean(ro.servedFromLastGood);
+  const ageMs = nowMs - ms;
+  const lifetimeMs = 15 * 60000;
+  const expired = held && !(ageMs >= 0 && ageMs <= lifetimeMs);
+  const delayed = held || ageMinutes === null || ageMinutes < -1 || ageMinutes > 12;
   return {
-    status: missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
+    status: expired || missing.length === ids.length ? 'critical' : delayed || missing.length ? 'degraded' : 'healthy',
     tm1, ageMinutes, stale, totalStations: list.length,
-    ...(ro.servedFromLastGood ? { servedFromLastGood: true } : {}),
-    ...(unavailable ? { missingBatchTm: ro.missingBatchTm, latestBranchStationsActive: 0 } : {}),
+    ageSeconds: Number.isFinite(ageMs) ? Math.floor(ageMs / 1000) : null,
+    latestBranchStationsActive: unavailable ? 0 : held ? null : ids.length - missing.length,
+    ...(held ? { expired, remainingSeconds: expired ? 0 : Math.floor((lifetimeMs - ageMs) / 1000) } : {}),
+    ...(ro.servedFromLastGood ? { servedFromLastGood: !expired } : {}),
+    ...(unavailable ? { missingBatchTm: ro.missingBatchTm } : {}),
     branchStationsExpected: ids.length, branchStationsActive: ids.length - missing.length,
     missingRoadStationIds: missing, delayed,
     reasonCodes: [
+      ...(expired ? ['ROAD_BACKUP_EXPIRED'] : []),
       ...(unavailable ? ['ROAD_BATCH_MISSING'] : []),
       ...(delayed ? ['ROAD_OBS_DELAYED'] : []),
       ...(missing.includes('14208') ? ['KMA_14208_MISSING'] : []),
@@ -4753,10 +4754,8 @@ function summarizeRoadObservations(ro, nowMs = Date.now()) {
 }
 
 function summarizeRoadFetchFailure(previous, error, now = Date.now()) {
-  const report = summarizeRoadObservations({ ...previous, stale: true }, now);
-  const stamp = String(report.tm1 || '');
-  const age = now - Date.parse(`${stamp.slice(0,4)}-${stamp.slice(4,6)}-${stamp.slice(6,8)}T${stamp.slice(8,10)}:${stamp.slice(10)}:00+09:00`);
-  const usable = Boolean(report.branchStationsActive && age >= 0 && age <= 15 * 60000);
+  const report = summarizeRoadObservations({ ...previous, stale: true, servedFromLastGood: true }, now);
+  const usable = Boolean(report.branchStationsActive && !report.expired);
   return {
     ...(usable ? report : { status: 'critical' }), servedFromLastGood: usable, error,
     reasonCodes: ['ROAD_OBS_FETCH_FAILED', ...(usable ? report.reasonCodes : [])]
@@ -8008,6 +8007,8 @@ async function buildDataHealthPayload(env, request, { force = false } = {}, ctx 
       fogLagMinutes: fogLagMin,
       ageMinutes: ageMin,
       branchRange: br.rangeLabel || '함양IC(95.0k)~옥포JC(176.0k)',
+      branchMaxFog: br.maxFog ?? null,
+      approachFogLevel: rr.approachFogLevel ?? null,
       branchMaxIce: br.maxIce,
       branchIceLabel: br.iceLabel,
       total1km: br.total1km ?? 0,
