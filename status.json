@@ -1,12 +1,10 @@
 {
-  "checkedAt": "2026-12-24T07:17:14.895Z",
-  "night": "2026-12-23",
+  "checkedAt": "2026-12-24T16:21:05.332Z",
+  "night": "2026-12-24",
   "received": {
     "areas": 15,
-    "stations": 0
+    "stations": 20
   },
-  "errors": [
-    "도로관측 · 최근 도로관측 미수신"
-  ],
+  "errors": [],
   "delayed": []
 }
